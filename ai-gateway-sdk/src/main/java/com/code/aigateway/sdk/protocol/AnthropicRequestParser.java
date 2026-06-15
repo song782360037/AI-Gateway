@@ -57,6 +57,24 @@ class AnthropicRequestParser {
         unified.setTools(parseTools(req.get("tools")));
         unified.setToolChoice(parseToolChoice(req.get("tool_choice")));
 
+        // 解析 output_config.format（JSON Schema 输出）
+        if (req.get("output_config") instanceof Map<?, ?> outputConfig) {
+            Map<String, Object> oc = toStringMap(outputConfig);
+            if (oc.get("format") instanceof Map<?, ?> formatMap) {
+                Map<String, Object> fmt = toStringMap(formatMap);
+                if ("json_schema".equals(fmt.get("type"))
+                        && fmt.get("json_schema") instanceof Map<?, ?> js) {
+                    Map<String, Object> jsMap = toStringMap(js);
+                    UnifiedResponseFormat responseFormat = new UnifiedResponseFormat();
+                    responseFormat.setType("json_schema");
+                    responseFormat.setName((String) jsMap.get("name"));
+                    responseFormat.setSchema((Map<String, Object>) jsMap.get("schema"));
+                    responseFormat.setStrict((Boolean) jsMap.get("strict"));
+                    unified.setResponseFormat(responseFormat);
+                }
+            }
+        }
+
         return unified;
     }
 
@@ -93,7 +111,9 @@ class AnthropicRequestParser {
             String type = (String) block.get("type");
             if ("text".equals(type)) {
                 if (block.get("text") instanceof String text) {
-                    parts.add(ProtocolUtils.textPart(text));
+                    UnifiedPart part = ProtocolUtils.textPart(text);
+                    attachCacheControl(block, part);
+                    parts.add(part);
                 }
             } else if ("thinking".equals(type) || "redacted_thinking".equals(type)) {
                 // thinking 内容块，优先取 thinking 字段，其次取 text 字段
@@ -107,6 +127,7 @@ class AnthropicRequestParser {
                     attributes.put("anthropic_type", type);
                     part.setAttributes(attributes);
                 }
+                attachCacheControl(block, part);
                 parts.add(part);
             } else if ("tool_use".equals(type)) {
                 UnifiedToolCall toolCall = new UnifiedToolCall();
@@ -146,11 +167,15 @@ class AnthropicRequestParser {
             String type = (String) block.get("type");
             if ("text".equals(type)) {
                 if (block.get("text") instanceof String text) {
-                    parts.add(ProtocolUtils.textPart(text));
+                    UnifiedPart part = ProtocolUtils.textPart(text);
+                    attachCacheControl(block, part);
+                    parts.add(part);
                 }
             } else if ("image".equals(type)) {
                 // Anthropic 图片格式：{type:"image", source:{type:"base64"|"url", ...}}
-                parts.add(parseAnthropicImage(block));
+                UnifiedPart part = parseAnthropicImage(block);
+                attachCacheControl(block, part);
+                parts.add(part);
             } else if ("tool_result".equals(type)) {
                 UnifiedMessage toolMsg = new UnifiedMessage();
                 toolMsg.setRole("tool");
@@ -214,6 +239,20 @@ class AnthropicRequestParser {
             return blocks;
         }
         return List.of();
+    }
+
+    /**
+     * 将 block 中的 cache_control 附加到 Part 的 attributes 中。
+     * <p>cache_control 不做深层解析，作为原始 Map 存储。</p>
+     */
+    @SuppressWarnings("unchecked")
+    private void attachCacheControl(Map<String, Object> block, UnifiedPart part) {
+        if (block.get("cache_control") instanceof Map<?, ?> cc) {
+            if (part.getAttributes() == null) {
+                part.setAttributes(new LinkedHashMap<>());
+            }
+            part.getAttributes().put("cache_control", (Map<String, Object>) cc);
+        }
     }
 
     /** 解析 Anthropic 图片内容块 */
@@ -291,12 +330,30 @@ class AnthropicRequestParser {
             t.setType("function");
             // Anthropic 使用 input_schema（而非 OpenAI 的 parameters）
             t.setInputSchema((Map<String, Object>) tool.get("input_schema"));
+
+            // 工具扩展属性
+            t.setStrict((Boolean) tool.get("strict"));
+            if (tool.get("allowed_callers") instanceof List<?> allowed) {
+                t.setAllowedCallers(allowed.stream().map(Object::toString).toList());
+            }
+            t.setDeferLoading(tool.get("defer_loading") instanceof Boolean b ? b : null);
+
+            // 识别内置工具：Anthropic 使用带版本号的 type（如 web_search_20250305 / code_execution_20250522）
+            String toolType = (String) tool.get("type");
+            if (toolType != null && toolType.startsWith("web_search_")) {
+                t.setToolCategory("server_web_search");
+            } else if (toolType != null && toolType.startsWith("code_execution_")) {
+                t.setToolCategory("server_code_execution");
+            } else {
+                t.setToolCategory("custom");
+            }
+
             result.add(t);
         }
         return result;
     }
 
-    /** 解析工具选择（auto/any/object 格式） */
+    /** 解析工具选择（auto/any/object 格式，含 disable_parallel_tool_use） */
     private UnifiedToolChoice parseToolChoice(Object toolChoiceObj) {
         if (toolChoiceObj == null) return null;
 
@@ -308,14 +365,22 @@ class AnthropicRequestParser {
             choice.setType(str);
             return choice;
         }
-        // 对象格式：{"type":"tool","name":"xxx"}
+        // 对象格式：{"type":"tool","name":"xxx"} 或 {"type":"auto","disable_parallel_tool_use":true}
         if (toolChoiceObj instanceof Map<?, ?> map) {
             String type = (String) map.get("type");
             if ("tool".equals(type) && map.get("name") instanceof String name && !name.isBlank()) {
                 choice.setType("specific");
                 choice.setToolName(name);
-                return choice;
+            } else if (STRING_TOOL_CHOICES.contains(type)) {
+                choice.setType(type);
+            } else {
+                return null;
             }
+            // 解析 disable_parallel_tool_use
+            if (map.get("disable_parallel_tool_use") instanceof Boolean b) {
+                choice.setDisableParallelToolUse(b);
+            }
+            return choice;
         }
         return null;
     }
@@ -390,10 +455,26 @@ class AnthropicRequestParser {
             }
         }
 
+        // 解析 thinking.display（summarized/omitted），存入独立字段避免与 summary 混淆
+        if (thinkingMap.get("display") instanceof String display && !display.isBlank()) {
+            reasoning.setDisplayMode(display);
+        }
+
         // summary：仅当用户未显式指定时设置默认值 "auto"，避免覆盖用户意图
         if (reasoning.getSummary() == null || reasoning.getSummary().isBlank()) {
             reasoning.setSummary("auto");
         }
         config.setReasoning(reasoning);
+    }
+
+    // ===================== 辅助方法 =====================
+
+    /**
+     * 安全地将 Map<?, ?> 强转为 Map<String, Object>（不加拷贝）。
+     * <p>仅在确信调用方可安全访问时使用。</p>
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> toStringMap(Map<?, ?> map) {
+        return (Map<String, Object>) map;
     }
 }

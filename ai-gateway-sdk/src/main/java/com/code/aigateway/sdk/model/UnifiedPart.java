@@ -17,6 +17,7 @@ public class UnifiedPart {
     public static final String TYPE_TEXT = "text";
     public static final String TYPE_IMAGE = "image";
     public static final String TYPE_THINKING = "thinking";
+    public static final String TYPE_FILE = "file";
 
     /** 内容类型：text / image / thinking */
     private String type;
@@ -32,6 +33,15 @@ public class UnifiedPart {
 
     /** Base64 编码数据（可选） */
     private String base64Data;
+
+    /** 文件 URI（fileData/file_url） */
+    private String fileUri;
+
+    /** 文件 MIME 类型 */
+    private String fileMimeType;
+
+    /** 文件名 */
+    private String fileName;
 
     /** 扩展属性（存储额外信息，如图片 detail、thinking signature 等） */
     private Map<String, Object> attributes;

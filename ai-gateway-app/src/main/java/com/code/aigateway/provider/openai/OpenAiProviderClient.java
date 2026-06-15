@@ -321,6 +321,34 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             if (request.getGenerationConfig().getStopSequences() != null && !request.getGenerationConfig().getStopSequences().isEmpty()) {
                 body.put("stop", request.getGenerationConfig().getStopSequences());
             }
+            // 频率/存在惩罚
+            if (request.getGenerationConfig().getFrequencyPenalty() != null) {
+                body.put("frequency_penalty", request.getGenerationConfig().getFrequencyPenalty());
+            }
+            if (request.getGenerationConfig().getPresencePenalty() != null) {
+                body.put("presence_penalty", request.getGenerationConfig().getPresencePenalty());
+            }
+            // 随机种子 / 用户标识 / 候选数量
+            if (request.getGenerationConfig().getSeed() != null) {
+                body.put("seed", request.getGenerationConfig().getSeed());
+            }
+            if (request.getGenerationConfig().getUser() != null && !request.getGenerationConfig().getUser().isBlank()) {
+                body.put("user", request.getGenerationConfig().getUser());
+            }
+            if (request.getGenerationConfig().getN() != null) {
+                body.put("n", request.getGenerationConfig().getN());
+            }
+            // logprobs
+            if (request.getGenerationConfig().getLogprobs() != null) {
+                body.put("logprobs", request.getGenerationConfig().getLogprobs());
+            }
+            if (request.getGenerationConfig().getTopLogprobs() != null) {
+                body.put("top_logprobs", request.getGenerationConfig().getTopLogprobs());
+            }
+            // 并行工具调用（直接来源）
+            if (request.getGenerationConfig().getParallelToolCalls() != null) {
+                body.put("parallel_tool_calls", request.getGenerationConfig().getParallelToolCalls());
+            }
             // reasoning 参数输出：OpenAI Chat 标准仅支持 reasoning_effort，不输出 thinking 对象
             if (request.getGenerationConfig().getReasoning() != null) {
                 UnifiedReasoningConfig reasoning = request.getGenerationConfig().getReasoning();
@@ -342,6 +370,13 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         }
         if (request.getToolChoice() != null) {
             body.put("tool_choice", buildToolChoice(request.getToolChoice()));
+            // 跨协议兼容：Anthropic disable_parallel_tool_use=true 映射为 OpenAI parallel_tool_calls=false
+            // 仅在用户未显式设置 parallelToolCalls 时回填，避免覆盖显式配置
+            if (request.getGenerationConfig() != null
+                    && request.getGenerationConfig().getParallelToolCalls() == null
+                    && Boolean.TRUE.equals(request.getToolChoice().getDisableParallelToolUse())) {
+                body.put("parallel_tool_calls", false);
+            }
         }
         if (request.getResponseFormat() != null) {
             body.put("response_format", buildResponseFormat(request.getResponseFormat()));
@@ -603,7 +638,19 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         response.setProvider("openai");
         response.setCreated(longOrNull(json.get("created")));
         response.setFinishReason(textOrNull(firstChoice.get("finish_reason")));
-        response.setUsage(parseUsage(json.get("usage")));
+        response.setServiceTier(textOrNull(json.get("service_tier")));
+        response.setSystemFingerprint(textOrNull(json.get("system_fingerprint")));
+        JsonNode usageNode = json.get("usage");
+        response.setUsage(parseUsage(usageNode));
+        if (usageNode != null && response.getUsage() != null
+                && usageNode.has("completion_tokens_details")) {
+            JsonNode details = usageNode.get("completion_tokens_details");
+            if (details.has("reasoning_tokens") && !details.get("reasoning_tokens").isNull()) {
+                if (response.getUsage() != null) {
+                    response.getUsage().setReasoningTokens(details.get("reasoning_tokens").asInt());
+                }
+            }
+        }
         response.setOutputs(List.of(output));
         return response;
     }

@@ -184,12 +184,23 @@ public class GeminiProviderClient extends AbstractProviderClient {
 
         // 工具定义
         if (request.getTools() != null && !request.getTools().isEmpty()) {
-            body.put("tools", buildTools(request.getTools()));
+            Map<String, Object> toolsMap = buildTools(request.getTools());
+            if (!toolsMap.isEmpty()) {
+                body.put("tools", toolsMap);
+            }
         }
         if (request.getToolChoice() != null) {
             Map<String, Object> toolConfig = buildToolConfig(request.getToolChoice());
             if (toolConfig != null) {
                 body.put("toolConfig", toolConfig);
+            }
+        }
+        if (request.getMetadata() != null) {
+            if (request.getMetadata().get("safetySettings") instanceof List<?> safetyList && !safetyList.isEmpty()) {
+                body.put("safetySettings", safetyList);
+            }
+            if (request.getMetadata().get("cachedContent") instanceof String cached && !cached.isBlank()) {
+                body.put("cachedContent", cached);
             }
         }
         return body;
@@ -322,27 +333,72 @@ public class GeminiProviderClient extends AbstractProviderClient {
                     config.put("thinkingConfig", geminiThinkingConfig);
                 }
             }
+            if (request.getGenerationConfig().getResponseFormat() != null) {
+                String responseType = request.getGenerationConfig().getResponseFormat().getType();
+                if ("json_object".equals(responseType)) {
+                    config.put("responseMimeType", "application/json");
+                } else if ("json_schema".equals(responseType)) {
+                    config.put("responseMimeType", "application/json");
+                    if (request.getGenerationConfig().getResponseFormat().getSchema() != null) {
+                        config.put("responseSchema", request.getGenerationConfig().getResponseFormat().getSchema());
+                    }
+                }
+            }
+            if (request.getGenerationConfig().getN() != null) {
+                config.put("candidateCount", request.getGenerationConfig().getN());
+            }
         }
         return config;
     }
 
     /**
-     * 构建工具定义（Gemini 用 functionDeclarations 而非 tools）
+     * 构建工具定义（Gemini 用 functionDeclarations 而非 tools，支持内置工具）
      */
-    private List<Map<String, Object>> buildTools(List<UnifiedTool> tools) {
-        List<Map<String, Object>> declarations = new ArrayList<>();
+    private Map<String, Object> buildTools(List<UnifiedTool> tools) {
+        Map<String, Object> toolsMap = new LinkedHashMap<>();
+        List<UnifiedTool> customTools = new ArrayList<>();
+        boolean hasGoogleSearch = false;
+        boolean hasCodeExecution = false;
+        boolean hasRetrieval = false;
         for (UnifiedTool tool : tools) {
-            Map<String, Object> func = new LinkedHashMap<>();
-            func.put("name", tool.getName());
-            if (tool.getDescription() != null) {
-                func.put("description", tool.getDescription());
+            if ("server_web_search".equals(tool.getToolCategory()) || "google_search".equals(tool.getType())) {
+                hasGoogleSearch = true;
+            } else if ("server_code_execution".equals(tool.getToolCategory()) || "code_execution".equals(tool.getType())) {
+                hasCodeExecution = true;
+            } else if ("retrieval".equals(tool.getType())) {
+                hasRetrieval = true;
+            } else {
+                // toolCategory="server" 或其他未知类别 — 跳过，不归入 retrieval
+                log.warn("[Gemini] 跳过未知工具类别: name={}, category={}, type={}",
+                        tool.getName(), tool.getToolCategory(), tool.getType());
+                customTools.add(tool);
             }
-            if (tool.getInputSchema() != null) {
-                func.put("parameters", tool.getInputSchema());
-            }
-            declarations.add(func);
         }
-        return List.of(Map.of("functionDeclarations", declarations));
+        if (!customTools.isEmpty()) {
+            List<Map<String, Object>> declarations = new ArrayList<>();
+            for (UnifiedTool tool : customTools) {
+                Map<String, Object> func = new LinkedHashMap<>();
+                func.put("name", tool.getName());
+                if (tool.getDescription() != null) {
+                    func.put("description", tool.getDescription());
+                }
+                if (tool.getInputSchema() != null) {
+                    func.put("parameters", tool.getInputSchema());
+                }
+                declarations.add(func);
+            }
+            toolsMap.put("functionDeclarations", declarations);
+        }
+        if (hasGoogleSearch) {
+            toolsMap.put("googleSearch", Map.of());
+        }
+        if (hasCodeExecution) {
+            toolsMap.put("codeExecution", Map.of());
+        }
+        if (hasRetrieval) {
+            toolsMap.put("retrieval", Map.of());
+        }
+        return toolsMap;
     }
 
     /**
@@ -655,6 +711,9 @@ public class GeminiProviderClient extends AbstractProviderClient {
         JsonNode cachedNode = usageNode.path("cachedContentTokenCount");
         if (!cachedNode.isMissingNode() && !cachedNode.isNull()) {
             usage.setCachedInputTokens(cachedNode.asInt());
+        }
+        if (usageNode.has("thoughtsTokenCount") && !usageNode.get("thoughtsTokenCount").isNull()) {
+            usage.setReasoningTokens(usageNode.get("thoughtsTokenCount").asInt());
         }
         return usage;
     }

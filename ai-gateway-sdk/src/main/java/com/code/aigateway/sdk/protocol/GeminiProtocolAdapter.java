@@ -64,7 +64,24 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         unified.setMessages(parseContents(contents));
 
         // 解析工具定义：functionDeclarations → tools
-        unified.setTools(parseFunctionDeclarations(req.get("tools")));
+        unified.setTools(parseTools(req.get("tools")));
+
+        // 解析 safetySettings
+        if (req.get("safetySettings") instanceof List<?> safetyList) {
+            if (unified.getMetadata() == null) {
+                unified.setMetadata(new LinkedHashMap<>());
+            }
+            unified.getMetadata().put("safetySettings", safetyList);
+        }
+
+        // 解析 cachedContent
+        if (req.get("cachedContent") instanceof String cached && !cached.isBlank()) {
+            if (unified.getMetadata() == null) {
+                unified.setMetadata(new LinkedHashMap<>());
+            }
+            unified.getMetadata().put("cachedContent", cached);
+        }
+
         unified.setToolChoice(parseToolConfig(req.get("tool_config")));
 
         return unified;
@@ -386,29 +403,54 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         return sb.isEmpty() ? null : sb.toString();
     }
 
-    /** 解析 functionDeclarations → UnifiedTool[] */
+    /** 解析 functionDeclarations → UnifiedTool[]，同时解析内置工具 */
     @SuppressWarnings("unchecked")
-    private List<UnifiedTool> parseFunctionDeclarations(Object toolsObj) {
+    private List<UnifiedTool> parseTools(Object toolsObj) {
         if (!(toolsObj instanceof Map<?, ?> toolsMap)) return List.of();
         Map<String, Object> tools = toStringMap(toolsMap);
         Object declarations = tools.get("functionDeclarations");
-        if (!(declarations instanceof List<?> list)) return List.of();
 
         List<UnifiedTool> result = new ArrayList<>();
-        for (Object item : list) {
-            if (!(item instanceof Map<?, ?> raw)) continue;
-            Map<String, Object> decl = toStringMap(raw);
+        if (declarations instanceof List<?> list) {
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?> raw)) continue;
+                Map<String, Object> decl = toStringMap(raw);
 
-            String name = (String) decl.get("name");
-            if (name == null || name.isBlank()) continue;
+                String name = (String) decl.get("name");
+                if (name == null || name.isBlank()) continue;
 
-            UnifiedTool t = new UnifiedTool();
-            t.setName(name);
-            t.setDescription((String) decl.get("description"));
-            t.setType("function");
-            t.setInputSchema((Map<String, Object>) decl.get("parameters"));
-            result.add(t);
+                UnifiedTool t = new UnifiedTool();
+                t.setName(name);
+                t.setDescription((String) decl.get("description"));
+                t.setType("function");
+                t.setInputSchema((Map<String, Object>) decl.get("parameters"));
+                result.add(t);
+            }
         }
+
+        // 解析内置工具（googleSearch, codeExecution, retrieval）
+        if (tools.get("googleSearch") != null) {
+            UnifiedTool searchTool = new UnifiedTool();
+            searchTool.setName("google_search");
+            searchTool.setType("google_search");
+            searchTool.setToolCategory("server_web_search");
+            result.add(searchTool);
+        }
+        if (tools.get("codeExecution") != null) {
+            UnifiedTool execTool = new UnifiedTool();
+            execTool.setName("code_execution");
+            execTool.setType("code_execution");
+            execTool.setToolCategory("server_code_execution");
+            result.add(execTool);
+        }
+        if (tools.get("retrieval") != null) {
+            UnifiedTool retrievalTool = new UnifiedTool();
+            retrievalTool.setName("retrieval");
+            retrievalTool.setType("retrieval");
+            retrievalTool.setToolCategory("server");
+            result.add(retrievalTool);
+        }
+
         return result;
     }
 
@@ -461,6 +503,35 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
 
         // thinking 配置（Gemini 3/3.1）
         parseGeminiThinkingConfig(req, config);
+
+        // 响应 MIME 类型（Gemini response_mime_type / responseMimeType）
+        if (req.get("responseMimeType") instanceof String mime && !mime.isBlank()) {
+            UnifiedResponseFormat format = config.getResponseFormat() != null 
+                ? config.getResponseFormat() : new UnifiedResponseFormat();
+            format.setType("json_object".equals(mime) || "application/json".equals(mime) ? "json_object" : "text");
+            config.setResponseFormat(format);
+        }
+
+        // 响应 Schema（Gemini response_schema / responseSchema）
+        if (req.get("responseSchema") instanceof Map<?, ?> schema) {
+            UnifiedResponseFormat format = config.getResponseFormat() != null 
+                ? config.getResponseFormat() : new UnifiedResponseFormat();
+            // 仅在当前 mime 为 JSON 时设置 json_schema，避免在 text/plain 场景下错误覆盖
+            if ("text".equals(format.getType())) {
+                format.setType("json_object");
+            }
+            format.setType("json_schema");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> s = (Map<String, Object>) schema;
+            format.setName((String) s.get("name"));
+            format.setSchema(s);
+            config.setResponseFormat(format);
+        }
+
+        // 响应模态（Gemini response_modalities）— P2 后续迭代，暂不存储
+
+        // 候选数量
+        config.setN(req.get("candidateCount") instanceof Number n ? n.intValue() : null);
 
         return config;
     }
@@ -522,6 +593,9 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         meta.put("totalTokenCount", usage.getTotalTokens() != null ? usage.getTotalTokens() : 0);
         if (usage.getCachedInputTokens() != null && usage.getCachedInputTokens() > 0) {
             meta.put("cachedContentTokenCount", usage.getCachedInputTokens());
+        }
+        if (usage.getReasoningTokens() != null && usage.getReasoningTokens() > 0) {
+            meta.put("thoughtsTokenCount", usage.getReasoningTokens());
         }
         return meta;
     }

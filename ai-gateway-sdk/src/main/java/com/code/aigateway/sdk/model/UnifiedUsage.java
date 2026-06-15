@@ -23,6 +23,9 @@ public class UnifiedUsage {
     /** 总 Token 数量 */
     private Integer totalTokens;
 
+    /** 推理 Token 数量（OpenAI reasoning_tokens / Anthropic thinking tokens / Gemini thought tokens） */
+    private Integer reasoningTokens;
+
     /**
      * Anthropic 原始 input_tokens（不含缓存部分），仅由 Anthropic Provider 设置。
      * <p>用于协议编码还原 Anthropic 原始值，其他 Provider 为 null。</p>

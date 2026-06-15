@@ -87,6 +87,12 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         result.put("object", "chat.completion");
         result.put("created", response.getCreated() != null ? response.getCreated() : System.currentTimeMillis() / 1000);
         result.put("model", response.getModel());
+        if (response.getServiceTier() != null) {
+            result.put("service_tier", response.getServiceTier());
+        }
+        if (response.getSystemFingerprint() != null) {
+            result.put("system_fingerprint", response.getSystemFingerprint());
+        }
         result.put("choices", List.of(choice));
         if (response.getUsage() != null) {
             result.put("usage", encodeUsage(response.getUsage()));
@@ -256,6 +262,15 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         // 编码缓存命中 Token：OpenAI Chat Completions 格式为 prompt_tokens_details.cached_tokens
         if (usage.getCachedInputTokens() != null) {
             result.put("prompt_tokens_details", Map.of("cached_tokens", usage.getCachedInputTokens()));
+        }
+        // 推理 Token（OpenAI reasoning_tokens，编码到 completion_tokens_details）
+        if (usage.getReasoningTokens() != null) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> completionDetails = result.containsKey("completion_tokens_details")
+                ? (Map<String, Object>) result.get("completion_tokens_details")
+                : new LinkedHashMap<>();
+            completionDetails.put("reasoning_tokens", usage.getReasoningTokens());
+            result.put("completion_tokens_details", completionDetails);
         }
         return result;
     }

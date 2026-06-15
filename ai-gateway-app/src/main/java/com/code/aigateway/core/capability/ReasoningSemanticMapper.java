@@ -127,6 +127,11 @@ public class ReasoningSemanticMapper {
         } else {
             thinking.put("summary", "auto");
         }
+
+        // 回写 Anthropic thinking.display（summarized/omitted）
+        if (reasoning.getDisplayMode() != null && !reasoning.getDisplayMode().isBlank()) {
+            thinking.put("display", reasoning.getDisplayMode());
+        }
         return thinking;
     }
 

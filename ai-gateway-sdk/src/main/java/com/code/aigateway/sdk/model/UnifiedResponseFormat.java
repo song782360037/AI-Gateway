@@ -21,4 +21,7 @@ public class UnifiedResponseFormat {
 
     /** JSON Schema */
     private Map<String, Object> schema;
+
+    /** JSON Schema 描述（OpenAI response_format.json_schema.description / Anthropic output_config.format.json_schema.description） */
+    private String description;
 }

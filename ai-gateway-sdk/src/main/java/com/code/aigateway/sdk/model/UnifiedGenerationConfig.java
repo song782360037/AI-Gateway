@@ -3,6 +3,7 @@ package com.code.aigateway.sdk.model;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 统一的生成配置
@@ -31,14 +32,50 @@ public class UnifiedGenerationConfig {
     /** reasoning/thinking 配置 */
     private UnifiedReasoningConfig reasoning;
 
-    /** OpenAI reasoning_effort 参数（兼容存量调用，内部同步到 reasoning.effort） */
+    /** OpenAI reasoning_effort 参数（兼容存量调用，内部同步到 reasoning.effort）
+     * @deprecated 请使用 {@link #reasoning} 的 {@code effort} 字段替代。计划在 v2.0 移除，存量代码需逐步迁移。
+     */
+    @Deprecated
     private String reasoningEffort;
 
-    /** Anthropic thinking 开关（兼容存量调用，内部同步到 reasoning.enabled） */
+    /** Anthropic thinking 开关（兼容存量调用，内部同步到 reasoning.enabled）
+     * @deprecated 请使用 {@link #reasoning} 的 {@code enabled} 字段替代。计划在 v2.0 移除，存量代码需逐步迁移。
+     */
+    @Deprecated
     private Boolean thinkingEnabled;
 
-    /** Anthropic thinking 预算 token 数（兼容存量调用，内部同步到 reasoning.budgetTokens） */
+    /** Anthropic thinking 预算 token 数（兼容存量调用，内部同步到 reasoning.budgetTokens）
+     * @deprecated 请使用 {@link #reasoning} 的 {@code budgetTokens} 字段替代。计划在 v2.0 移除，存量代码需逐步迁移。
+     */
+    @Deprecated
     private Integer thinkingBudgetTokens;
+
+    /** 频率惩罚（OpenAI frequency_penalty, -2.0 ~ 2.0） */
+    private Double frequencyPenalty;
+
+    /** 存在惩罚（OpenAI presence_penalty, -2.0 ~ 2.0） */
+    private Double presencePenalty;
+
+    /** 随机种子（OpenAI seed） */
+    private Integer seed;
+
+    /** 用户标识（OpenAI user） */
+    private String user;
+
+    /** 是否返回对数概率（OpenAI logprobs） */
+    private Boolean logprobs;
+
+    /** 返回最高对数概率的 token 数（OpenAI top_logprobs） */
+    private Integer topLogprobs;
+
+    /** 返回的候选数量（OpenAI n） */
+    private Integer n;
+
+    /** 响应格式配置（OpenAI response_format / Gemini response_mime_type + response_schema） */
+    private UnifiedResponseFormat responseFormat;
+
+    /** 扩展元数据（如 Gemini responseModalities 等协议特有字段） */
+    private Map<String, Object> metadata;
 
     public void setReasoning(UnifiedReasoningConfig reasoning) {
         this.reasoning = reasoning;

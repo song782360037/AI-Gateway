@@ -29,6 +29,12 @@ public class UnifiedResponse {
     /** 创建时间（Unix 秒） */
     private Long created;
 
+    /** 服务层级（OpenAI service_tier） */
+    private String serviceTier;
+
+    /** 系统指纹（OpenAI system_fingerprint） */
+    private String systemFingerprint;
+
     /** Token 使用统计 */
     private UnifiedUsage usage;
 

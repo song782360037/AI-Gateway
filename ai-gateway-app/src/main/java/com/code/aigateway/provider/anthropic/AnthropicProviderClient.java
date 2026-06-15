@@ -257,6 +257,20 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         if (request.getToolChoice() != null) {
             body.put("tool_choice", buildToolChoice(request.getToolChoice()));
         }
+        if (request.getResponseFormat() != null && "json_schema".equals(request.getResponseFormat().getType())) {
+            Map<String, Object> formatInner = new LinkedHashMap<>();
+            formatInner.put("type", "json_schema");
+            Map<String, Object> jsonSchema = new LinkedHashMap<>();
+            jsonSchema.put("name", request.getResponseFormat().getName());
+            if (request.getResponseFormat().getStrict() != null) {
+                jsonSchema.put("strict", request.getResponseFormat().getStrict());
+            }
+            jsonSchema.put("schema", request.getResponseFormat().getSchema());
+            formatInner.put("json_schema", jsonSchema);
+            Map<String, Object> outputConfig = new LinkedHashMap<>();
+            outputConfig.put("format", formatInner);
+            body.put("output_config", outputConfig);
+        }
         return body;
     }
 
@@ -316,9 +330,10 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             return Map.of("role", "user", "content", "");
         }
 
-        // 检查是否只有文本内容（走快速路径）
+        // 检查是否只有文本内容且无 cache_control（走快速路径）
         boolean hasOnlyText = msg.getParts().stream().allMatch(p -> "text".equals(p.getType()));
-        if (hasOnlyText) {
+        boolean anyCacheControl = msg.getParts().stream().anyMatch(AnthropicProviderClient::hasCacheControl);
+        if (hasOnlyText && !anyCacheControl) {
             return Map.of("role", "user", "content", extractTextContent(msg));
         }
 
@@ -328,16 +343,20 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             if ("text".equals(part.getType())) {
                 String text = part.getText() != null ? part.getText() : "";
                 if (!text.isEmpty()) {
-                    content.add(Map.of("type", "text", "text", text));
+                    Map<String, Object> block = new LinkedHashMap<>();
+                    block.put("type", "text");
+                    block.put("text", text);
+                    attachCacheControl(block, part);
+                    content.add(block);
                 }
             } else if ("image".equals(part.getType())) {
                 content.add(buildAnthropicImageBlock(part));
             }
         }
 
-        // 单个文本块简化为字符串
+        // 单个文本块简化为字符串（带 cache_control 时保留对象形式）
         if (content.size() == 1 && content.getFirst() instanceof Map<?, ?> map
-                && "text".equals(map.get("type"))) {
+                && "text".equals(map.get("type")) && !map.containsKey("cache_control")) {
             return Map.of("role", "user", "content", map.get("text"));
         }
         return Map.of("role", "user", "content", content);
@@ -364,7 +383,33 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         } else {
             throw new GatewayException(ErrorCode.INVALID_REQUEST, "image part is missing base64 data or url");
         }
-        return Map.of("type", "image", "source", source);
+        Map<String, Object> block = new LinkedHashMap<>();
+        block.put("type", "image");
+        block.put("source", source);
+        attachCacheControl(block, part);
+        return block;
+    }
+
+    /**
+     * 判断 part 是否携带 cache_control 标记
+     */
+    private static boolean hasCacheControl(UnifiedPart part) {
+        return part.getAttributes() != null
+                && part.getAttributes().get("cache_control") instanceof Map<?, ?>;
+    }
+
+    /**
+     * 将 part.attributes 中的 cache_control 回写到 content block
+     * <p>用于在出站时还原 Anthropic prompt caching 提示</p>
+     */
+    @SuppressWarnings("unchecked")
+    private static void attachCacheControl(Map<String, Object> block, UnifiedPart part) {
+        if (part.getAttributes() == null) {
+            return;
+        }
+        if (part.getAttributes().get("cache_control") instanceof Map<?, ?> cc) {
+            block.put("cache_control", (Map<String, Object>) cc);
+        }
     }
 
     /**
@@ -416,7 +461,11 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         for (UnifiedPart part : msg.getParts()) {
             if ("text".equals(part.getType())) {
                 if (part.getText() != null && !part.getText().isEmpty()) {
-                    content.add(Map.of("type", "text", "text", part.getText()));
+                    Map<String, Object> block = new LinkedHashMap<>();
+                    block.put("type", "text");
+                    block.put("text", part.getText());
+                    attachCacheControl(block, part);
+                    content.add(block);
                 }
             } else if ("thinking".equals(part.getType())) {
                 hasThinking = true;
@@ -456,6 +505,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             thinking.put("signature", sig);
         }
 
+        attachCacheControl(thinking, part);
         return thinking;
     }
 
@@ -523,6 +573,23 @@ public class AnthropicProviderClient extends AbstractProviderClient {
     private List<Map<String, Object>> buildTools(List<UnifiedTool> tools) {
         List<Map<String, Object>> result = new ArrayList<>();
         for (UnifiedTool tool : tools) {
+            // 内置工具：按 Anthropic 协议格式输出
+            if ("server_web_search".equals(tool.getToolCategory())) {
+                Map<String, Object> t = new LinkedHashMap<>();
+                t.put("type", "web_search_20250305");
+                t.put("name", "web_search");
+                result.add(t);
+                continue;
+            }
+            if ("server_code_execution".equals(tool.getToolCategory())) {
+                Map<String, Object> t = new LinkedHashMap<>();
+                t.put("type", "code_execution_20250522");
+                t.put("name", "code_execution");
+                result.add(t);
+                continue;
+            }
+
+            // 自定义 function 工具
             Map<String, Object> toolDef = new LinkedHashMap<>();
             toolDef.put("name", tool.getName());
             if (tool.getDescription() != null) {
@@ -530,6 +597,15 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             }
             if (tool.getInputSchema() != null) {
                 toolDef.put("input_schema", tool.getInputSchema());
+            }
+            if (tool.getStrict() != null) {
+                toolDef.put("strict", tool.getStrict());
+            }
+            if (tool.getAllowedCallers() != null && !tool.getAllowedCallers().isEmpty()) {
+                toolDef.put("allowed_callers", tool.getAllowedCallers());
+            }
+            if (tool.getDeferLoading() != null) {
+                toolDef.put("defer_loading", tool.getDeferLoading());
             }
             result.add(toolDef);
         }
@@ -547,9 +623,31 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             return null;
         }
         return switch (choice.getType()) {
-            case "auto" -> Map.of("type", "auto");
-            case "required" -> Map.of("type", "any");
-            case "specific" -> Map.of("type", "tool", "name", choice.getToolName());
+            case "auto" -> {
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("type", "auto");
+                if (choice.getDisableParallelToolUse() != null) {
+                    result.put("disable_parallel_tool_use", choice.getDisableParallelToolUse());
+                }
+                yield result;
+            }
+            case "required" -> {
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("type", "any");
+                if (choice.getDisableParallelToolUse() != null) {
+                    result.put("disable_parallel_tool_use", choice.getDisableParallelToolUse());
+                }
+                yield result;
+            }
+            case "specific" -> {
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("type", "tool");
+                result.put("name", choice.getToolName());
+                if (choice.getDisableParallelToolUse() != null) {
+                    result.put("disable_parallel_tool_use", choice.getDisableParallelToolUse());
+                }
+                yield result;
+            }
             default -> null;
         };
     }

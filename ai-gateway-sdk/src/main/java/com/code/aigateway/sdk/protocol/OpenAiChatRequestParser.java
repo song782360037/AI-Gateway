@@ -42,6 +42,14 @@ class OpenAiChatRequestParser {
         unified.setModel(ProtocolUtils.requireString(req, "model", "model is required"));
         unified.setStream(Boolean.TRUE.equals(req.get("stream")));
         unified.setMetadata((Map<String, Object>) req.get("metadata"));
+
+        // stream_options 存入 metadata（不做深层解析）
+        if (req.get("stream_options") instanceof Map<?, ?> streamOpts) {
+            if (unified.getMetadata() == null) {
+                unified.setMetadata(new java.util.LinkedHashMap<>());
+            }
+            unified.getMetadata().put("stream_options", streamOpts);
+        }
         unified.setGenerationConfig(parseGenerationConfig(req));
         unified.setResponseFormat(parseResponseFormat(req.get("response_format")));
 
@@ -249,6 +257,25 @@ class OpenAiChatRequestParser {
                 config.getReasoning().setEnabled(b);
             }
         }
+
+        // 频率/存在惩罚（OpenAI frequency_penalty / presence_penalty）
+        config.setFrequencyPenalty(req.get("frequency_penalty") instanceof Number n ? n.doubleValue() : null);
+        config.setPresencePenalty(req.get("presence_penalty") instanceof Number n ? n.doubleValue() : null);
+
+        // 随机种子（OpenAI seed）
+        config.setSeed(req.get("seed") instanceof Number n ? n.intValue() : null);
+
+        // 用户标识（OpenAI user）
+        if (req.get("user") instanceof String u && !u.isBlank()) {
+            config.setUser(u);
+        }
+
+        // 候选数量（OpenAI n）
+        config.setN(req.get("n") instanceof Number n ? n.intValue() : null);
+
+        // logprobs（OpenAI logprobs / top_logprobs）
+        config.setLogprobs(req.get("logprobs") instanceof Boolean b ? b : null);
+        config.setTopLogprobs(req.get("top_logprobs") instanceof Number n ? n.intValue() : null);
 
         // stop sequences
         if (req.get("stop") instanceof String s) {
