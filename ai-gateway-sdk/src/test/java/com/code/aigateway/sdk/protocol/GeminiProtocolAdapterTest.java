@@ -8,6 +8,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -301,6 +303,34 @@ class GeminiProtocolAdapterTest {
             assertThat(usageMeta.get("candidatesTokenCount")).isEqualTo(10);
             assertThat(usageMeta.get("totalTokenCount")).isEqualTo(30);
         }
+
+        @ParameterizedTest(name = "[{index}] finishReason={0} → Gemini finishReason={1}")
+        @DisplayName("finishReason → Gemini finishReason 完整映射表")
+        @CsvSource({
+                // 基础映射
+                "stop, STOP",
+                "length, MAX_TOKENS",
+                "tool_calls, FUNCTION_CALL",
+                // 修复的语义丢失：content_filter→SAFETY（原为 STOP），error→OTHER
+                "content_filter, SAFETY",
+                "error, OTHER",
+                // Anthropic/OpenAI 原生 finishReason 归一
+                "end_turn, STOP",
+                "tool_use, FUNCTION_CALL",
+                "max_tokens, MAX_TOKENS",
+                "refusal_stop, SAFETY"
+        })
+        @SuppressWarnings("unchecked")
+        void encodeResponse_finishReasonMappingTable(String finishReason, String expectedGeminiFinishReason) {
+            UnifiedResponse response = buildTextResponse("Hi", "gemini-tbl");
+            response.setFinishReason(finishReason);
+
+            Object result = adapter.encodeResponse(response);
+            Map<String, Object> map = (Map<String, Object>) result;
+
+            List<Map<String, Object>> candidates = (List<Map<String, Object>>) map.get("candidates");
+            assertThat(candidates.get(0).get("finishReason")).isEqualTo(expectedGeminiFinishReason);
+        }
     }
 
     // ===================== 流式编码 =====================
@@ -329,13 +359,32 @@ class GeminiProtocolAdapterTest {
         }
 
         @Test
-        @DisplayName("done 事件被静默丢弃")
-        void encodeStreamEvent_done_discarded() {
+        @DisplayName("done 事件编码为最终 chunk（携带 finishReason）")
+        void encodeStreamEvent_done_emitsFinalChunk() {
             UnifiedStreamEvent event = UnifiedStreamEvent.done("stop");
 
             List<EncodedEvent> events = adapter.encodeStreamEvent(event, ctx);
 
-            assertThat(events).isEmpty();
+            assertThat(events).hasSize(1);
+            assertThat(events.get(0).data()).contains("\"finishReason\":\"STOP\"");
+            assertThat(events.get(0).data()).contains("candidates");
+        }
+
+        @Test
+        @DisplayName("done 事件携带 metadata 时透传到 candidate（safetyRatings 等）")
+        void encodeStreamEvent_doneWithMetadata_passthrough() {
+            UnifiedStreamEvent event = UnifiedStreamEvent.done("stop");
+            event.setMetadata(Map.of(
+                    "safetyRatings", java.util.List.of(
+                            Map.of("category", "HARM_CATEGORY_HARASSMENT", "probability", "NEGLIGIBLE")),
+                    "citationMetadata", Map.of("citationSources", java.util.List.of())));
+
+            List<EncodedEvent> events = adapter.encodeStreamEvent(event, ctx);
+
+            assertThat(events).hasSize(1);
+            assertThat(events.get(0).data()).contains("safetyRatings");
+            assertThat(events.get(0).data()).contains("citationMetadata");
+            assertThat(events.get(0).data()).contains("\"finishReason\":\"STOP\"");
         }
 
         @Test

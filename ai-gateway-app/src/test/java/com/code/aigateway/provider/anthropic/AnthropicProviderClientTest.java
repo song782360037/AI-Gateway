@@ -167,6 +167,77 @@ class AnthropicProviderClientTest {
                 .verifyComplete();
     }
 
+    // ==================== 2b. 非流式 stop_sequence 透传 ====================
+
+    @Test
+    void chat_stopSequenceResponse_setsStopSequenceField() {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {
+                      "id": "msg_ss",
+                      "type": "message",
+                      "role": "assistant",
+                      "model": "claude-3-5-sonnet-20241022",
+                      "content": [{"type": "text", "text": "被停止序列截断"}],
+                      "stop_reason": "stop_sequence",
+                      "stop_sequence": "END",
+                      "usage": {"input_tokens": 10, "output_tokens": 5}
+                    }
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(buildBasicRequest(false)))
+                .assertNext(response -> {
+                    assertEquals("stop_sequence", response.getFinishReason(),
+                            "stop_sequence 应保持原样透传到 Unified finishReason");
+                    assertEquals("END", response.getStopSequence(),
+                            "stop_sequence 值应被解析到 UnifiedResponse.stopSequence");
+                })
+                .verifyComplete();
+    }
+
+    // ==================== 2c. 非流式 server_tool_use 解析 ====================
+
+    @Test
+    void chat_serverToolUseContentBlock_parsedIntoUnifiedPart() {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {
+                      "id": "msg_stu",
+                      "type": "message",
+                      "role": "assistant",
+                      "model": "claude-3-5-sonnet-20241022",
+                      "content": [
+                        {"type": "text", "text": "正在为您搜索"},
+                        {"type": "server_tool_use", "tool_type": "web_search", "tool_use_id": "srvu_001"},
+                        {"type": "web_search_tool_result", "tool_use_id": "srvu_001", "content": [{"type": "text", "text": "搜索结果"}]}
+                      ],
+                      "stop_reason": "end_turn",
+                      "usage": {"input_tokens": 15, "output_tokens": 8}
+                    }
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(buildBasicRequest(false)))
+                .assertNext(response -> {
+                    List<UnifiedPart> parts = response.getOutputs().getFirst().getParts();
+                    assertNotNull(parts);
+                    assertTrue(parts.size() >= 2, "应包含文本 part + 服务器端工具 part");
+                    // 第一个 part 是文本
+                    assertEquals("text", parts.get(0).getType());
+                    // 后续应包含 server_tool_use / web_search_tool_result 类型 part
+                    boolean hasServerToolPart = parts.stream()
+                            .anyMatch(p -> UnifiedPart.TYPE_SERVER_TOOL_USE.equals(p.getType())
+                                    || UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT.equals(p.getType()));
+                    assertTrue(hasServerToolPart, "服务器端工具 content block 应被解析为 UnifiedPart");
+                })
+                .verifyComplete();
+    }
+
     // ==================== 3. 流式文本响应解析 ====================
 
     @Test
@@ -385,6 +456,63 @@ class AnthropicProviderClientTest {
                     assertEquals("done", event.getType());
                     assertEquals("tool_calls", event.getFinishReason());
                 })
+                .verifyComplete();
+    }
+
+    // ==================== 4b. 流式 server_tool_use 透传 ====================
+
+    @Test
+    void streamChat_serverToolUse_emitsContentBlockEvent() {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, """
+                    data: {"type":"message_start","message":{"id":"msg_stu_s","type":"message","role":"assistant","model":"claude-3-5-sonnet-20241022","usage":{"input_tokens":15}}}
+
+                    data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+                    data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"正在搜索"}}
+
+                    data: {"type":"content_block_stop","index":0}
+
+                    data: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","tool_type":"web_search","tool_use_id":"srvu_001"}}
+
+                    data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"test\\"}"}}
+
+                    data: {"type":"content_block_stop","index":1}
+
+                    data: {"type":"content_block_start","index":2,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvu_001","content":[{"type":"text","text":""}]}}
+
+                    data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"搜索结果"}}
+
+                    data: {"type":"content_block_stop","index":2}
+
+                    data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20}}
+
+                    data: {"type":"message_stop"}
+
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.streamChat(buildBasicRequest(true)))
+                .assertNext(event -> assertEquals(UnifiedStreamEvent.TYPE_USAGE_ONLY, event.getType()))
+                .assertNext(event -> assertEquals("text_delta", event.getType()))
+                // server_tool_use content_block_stop 触发 content_block 事件
+                .assertNext(event -> {
+                    assertEquals(UnifiedStreamEvent.TYPE_CONTENT_BLOCK, event.getType());
+                    assertNotNull(event.getContentBlock());
+                    assertEquals("server_tool_use", event.getContentBlock().get("type"));
+                    assertEquals("web_search", event.getContentBlock().get("tool_type"));
+                    // 累积的 input_json_delta 应被合并
+                    assertEquals("{\"query\":\"test\"}", event.getContentBlock().get("input"));
+                })
+                // web_search_tool_result content_block_stop 触发 content_block 事件
+                .assertNext(event -> {
+                    assertEquals(UnifiedStreamEvent.TYPE_CONTENT_BLOCK, event.getType());
+                    assertNotNull(event.getContentBlock());
+                    assertEquals("web_search_tool_result", event.getContentBlock().get("type"));
+                })
+                .assertNext(event -> assertEquals("done", event.getType()))
                 .verifyComplete();
     }
 

@@ -141,6 +141,52 @@ class GeminiProviderClientTest {
         assertNull(authorizationHeader.get());
     }
 
+    // ==================== 1b. 非流式 candidate 元数据解析 ====================
+
+    @Test
+    void chat_responseWithCandidateMetadata_parsedIntoOutputMetadata() {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {
+                      "candidates": [{
+                        "content": {
+                          "parts": [{"text": "带元数据的响应"}],
+                          "role": "model"
+                        },
+                        "finishReason": "STOP",
+                        "safetyRatings": [{"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE"}],
+                        "citationMetadata": {"citationSources": [{"startIndex": 0, "endIndex": 10, "uri": "https://example.com"}]}
+                      }],
+                      "usageMetadata": {
+                        "promptTokenCount": 10,
+                        "candidatesTokenCount": 5,
+                        "totalTokenCount": 15
+                      },
+                      "modelVersion": "gemini-2.0-flash",
+                      "responseId": "resp-12345"
+                    }
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(buildTextRequest(false)))
+                .assertNext(response -> {
+                    // candidate 级别 metadata 应被解析到 output.metadata
+                    UnifiedOutput output = response.getOutputs().get(0);
+                    assertNotNull(output.getMetadata(), "candidate 级别 metadata 应被解析");
+                    assertNotNull(output.getMetadata().get("safetyRatings"),
+                            "safetyRatings 应被透传到 output.metadata");
+                    assertNotNull(output.getMetadata().get("citationMetadata"),
+                            "citationMetadata 应被透传到 output.metadata");
+                    // response 级别 metadata 应被解析到 response.metadata
+                    assertNotNull(response.getMetadata(), "response 级别 metadata 应被解析");
+                    assertNotNull(response.getMetadata().get("responseId"),
+                            "responseId 应被透传到 response.metadata");
+                })
+                .verifyComplete();
+    }
+
     // ==================== 2. 非流式函数调用解析 ====================
 
     @Test

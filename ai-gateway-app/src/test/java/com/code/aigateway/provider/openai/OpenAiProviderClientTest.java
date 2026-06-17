@@ -236,6 +236,69 @@ class OpenAiProviderClientTest {
     }
 
     @Test
+    void chat_nonStreamLogprobs_parsedIntoOutputLogprobs() {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {
+                      "id": "chatcmpl-logprobs-1",
+                      "object": "chat.completion",
+                      "created": 1710000000,
+                      "model": "gpt-4o",
+                      "choices": [
+                        {
+                          "index": 0,
+                          "message": {"role": "assistant", "content": "hi"},
+                          "logprobs": {
+                            "content": [{"token": "hi", "logprob": -0.01, "bytes": [104, 105]}],
+                            "tokens": ["hi"]
+                          },
+                          "finish_reason": "stop"
+                        }
+                      ],
+                      "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}
+                    }
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(buildRequest(false)))
+                .assertNext(response -> {
+                    assertNotNull(response.getOutputs());
+                    assertEquals(1, response.getOutputs().size());
+                    assertNotNull(response.getOutputs().get(0).getLogprobs(),
+                            "非流式 logprobs 应被解析到 output.logprobs");
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void streamChat_logprobsInFinishChunk_parsedIntoDoneEvent() {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, """
+                    data: {"id":"chatcmpl-lp-stream","object":"chat.completion.chunk","created":1710000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}
+
+                    data: {"id":"chatcmpl-lp-stream","object":"chat.completion.chunk","created":1710000000,"model":"gpt-4o","choices":[{"index":0,"delta":{},"logprobs":{"content":[{"token":"hi","logprob":-0.02}]},"finish_reason":"stop"}]}
+
+                    data: [DONE]
+
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.streamChat(buildRequest(true)))
+                .assertNext(event -> assertEquals("text_delta", event.getType()))
+                .assertNext(event -> {
+                    assertEquals("done", event.getType());
+                    assertEquals("stop", event.getFinishReason());
+                    assertNotNull(event.getLogprobs(),
+                            "流式 logprobs 应被解析到 done 事件的 logprobs 字段");
+                })
+                .verifyComplete();
+    }
+
+    @Test
     void chat_rateLimited_throwsProviderRateLimit() {
         startServer(exchange -> {
             captureRequest(exchange);

@@ -81,6 +81,13 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         choice.put("index", 0);
         choice.put("message", message);
         choice.put("finish_reason", response.getFinishReason());
+        // 修复：透传 logprobs（当请求 logprobs=true 且上游返回时，由 Provider 层填充到 outputs[0].logprobs）
+        if (response.getOutputs() != null && !response.getOutputs().isEmpty()) {
+            UnifiedOutput firstOutput = response.getOutputs().get(0);
+            if (firstOutput.getLogprobs() != null) {
+                choice.put("logprobs", firstOutput.getLogprobs());
+            }
+        }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", response.getId());
@@ -181,6 +188,16 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         // 若 done 事件携带 usage，编码到最终 chunk 中（支持 stream_options.include_usage 场景）
         if (event.getUsage() != null) {
             chunk.put("usage", encodeUsage(event.getUsage()));
+        }
+        // 流式 logprobs 透传：当请求 logprobs=true 时，上游在携带 finish_reason 的 chunk 中返回 logprobs
+        // 需注入到 choice.logprobs，与非流式 encodeResponse 行为一致
+        if (event.getLogprobs() != null) {
+            Object choicesObj = chunk.get("choices");
+            if (choicesObj instanceof List<?> choices && !choices.isEmpty() && choices.get(0) instanceof Map<?, ?> firstChoice) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> choiceMap = (Map<String, Object>) firstChoice;
+                choiceMap.put("logprobs", event.getLogprobs());
+            }
         }
         return List.of(EncodedEvent.data(ctx.toJson(chunk)));
     }

@@ -680,14 +680,28 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
 
     // ==================== 工具方法 ====================
 
-    /** status → finishReason */
+    /**
+     * status → finishReason 映射。
+     * <p>
+     * 修复：cancelled/in_progress/queued 等非终态或异常状态映射为 error，
+     * 避免原样透传到 Unified 后被其他协议的 encode 当作未知值处理。
+     * default 保留原样透传以兼容未来新增 status。
+     * </p>
+     */
     private String mapStatus(String status) {
         if (status == null) return null;
         return switch (status) {
             case "completed" -> "stop";
             case "incomplete" -> "length";
             case "failed" -> "error";
-            default -> status;
+            case "cancelled" -> "error";
+            // 中间状态不应出现在最终响应中，视为异常
+            case "in_progress", "queued" -> "error";
+            // 未知状态原样透传，由上层 encode 处理。记录 warn 以便发现上游新增 status。
+            default -> {
+                log.warn("[OpenAI Responses] 遇到未知上游 status: {}，原样透传到 Unified", status);
+                yield status;
+            }
         };
     }
 

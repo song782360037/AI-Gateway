@@ -613,6 +613,26 @@ class OpenAiResponsesProviderClientTest {
         verifyStatusMapping("incomplete", "length");
     }
 
+    @Test
+    void chat_statusFailed_mapsToError() {
+        verifyStatusMapping("failed", "error");
+    }
+
+    @Test
+    void chat_statusCancelled_mapsToError() {
+        verifyStatusMapping("cancelled", "error");
+    }
+
+    @Test
+    void chat_statusInProgress_mapsToError() {
+        verifyStatusMapping("in_progress", "error");
+    }
+
+    @Test
+    void chat_statusQueued_mapsToError() {
+        verifyStatusMapping("queued", "error");
+    }
+
     private void verifyStatusMapping(String apiStatus, String expected) {
         startServer(exchange -> {
             captureRequest(exchange);

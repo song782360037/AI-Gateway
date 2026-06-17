@@ -58,6 +58,9 @@ public class StreamEncodeContext {
      */
     private String deferredStopReason;
 
+    /** 延迟的 stop_sequence（与 deferredStopReason 配对使用，可能为 null） */
+    private String deferredStopSequence;
+
     /** OpenAI Responses 专属流状态 */
     private final ResponsesStreamState responsesState = new ResponsesStreamState();
 
@@ -139,6 +142,8 @@ public class StreamEncodeContext {
     public void setDoneProcessed(boolean doneProcessed) { this.doneProcessed = doneProcessed; }
     public String getDeferredStopReason() { return deferredStopReason; }
     public void setDeferredStopReason(String deferredStopReason) { this.deferredStopReason = deferredStopReason; }
+    public String getDeferredStopSequence() { return deferredStopSequence; }
+    public void setDeferredStopSequence(String deferredStopSequence) { this.deferredStopSequence = deferredStopSequence; }
     public ResponsesStreamState responses() { return responsesState; }
 
     // ===================== OpenAI Responses 流状态 =====================

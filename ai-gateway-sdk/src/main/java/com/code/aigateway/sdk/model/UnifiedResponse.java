@@ -4,6 +4,7 @@ import lombok.Data;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 统一的响应模型
@@ -23,8 +24,11 @@ public class UnifiedResponse {
     /** 提供商名称 */
     private String provider;
 
-    /** 完成原因：stop / length / tool_calls */
+    /** 完成原因：stop / length / tool_calls / content_filter / error */
     private String finishReason;
+
+    /** 匹配的停止序列文本（当 finishReason 对应 stop_sequence 时由 Provider 设置，可选） */
+    private String stopSequence;
 
     /** 创建时间（Unix 秒） */
     private Long created;
@@ -40,6 +44,22 @@ public class UnifiedResponse {
 
     /** 输出列表 */
     private List<UnifiedOutput> outputs;
+
+    /**
+     * 响应级别的扩展元数据（可选）。
+     * <p>
+     * 用于透传协议特有的响应字段，避免跨协议转换时丢失。
+     * <b>当前实现状态：</b>
+     * <ul>
+     *   <li>Gemini：已端到端打通（GeminiProviderClient.parseResponseMetadata 填充 +
+     *       GeminiProtocolAdapter.encodeResponse 透传），包括 promptFeedback、responseId</li>
+     *   <li>OpenAI Responses / Anthropic：字段预留，Provider 层暂未填充。
+     *       后续如需透传 incomplete_details、service_tier 等字段，需在对应 ProviderClient
+     *       解析并 setMetadata，并在对应 ProtocolAdapter.encodeResponse 中输出</li>
+     * </ul>
+     * </p>
+     */
+    private Map<String, Object> metadata;
 
     /** Embedding 数据列表，非 Embedding 响应为 null */
     private List<EmbeddingData> embeddingData;

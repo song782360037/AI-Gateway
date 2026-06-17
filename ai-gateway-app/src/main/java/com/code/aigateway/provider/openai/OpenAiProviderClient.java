@@ -632,6 +632,13 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         output.setParts(outputParts.isEmpty() && toolCalls != null && !toolCalls.isEmpty() ? List.of() : outputParts);
         output.setToolCalls(toolCalls);
 
+        // 解析 logprobs（当请求 logprobs=true 时，上游在 choices[0].logprobs 返回）
+        // 修复：原代码解析了 logprobs 请求但未解析响应，导致数据丢失
+        JsonNode logprobsNode = firstChoice.get("logprobs");
+        if (logprobsNode != null && !logprobsNode.isNull() && !logprobsNode.isMissingNode()) {
+            output.setLogprobs(objectMapper.convertValue(logprobsNode, Object.class));
+        }
+
         UnifiedResponse response = new UnifiedResponse();
         response.setId(textOrNull(json.get("id")));
         response.setModel(textOrNull(json.get("model")));
@@ -771,6 +778,11 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 // 当前 chunk 的 usage 可能为 null（标准 OpenAI 行为），回退到已捕获的 pendingUsage
                 UnifiedUsage usage = parseUsage(usageNode);
                 doneEvent.setUsage(usage != null ? usage : state.pendingUsage);
+                // 解析 logprobs（当请求 logprobs=true 时，上游在携带 finish_reason 的 chunk 中返回 choices[0].logprobs）
+                JsonNode logprobsNode = choice.get("logprobs");
+                if (logprobsNode != null && !logprobsNode.isNull() && !logprobsNode.isMissingNode()) {
+                    doneEvent.setLogprobs(objectMapper.convertValue(logprobsNode, Object.class));
+                }
                 events.add(doneEvent);
             }
         }

@@ -507,6 +507,13 @@ public class GeminiProviderClient extends AbstractProviderClient {
         output.setParts(outputParts.isEmpty() && !toolCalls.isEmpty() ? List.of() : outputParts);
         output.setToolCalls(toolCalls.isEmpty() ? null : toolCalls);
 
+        // 解析 candidate 级别的扩展元数据（safetyRatings/citationMetadata/groundingMetadata 等）
+        // 这些字段在跨协议转换时不应丢失，存入 metadata 供 Adapter 层输出
+        Map<String, Object> candidateMeta = parseCandidateMetadata(candidate);
+        if (!candidateMeta.isEmpty()) {
+            output.setMetadata(candidateMeta);
+        }
+
         String finishReason = mapFinishReason(textOrNull(candidate.get("finishReason")));
 
         UnifiedResponse response = new UnifiedResponse();
@@ -518,6 +525,13 @@ public class GeminiProviderClient extends AbstractProviderClient {
         response.setFinishReason(finishReason);
         response.setUsage(parseGeminiUsage(fullJson.get("usageMetadata")));
         response.setOutputs(List.of(output));
+
+        // 解析响应级别的扩展元数据（responseId/promptFeedback）
+        Map<String, Object> responseMeta = parseResponseMetadata(fullJson);
+        if (!responseMeta.isEmpty()) {
+            response.setMetadata(responseMeta);
+        }
+
         return response;
     }
 
@@ -635,6 +649,12 @@ public class GeminiProviderClient extends AbstractProviderClient {
             done.setType("done");
             done.setFinishReason(finishReason);
             done.setUsage(parseGeminiUsage(usageNode));
+            // 透传 candidate 级别 metadata（safetyRatings/citationMetadata 等），
+            // 由 Adapter 在最终 chunk 输出，避免流式场景丢失安全/引用信号
+            Map<String, Object> candidateMeta = parseCandidateMetadata(candidate);
+            if (!candidateMeta.isEmpty()) {
+                done.setMetadata(candidateMeta);
+            }
             events.add(done);
         }
 
@@ -683,16 +703,83 @@ public class GeminiProviderClient extends AbstractProviderClient {
 
     // ==================== 工具方法 ====================
 
+    /**
+     * Gemini finishReason → 统一 finishReason 映射。
+     * <p>
+     * 补全 2024-2025 新增 finishReason 的映射，避免异常状态原样透传到 Unified
+     * 后被其他协议的 encode 吞掉（如 Gemini encode 的 default→STOP）。
+     * default 保留原样透传以兼容未来新增值。
+     * </p>
+     */
     private String mapFinishReason(String reason) {
         if (reason == null) return null;
         return switch (reason) {
+            // 正常结束
             case "STOP" -> "stop";
             case "MAX_TOKENS" -> "length";
             case "FUNCTION_CALL" -> "tool_calls";
-            case "SAFETY" -> "content_filter";
-            case "RECITATION" -> "content_filter";
+            // 安全/内容过滤类
+            case "SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST",
+                 "PROHIBITED_CONTENT", "SPII",
+                 "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT",
+                 "NO_IMAGE", "IMAGE_RECITATION" -> "content_filter";
+            // 工具调用异常类：映射为 tool_calls 以保留"工具调用相关"语义。
+            // 注意：这会让 Anthropic 端编码为 tool_use，客户端可能尝试执行不存在的工具。
+            // 权衡：改为 error 会完全丢失工具调用上下文；保持 tool_calls 让客户端可通过校验
+            // tool_use 内容（arguments 可能缺失/畸形）感知异常。Provider 层应在异常场景
+            // 同时返回错误信息，客户端应校验 tool_use 完整性。
+            case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL" -> "tool_calls";
+            // 工具调用次数超限（类似长度限制）
+            case "TOO_MANY_TOOL_CALLS" -> "length";
+            // 响应异常类
+            case "MALFORMED_RESPONSE", "MISSING_THOUGHT_SIGNATURE" -> "error";
+            // 通用兜底（Gemini 表示"其他原因"，通常为正常结束的其他情况）
+            case "OTHER" -> "stop";
+            // 未知值原样透传，由上层 encode 处理
             default -> reason;
         };
+    }
+
+    /**
+     * 解析 candidate 级别的扩展元数据。
+     * <p>包括 safetyRatings、citationMetadata、groundingMetadata、groundingAttributions、
+     * urlContextMetadata、avgLogprobs、logprobsResult、tokenCount、finishMessage、index。
+     * 这些字段在跨协议转换时不应丢失，存入 UnifiedOutput.metadata 供 Adapter 层输出。</p>
+     * <p><b>注意：</b>此列表为白名单，Gemini 后续新增的 candidate 字段（如 mediaModality 等）
+     * 不会自动透传。如需支持新字段，请同步更新此列表。</p>
+     */
+    private Map<String, Object> parseCandidateMetadata(JsonNode candidate) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        // 白名单：仅透传已知的安全/引用/grounding/logprobs 等结构化字段。
+        // Gemini 新增字段需手动加入此列表才会透传，避免意外泄露未结构化字段。
+        String[] fields = {
+                "safetyRatings", "citationMetadata", "groundingMetadata",
+                "groundingAttributions", "urlContextMetadata", "avgLogprobs",
+                "logprobsResult", "tokenCount", "finishMessage", "index"
+        };
+        for (String field : fields) {
+            JsonNode node = candidate.get(field);
+            if (node != null && !node.isNull() && !node.isMissingNode()) {
+                meta.put(field, objectMapper.convertValue(node, Object.class));
+            }
+        }
+        return meta;
+    }
+
+    /**
+     * 解析响应级别的扩展元数据。
+     * <p>包括 responseId、promptFeedback。modelVersion 已用于设置 UnifiedResponse.model。</p>
+     */
+    private Map<String, Object> parseResponseMetadata(JsonNode fullJson) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        String[] fields = {"responseId", "promptFeedback"};
+        for (String field : fields) {
+            JsonNode node = fullJson.get(field);
+            if (node != null && !node.isNull() && !node.isMissingNode()) {
+                meta.put(field, objectMapper.convertValue(node, Object.class));
+            }
+        }
+        return meta;
     }
 
     /** 解析 Gemini usage（promptTokenCount / candidatesTokenCount / totalTokenCount / cachedContentTokenCount） */

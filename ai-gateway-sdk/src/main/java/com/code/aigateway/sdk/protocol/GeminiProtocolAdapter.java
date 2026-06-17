@@ -138,10 +138,42 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         candidate.put("content", content);
         candidate.put("finishReason", mapFinishReason(response.getFinishReason()));
 
+        // 透传 candidate 级别的扩展元数据（safetyRatings/groundingMetadata/citationMetadata 等）
+        // 防护：跳过与 Gemini 固定字段同名的 key，避免覆盖 content/finishReason/candidates/modelVersion/usageMetadata
+        if (response.getOutputs() != null && !response.getOutputs().isEmpty()) {
+            UnifiedOutput firstOutput = response.getOutputs().get(0);
+            if (firstOutput.getMetadata() != null) {
+                java.util.Set<String> reservedKeys = java.util.Set.of(
+                        "content", "finishReason", "candidates", "modelVersion", "usageMetadata");
+                for (Map.Entry<String, Object> entry : firstOutput.getMetadata().entrySet()) {
+                    String key = entry.getKey();
+                    if (reservedKeys.contains(key)) {
+                        // 跳过与固定字段冲突的 key，防止覆盖协议结构
+                        continue;
+                    }
+                    candidate.put(key, entry.getValue());
+                }
+            }
+        }
+
         // 构建响应
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("candidates", List.of(candidate));
         result.put("modelVersion", response.getModel());
+
+        // 透传响应级别的扩展元数据（responseId/promptFeedback）
+        // 防护：跳过与 Gemini 固定字段同名的 key，避免覆盖 candidates/modelVersion/usageMetadata
+        if (response.getMetadata() != null) {
+            java.util.Set<String> reservedKeys = java.util.Set.of(
+                    "candidates", "modelVersion", "usageMetadata");
+            for (Map.Entry<String, Object> entry : response.getMetadata().entrySet()) {
+                String key = entry.getKey();
+                if (reservedKeys.contains(key)) {
+                    continue;
+                }
+                result.put(key, entry.getValue());
+            }
+        }
 
         // usageMetadata
         if (response.getUsage() != null) {
@@ -156,7 +188,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     @Override
     public List<EncodedEvent> encodeStreamEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         if ("done".equals(event.getType())) {
-            return List.of();
+            return encodeDone(event, ctx);
         }
         if ("text_delta".equals(event.getType())) {
             return encodeTextDelta(event, ctx);
@@ -254,6 +286,12 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     /** 构建流式 chunk 结构 */
     private Map<String, Object> buildStreamChunk(List<Map<String, Object>> parts, String finishReason,
                                                   StreamEncodeContext ctx) {
+        return buildStreamChunk(parts, finishReason, null, ctx);
+    }
+
+    /** 构建流式 chunk 结构（带候选级别 metadata） */
+    private Map<String, Object> buildStreamChunk(List<Map<String, Object>> parts, String finishReason,
+                                                  Map<String, Object> candidateMetadata, StreamEncodeContext ctx) {
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("role", "model");
         content.put("parts", parts);
@@ -263,11 +301,37 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         if (finishReason != null) {
             candidate.put("finishReason", finishReason);
         }
+        // 透传候选级别 metadata（safetyRatings/citationMetadata 等）
+        // 防护：跳过与固定字段同名的 key，避免覆盖 content/finishReason
+        if (candidateMetadata != null && !candidateMetadata.isEmpty()) {
+            java.util.Set<String> reservedKeys = java.util.Set.of(
+                    "content", "finishReason", "candidates", "modelVersion", "usageMetadata");
+            for (Map.Entry<String, Object> entry : candidateMetadata.entrySet()) {
+                String key = entry.getKey();
+                if (!reservedKeys.contains(key)) {
+                    candidate.put(key, entry.getValue());
+                }
+            }
+        }
 
         Map<String, Object> chunk = new LinkedHashMap<>();
         chunk.put("candidates", List.of(candidate));
         chunk.put("modelVersion", ctx.getModel());
         return chunk;
+    }
+
+    /**
+     * done 事件编码：发射最终 chunk（携带 finishReason + 候选级别 metadata）。
+     * <p>修复流式不对称：原实现静默丢弃 done 事件，导致客户端无法感知 finishReason 和
+     * safetyRatings 等关键信号。现在统一在 done 事件中输出最终 chunk。</p>
+     * <p>注：parts 为空列表（Gemini 协议允许最终 chunk 仅携带 finishReason + metadata）。
+     * usageMetadata 在 Gemini 流式中通常与 finishReason 同 chunk 到达，但因 UnifiedStreamEvent.done
+     * 已携带 usage，留待未来按需输出（当前实现与非流式对齐时机未成熟，避免引入兼容问题）。</p>
+     */
+    private List<EncodedEvent> encodeDone(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        String geminiFinishReason = mapFinishReason(event.getFinishReason());
+        Map<String, Object> chunk = buildStreamChunk(List.of(), geminiFinishReason, event.getMetadata(), ctx);
+        return List.of(EncodedEvent.data(ctx.toJson(chunk)));
     }
 
     // ===================== 请求解析内部方法 =====================
@@ -600,14 +664,28 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         return meta;
     }
 
-    /** 映射完成原因 */
+    /**
+     * Unified finishReason → Gemini finishReason 映射。
+     * <p>
+     * 修复语义丢失：tool_calls 必须映射为 FUNCTION_CALL（而非 STOP），
+     * content_filter 映射为 SAFETY，error 映射为 OTHER。
+     * 未知值兜底为 OTHER（比 STOP 更准确表达"非正常结束"）。
+     * </p>
+     */
     private String mapFinishReason(String finishReason) {
         if (finishReason == null) return "STOP";
         return switch (finishReason) {
             case "stop" -> "STOP";
             case "length" -> "MAX_TOKENS";
-            case "tool_calls" -> "STOP";
-            default -> "STOP";
+            case "tool_calls" -> "FUNCTION_CALL";
+            case "content_filter" -> "SAFETY";
+            case "error" -> "OTHER";
+            // Anthropic/OpenAI 原生 stop_reason 若已透传到 Unified，按语义归一
+            case "end_turn" -> "STOP";
+            case "tool_use" -> "FUNCTION_CALL";
+            case "max_tokens" -> "MAX_TOKENS";
+            case "refusal_stop" -> "SAFETY";
+            default -> "OTHER";
         };
     }
 

@@ -8,6 +8,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -326,6 +328,60 @@ class AnthropicProtocolAdapterTest {
 
             assertThat(map.get("stop_reason")).isEqualTo("max_tokens");
         }
+
+        @ParameterizedTest(name = "[{index}] finishReason={0} → stop_reason={1}")
+        @DisplayName("finishReason → stop_reason 完整映射表")
+        @CsvSource({
+                // 基础映射
+                "stop, end_turn",
+                "length, max_tokens",
+                "tool_calls, tool_use",
+                // content_filter → refusal_stop（模型/审核系统拒绝生成）
+                "content_filter, refusal_stop",
+                // error → end_turn（服务端错误不应通过 stop_reason 编码，避免误导客户端为内容审核拒绝；
+                // 异常应通过 buildError 路径处理，此处仅防御性兜底）
+                "error, end_turn",
+                // Gemini/OpenAI 原生 finishReason 归一
+                "STOP, end_turn",
+                "MAX_TOKENS, max_tokens",
+                "FUNCTION_CALL, tool_use",
+                "SAFETY, refusal_stop",
+                "RECITATION, refusal_stop",
+                // Anthropic 原生 stop_reason 原样透传
+                "end_turn, end_turn",
+                "max_tokens, max_tokens",
+                "stop_sequence, stop_sequence",
+                "tool_use, tool_use",
+                "pause_turn, pause_turn",
+                "refusal_stop, refusal_stop",
+                "website_tool_use, website_tool_use",
+                // 未知值兜底
+                "unknown_value, end_turn"
+        })
+        @SuppressWarnings("unchecked")
+        void encodeResponse_finishReasonMappingTable(String finishReason, String expectedStopReason) {
+            UnifiedResponse response = buildTextResponse("Hi", "msg-tbl", "claude-3");
+            response.setFinishReason(finishReason);
+
+            Object result = adapter.encodeResponse(response);
+            Map<String, Object> map = (Map<String, Object>) result;
+
+            assertThat(map.get("stop_reason")).isEqualTo(expectedStopReason);
+        }
+
+        @Test
+        @DisplayName("stop_sequence 透传到响应")
+        @SuppressWarnings("unchecked")
+        void encodeResponse_stopSequencePassthrough() {
+            UnifiedResponse response = buildTextResponse("Hi", "msg-seq", "claude-3");
+            response.setFinishReason("stop");
+            response.setStopSequence("\\n\\nHuman:");
+
+            Object result = adapter.encodeResponse(response);
+            Map<String, Object> map = (Map<String, Object>) result;
+
+            assertThat(map.get("stop_sequence")).isEqualTo("\\n\\nHuman:");
+        }
     }
 
     // ===================== 流式编码 =====================
@@ -595,6 +651,58 @@ class AnthropicProtocolAdapterTest {
             assertThat(events.get(0).eventName()).isEqualTo("content_block_stop");
             assertThat(events.get(1).eventName()).isEqualTo("message_delta");
             assertThat(events.get(1).data()).contains("\"output_tokens\":10");
+        }
+
+        @Test
+        @DisplayName("done 事件携带 stop_sequence 时透传到 message_delta")
+        void encodeStreamEvent_done_withStopSequence_passthrough() {
+            adapter.encodeStreamEvent(UnifiedStreamEvent.textDelta("Hi"), ctx);
+
+            UnifiedUsage doneUsage = new UnifiedUsage();
+            doneUsage.setOutputTokens(10);
+            doneUsage.setInputTokens(50);
+            // done 事件携带 stop_sequence（模拟 Anthropic 上游 stop_sequence 场景）
+            UnifiedStreamEvent done = UnifiedStreamEvent.done("stop_sequence", "\\n\\nHuman:", doneUsage);
+            List<EncodedEvent> events = adapter.encodeStreamEvent(done, ctx);
+
+            assertThat(events).hasSize(2);
+            assertThat(events.get(1).eventName()).isEqualTo("message_delta");
+            // 验证 stop_sequence 被透传（不再是硬编码 null）
+            // JSON 中 \\n 表示字面反斜杠+n（非换行），断言需匹配实际 JSON 转义
+            assertThat(events.get(1).data()).contains("\"stop_sequence\":\"\\\\n\\\\nHuman:\"");
+            assertThat(events.get(1).data()).contains("\"stop_reason\":\"stop_sequence\"");
+        }
+
+        @Test
+        @DisplayName("content_block 事件编码为 content_block_start + content_block_stop 对")
+        void encodeStreamEvent_contentBlock_emitsStartAndStopPair() {
+            // 先发射一个 text_delta 让 adapter 打开 text 块
+            adapter.encodeStreamEvent(UnifiedStreamEvent.textDelta("prefix"), ctx);
+
+            // 发射 content_block 事件（server_tool_use）
+            UnifiedStreamEvent contentBlockEvent = new UnifiedStreamEvent();
+            contentBlockEvent.setType(UnifiedStreamEvent.TYPE_CONTENT_BLOCK);
+            contentBlockEvent.setOutputIndex(1);
+            Map<String, Object> block = new java.util.LinkedHashMap<>();
+            block.put("type", "server_tool_use");
+            block.put("tool_type", "web_search");
+            block.put("tool_use_id", "srvu_001");
+            block.put("input", "{\"query\":\"test\"}");
+            contentBlockEvent.setContentBlock(block);
+
+            List<EncodedEvent> events = adapter.encodeStreamEvent(contentBlockEvent, ctx);
+
+            // 期望：1) 关闭旧 text 块的 content_block_stop
+            //       2) 新 server_tool_use 的 content_block_start（携带完整 block 数据）
+            //       3) 新块的 content_block_stop（聚合数据，无中间 delta）
+            assertThat(events).hasSize(3);
+            assertThat(events.get(0).eventName()).isEqualTo("content_block_stop");
+            assertThat(events.get(1).eventName()).isEqualTo("content_block_start");
+            assertThat(events.get(1).data()).contains("\"type\":\"server_tool_use\"");
+            assertThat(events.get(1).data()).contains("\"tool_type\":\"web_search\"");
+            assertThat(events.get(1).data()).contains("\"tool_use_id\":\"srvu_001\"");
+            assertThat(events.get(1).data()).contains("\"input\":\"{\\\"query\\\":\\\"test\\\"}\"");
+            assertThat(events.get(2).eventName()).isEqualTo("content_block_stop");
         }
 
         @Test

@@ -97,6 +97,23 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             contentBlocks.add(block);
         }
 
+        // 服务器端工具 content block（server_tool_use/web_search_tool_result/code_execution_tool_result）
+        // 从 outputs 的 parts 中提取，保留原始数据用于同协议透传
+        if (response.getOutputs() != null) {
+            for (UnifiedOutput output : response.getOutputs()) {
+                if (output.getParts() == null) continue;
+                for (UnifiedPart part : output.getParts()) {
+                    String partType = part.getType();
+                    if ((UnifiedPart.TYPE_SERVER_TOOL_USE.equals(partType)
+                            || UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT.equals(partType)
+                            || UnifiedPart.TYPE_CODE_EXECUTION_TOOL_RESULT.equals(partType))
+                            && part.getAttributes() != null) {
+                        contentBlocks.add(new LinkedHashMap<>(part.getAttributes()));
+                    }
+                }
+            }
+        }
+
         // 构建响应
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", response.getId());
@@ -105,7 +122,8 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         result.put("content", contentBlocks);
         result.put("model", response.getModel());
         result.put("stop_reason", mapStopReason(response.getFinishReason()));
-        result.put("stop_sequence", null);
+        // 修复：输出实际匹配的停止序列（而非硬编码 null），由 Provider 层填充
+        result.put("stop_sequence", response.getStopSequence());
 
         if (response.getUsage() != null) {
             Map<String, Object> usage = new LinkedHashMap<>();
@@ -165,6 +183,10 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         }
         if ("tool_call_delta".equals(event.getType())) {
             events.addAll(encodeToolCallDeltaEvent(event, ctx));
+            return events;
+        }
+        if (UnifiedStreamEvent.TYPE_CONTENT_BLOCK.equals(event.getType())) {
+            events.addAll(encodeContentBlockEvent(event, ctx));
             return events;
         }
         return events;
@@ -237,7 +259,7 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             // 已有完整 usage，直接发送 message_delta
             Map<String, Object> delta = new LinkedHashMap<>();
             delta.put("stop_reason", mapStopReason(event.getFinishReason()));
-            delta.put("stop_sequence", null);
+            delta.put("stop_sequence", event.getStopSequence());
 
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("type", "message_delta");
@@ -248,8 +270,9 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             events.add(EncodedEvent.named("message_delta", ctx.toJson(payload)));
         } else {
             // usage 尚未到达（OpenAI stream_options.include_usage 场景），
-            // 暂存 stop_reason，待 usage_only 事件到达后合并为唯一的 message_delta
+            // 暂存 stop_reason 和 stop_sequence，待 usage_only 事件到达后合并为唯一的 message_delta
             ctx.setDeferredStopReason(mapStopReason(event.getFinishReason()));
+            ctx.setDeferredStopSequence(event.getStopSequence());
         }
         return events;
     }
@@ -262,7 +285,7 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
     private EncodedEvent buildDeferredMessageDelta(StreamEncodeContext ctx, UnifiedUsage usage) {
         Map<String, Object> delta = new LinkedHashMap<>();
         delta.put("stop_reason", ctx.getDeferredStopReason() != null ? ctx.getDeferredStopReason() : "end_turn");
-        delta.put("stop_sequence", null);
+        delta.put("stop_sequence", ctx.getDeferredStopSequence());
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("type", "message_delta");
         payload.put("delta", delta);
@@ -397,6 +420,42 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         return List.of(EncodedEvent.named("content_block_delta", ctx.toJson(payload)));
     }
 
+    /**
+     * content_block 事件：透传完整的 server_tool_use / web_search_tool_result /
+     * code_execution_tool_result 块。
+     * <p>Provider 已在 content_block_stop 时将完整 block 数据（含累积的 input/content）
+     * 一次性发射，Adapter 编码为 content_block_start + content_block_stop 对。</p>
+     * <p>设计取舍：不发射中间的 content_block_delta 事件（如 input_json_delta），
+     * 简化跨协议流式状态机。下游客户端可从 content_block_start 拿到完整字段。</p>
+     */
+    private List<EncodedEvent> encodeContentBlockEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        List<EncodedEvent> events = new ArrayList<>();
+
+        // 先关闭当前打开的 content block（可能是 text/thinking/tool_use）
+        int closedIndex = ctx.closeContentBlock();
+        if (closedIndex >= 0) {
+            events.add(buildContentBlockStop(closedIndex, ctx));
+        }
+
+        Map<String, Object> contentBlock = event.getContentBlock();
+        String blockType = contentBlock != null && contentBlock.get("type") instanceof String t
+                ? t : "server_tool_use";
+        int blockSeq = ctx.allocateAndOpenContentBlock(blockType);
+
+        // content_block_start：携带完整 block 数据
+        Map<String, Object> startPayload = new LinkedHashMap<>();
+        startPayload.put("type", "content_block_start");
+        startPayload.put("index", blockSeq);
+        startPayload.put("content_block", contentBlock != null ? contentBlock : Map.of("type", blockType));
+        events.add(EncodedEvent.named("content_block_start", ctx.toJson(startPayload)));
+
+        // 立即关闭：我们已在 stop 时聚合了完整数据，无需发射 delta
+        int closeIdx = ctx.closeContentBlock();
+        events.add(buildContentBlockStop(closeIdx, ctx));
+
+        return events;
+    }
+
     // ===================== 流式编码辅助方法 =====================
 
     /**
@@ -486,13 +545,43 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
 
     // ===================== 响应编码辅助方法 =====================
 
-    /** 映射 stop_reason：stop→end_turn, length→max_tokens, tool_calls→tool_use */
+    /**
+     * Unified finishReason → Anthropic stop_reason 映射。
+     * <p>
+     * <b>设计原则：</b>
+     * <ul>
+     *   <li>content_filter → refusal_stop：语义匹配（模型/审核系统拒绝生成）</li>
+     *   <li>error → end_turn：上游服务端错误属于异常分支，<b>不应</b>通过 finishReason 编码进正常响应。
+     *       若映射为 refusal_stop，会让客户端误判为内容审核触发，可能据此触发错误的业务逻辑
+     *       （如重试策略、用户提示）。正确做法是网关层将此类异常通过 {@link #buildError} 路由到错误响应；
+     *       此处的 end_turn 仅作为防御性兜底，避免误导客户端。</li>
+     *   <li>Anthropic 原生 stop_reason（pause_turn/refusal_stop/website_tool_use 等）原样透传</li>
+     *   <li>真正未知的值兜底为 end_turn</li>
+     * </ul>
+     * </p>
+     */
     private String mapStopReason(String finishReason) {
         if (finishReason == null) return "end_turn";
         return switch (finishReason) {
             case "stop" -> "end_turn";
             case "length" -> "max_tokens";
             case "tool_calls" -> "tool_use";
+            case "content_filter" -> "refusal_stop";
+            // error 兜底为 end_turn：服务端错误不应通过 stop_reason 表达，
+            // 避免被客户端误判为内容审核拒绝（refusal_stop）。异常应通过 buildError 路径处理。
+            case "error" -> "end_turn";
+            // 下游归一分支：Gemini 原生 finishReason（STOP/MAX_TOKENS/SAFETY/RECITATION 等）
+            // 正常数据流中，GeminiProviderClient 已将其归一为小写统一值（stop/length/content_filter），
+            // 不会走到这里。此处为防御性二次归一：若上游绕过 Provider 直接写入大写原生值，
+            // 仍能正确映射，避免 default 兜底为 end_turn 吞掉语义。
+            case "STOP" -> "end_turn";
+            case "MAX_TOKENS" -> "max_tokens";
+            case "FUNCTION_CALL" -> "tool_use";
+            case "SAFETY", "RECITATION" -> "refusal_stop";
+            // Anthropic 原生 stop_reason 原样透传（含 2025 新增值）
+            case "end_turn", "max_tokens", "stop_sequence", "tool_use",
+                 "pause_turn", "refusal_stop", "website_tool_use",
+                 "model_context_window_exceeded" -> finishReason;
             default -> "end_turn";
         };
     }

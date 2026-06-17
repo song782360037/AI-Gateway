@@ -83,3 +83,8 @@ ai-gateway-app/frontend-vue/.vite/
 
 ### Claude Code ###
 .claude/
+.agents/
+.workbuddy/
+# 仅忽略 AI 生成的临时分析/报告 HTML，保留 docs/ 下的架构文档（system_design.md、*.mermaid 等）
+docs/*-analysis.html
+docs/*-report.html

@@ -617,14 +617,26 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
 
     // ===================== 响应编码辅助方法 =====================
 
-    /** 编码 usage */
+    /**
+     * 编码 usage。
+     * <p>
+     * 修复：补全 output_tokens_details.reasoning_tokens（与 OpenAI Chat 对齐），
+     * 官方 Responses API 的 usage 结构明确包含此字段。
+     * </p>
+     */
     private Map<String, Object> encodeUsage(UnifiedUsage usage) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("input_tokens", usage.getInputTokens() != null ? usage.getInputTokens() : 0);
         result.put("output_tokens", usage.getOutputTokens() != null ? usage.getOutputTokens() : 0);
         result.put("total_tokens", usage.getTotalTokens() != null ? usage.getTotalTokens() : 0);
+
+        // input_tokens_details：缓存 token
         if (usage.getCachedInputTokens() != null && usage.getCachedInputTokens() > 0) {
             result.put("input_tokens_details", Map.of("cached_tokens", usage.getCachedInputTokens()));
+        }
+        // output_tokens_details：推理 token（与 OpenAI Chat 的 completion_tokens_details 对齐）
+        if (usage.getReasoningTokens() != null && usage.getReasoningTokens() > 0) {
+            result.put("output_tokens_details", Map.of("reasoning_tokens", usage.getReasoningTokens()));
         }
         return result;
     }

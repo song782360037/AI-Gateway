@@ -8,7 +8,7 @@ import java.util.Map;
  * 统一的内容部分
  * <p>
  * 表示消息中的一个内容片段，支持多种类型：
- * text / image / thinking
+ * text / image / thinking / file / server_tool_use / web_search_tool_result / code_execution_tool_result
  * </p>
  */
 @Data
@@ -19,7 +19,14 @@ public class UnifiedPart {
     public static final String TYPE_THINKING = "thinking";
     public static final String TYPE_FILE = "file";
 
-    /** 内容类型：text / image / thinking */
+    /** Anthropic 服务器端工具调用（web_search/code_execution 等） */
+    public static final String TYPE_SERVER_TOOL_USE = "server_tool_use";
+    /** Anthropic 网络搜索工具结果 */
+    public static final String TYPE_WEB_SEARCH_TOOL_RESULT = "web_search_tool_result";
+    /** Anthropic 代码执行工具结果 */
+    public static final String TYPE_CODE_EXECUTION_TOOL_RESULT = "code_execution_tool_result";
+
+    /** 内容类型：text / image / thinking / file / server_tool_use / web_search_tool_result / code_execution_tool_result */
     private String type;
 
     /** 文本内容（type 为 text 或 thinking 时使用） */

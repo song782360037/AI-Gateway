@@ -19,6 +19,7 @@ import com.code.aigateway.sdk.model.UnifiedUsage;
 import com.code.aigateway.provider.AbstractProviderClient;
 import com.code.aigateway.provider.ProviderType;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -665,6 +666,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
 
         List<UnifiedToolCall> toolCalls = new ArrayList<>();
         List<UnifiedPart> thinkingParts = new ArrayList<>();
+        List<UnifiedPart> serverToolParts = new ArrayList<>();
         StringBuilder textBuilder = new StringBuilder();
         JsonNode contentArray = json.path("content");
 
@@ -692,6 +694,15 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                     // Anthropic input 是 object，序列化为 JSON string
                     call.setArgumentsJson(objectToString(block.get("input")));
                     toolCalls.add(call);
+                } else if (UnifiedPart.TYPE_SERVER_TOOL_USE.equals(blockType)
+                        || UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT.equals(blockType)
+                        || UnifiedPart.TYPE_CODE_EXECUTION_TOOL_RESULT.equals(blockType)) {
+                    // 服务器端工具 content block：保留原始数据，存入 UnifiedPart
+                    UnifiedPart serverToolPart = new UnifiedPart();
+                    serverToolPart.setType(blockType);
+                    Map<String, Object> blockMap = objectMapper.convertValue(block, new TypeReference<Map<String, Object>>() {});
+                    serverToolPart.setAttributes(blockMap);
+                    serverToolParts.add(serverToolPart);
                 }
             }
         }
@@ -706,6 +717,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             outputParts.add(part);
         }
         outputParts.addAll(thinkingParts);
+        outputParts.addAll(serverToolParts);
         output.setParts(outputParts);
         output.setToolCalls(toolCalls.isEmpty() ? null : toolCalls);
 
@@ -715,6 +727,11 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         response.setProvider("anthropic");
         response.setCreated(longOrNull(json.get("created_at")));
         response.setFinishReason(mapFinishReason(textOrNull(json.get("stop_reason"))));
+        // 解析 stop_sequence（当 stop_reason=stop_sequence 时，Anthropic 返回匹配的序列文本）
+        String stopSeq = textOrNull(json.get("stop_sequence"));
+        if (stopSeq != null) {
+            response.setStopSequence(stopSeq);
+        }
         response.setUsage(parseAnthropicUsage(json.get("usage")));
         response.setOutputs(List.of(output));
         return response;
@@ -777,7 +794,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         return Flux.just(event);
     }
 
-    /** content_block_start: tool_use 块开始时发射 tool_call 事件 */
+    /** content_block_start: tool_use / server_tool_use 等块开始时发射对应事件 */
     private Flux<UnifiedStreamEvent> handleContentBlockStart(JsonNode json, AnthropicStreamState state) {
         int index = json.path("index").asInt();
         JsonNode block = json.path("content_block");
@@ -796,6 +813,20 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             e.setToolName(state.currentToolName);
             return Flux.just(e);
         }
+
+        // 服务器端工具 content block：捕获完整 block 数据，待 content_block_stop 时一次性透传
+        // 设计取舍：server_tool_use 的 input_json_delta 和 web_search_tool_result 的 text_delta
+        // 不再分多个事件发射，而是在 content_block_stop 时聚合为单个 content_block 事件，
+        // 由 Adapter 编码为 content_block_start + content_block_stop 对。下游客户端可拿到完整数据，
+        // 代价是丢失 server_tool_use 块内部的流式增量语义（此类块通常很短，影响可忽略）。
+        if (UnifiedPart.TYPE_SERVER_TOOL_USE.equals(blockType)
+                || UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT.equals(blockType)
+                || UnifiedPart.TYPE_CODE_EXECUTION_TOOL_RESULT.equals(blockType)) {
+            state.currentServerToolType = blockType;
+            state.currentServerToolIndex = index;
+            state.currentServerToolBlock = objectMapper.convertValue(block,
+                    new TypeReference<Map<String, Object>>() {});
+        }
         return Flux.empty();
     }
 
@@ -804,6 +835,13 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         int index = json.path("index").asInt();
         JsonNode delta = json.path("delta");
         String deltaType = delta.path("type").asText();
+
+        // 服务器端工具 block 的 delta（input_json_delta / text_delta in result）：
+        // 不向前转发，统一在 content_block_stop 时聚合为完整 block 输出
+        if (index == state.currentServerToolIndex && state.currentServerToolBlock != null) {
+            accumulateServerToolDelta(state, deltaType, delta);
+            return Flux.empty();
+        }
 
         if ("text_delta".equals(deltaType)) {
             UnifiedStreamEvent e = new UnifiedStreamEvent();
@@ -835,7 +873,74 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         return Flux.empty();
     }
 
-    /** content_block_stop: tool_use 块结束时发射 tool_call_end */
+    /**
+     * 累积服务器端工具 block 的 delta 数据到 currentServerToolBlock。
+     * <p>支持两种 delta 类型：
+     * <ul>
+     *   <li>input_json_delta：追加到 server_tool_use 的 input 字段（JSON 字符串拼接）</li>
+     *   <li>text_delta：追加到 web_search_tool_result / code_execution_tool_result 的 content 数组</li>
+     * </ul>
+     * </p>
+     */
+    private void accumulateServerToolDelta(AnthropicStreamState state, String deltaType, JsonNode delta) {
+        Map<String, Object> block = state.currentServerToolBlock;
+        if ("input_json_delta".equals(deltaType)) {
+            String partial = delta.path("partial_json").asText("");
+            Object existing = block.get("input");
+            String merged = (existing instanceof String s ? s : "") + partial;
+            block.put("input", merged);
+        } else if ("text_delta".equals(deltaType)) {
+            String text = delta.path("text").asText("");
+            if (!text.isEmpty()) {
+                Map<String, Object> textPart = new LinkedHashMap<>();
+                textPart.put("type", "text");
+                textPart.put("text", text);
+                ensureContentList(block).add(textPart);
+            }
+        }
+    }
+
+    /**
+     * 从 block.content 获取可变的 {@code List<Map<String,Object>>}（类型安全）。
+     * <p>处理三类场景：
+     * <ul>
+     *   <li>不存在或非 List：新建空列表并写入 block</li>
+     *   <li>已经是 {@code List<Map>}（包括空列表）：原样复用，避免重复分配</li>
+     *   <li>List 但元素非 Map（畸形上游）：过滤后替换为新列表，避免 ClassCastException</li>
+     * </ul>
+     * </p>
+     */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> ensureContentList(Map<String, Object> block) {
+        Object existingContent = block.get("content");
+        if (existingContent instanceof List<?> list) {
+            // 防御性检查：仅当所有元素都是 Map 时才复用，避免类型污染
+            boolean allMaps = true;
+            for (Object item : list) {
+                if (!(item instanceof Map<?, ?>)) {
+                    allMaps = false;
+                    break;
+                }
+            }
+            if (allMaps) {
+                return (List<Map<String, Object>>) list;
+            }
+            // 元素类型异常：过滤后替换
+            List<Map<String, Object>> filtered = new ArrayList<>(list.size());
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> m) {
+                    filtered.add((Map<String, Object>) m);
+                }
+            }
+            block.put("content", filtered);
+            return filtered;
+        }
+        List<Map<String, Object>> fresh = new ArrayList<>();
+        block.put("content", fresh);
+        return fresh;
+    }
+
+    /** content_block_stop: tool_use / server_tool_use 块结束时发射对应结束事件 */
     private Flux<UnifiedStreamEvent> handleContentBlockStop(JsonNode json, AnthropicStreamState state) {
         int index = json.path("index").asInt();
         if (index == state.currentToolIndex && state.currentToolId != null) {
@@ -844,6 +949,18 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             state.currentToolName = null;
             state.currentToolArgs = null;
             state.currentToolIndex = -1;
+            return Flux.empty();
+        }
+        // 服务器端工具 block：发射聚合后的完整 block 事件，并重置状态
+        if (index == state.currentServerToolIndex && state.currentServerToolBlock != null) {
+            UnifiedStreamEvent e = new UnifiedStreamEvent();
+            e.setType(UnifiedStreamEvent.TYPE_CONTENT_BLOCK);
+            e.setOutputIndex(index);
+            e.setContentBlock(state.currentServerToolBlock);
+            state.currentServerToolType = null;
+            state.currentServerToolBlock = null;
+            state.currentServerToolIndex = -1;
+            return Flux.just(e);
         }
         return Flux.empty();
     }
@@ -869,6 +986,11 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         UnifiedStreamEvent e = new UnifiedStreamEvent();
         e.setType("done");
         e.setFinishReason(mapFinishReason(textOrNull(delta.get("stop_reason"))));
+        // 透传 stop_sequence（当 stop_reason=stop_sequence 时，Anthropic 在 delta 中返回匹配的序列文本）
+        String stopSeq = textOrNull(delta.get("stop_sequence"));
+        if (stopSeq != null) {
+            e.setStopSequence(stopSeq);
+        }
         e.setUsage(usage);
         return Flux.just(e);
     }
@@ -888,7 +1010,10 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             case "end_turn" -> "stop";
             case "max_tokens" -> "length";
             case "tool_use" -> "tool_calls";
-            case "stop_sequence" -> "stop";
+            // stop_sequence 保持原样透传到 Unified，由 AnthropicProtocolAdapter.mapStopReason
+            // 的原生值透传分支正确还原为 stop_sequence。若映射为 stop，同协议链路会丢失语义
+            //（stop → end_turn）。跨协议时 stop_sequence 为非标准值，由下游 adapter 兜底处理。
+            case "stop_sequence" -> "stop_sequence";
             default -> stopReason;
         };
     }
