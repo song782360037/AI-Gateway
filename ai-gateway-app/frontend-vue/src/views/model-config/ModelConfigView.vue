@@ -28,7 +28,28 @@ const loadError = ref(false)
 </script>
 
 <style scoped>
-.model-config-tabs {
-  margin-top: 4px;
+.model-config-tabs :deep(.el-tabs__item) {
+  font-weight: 600;
+  font-size: 14px;
+  padding: 0 20px;
+  height: 44px;
+  line-height: 44px;
+  transition: all var(--transition-fast);
+}
+
+.model-config-tabs :deep(.el-tabs__item.is-active) {
+  font-weight: 700;
+  color: var(--color-primary);
+}
+
+.model-config-tabs :deep(.el-tabs__active-bar) {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-strong);
+}
+
+.model-config-tabs :deep(.el-tabs__nav-wrap::after) {
+  height: 1px;
+  background: var(--border-light);
 }
 </style>

@@ -197,16 +197,17 @@ const features = [
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgba(255, 255, 255, 0.85);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(226, 232, 240, 0.6);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid rgba(226, 232, 240, 0.7);
 }
 
 .landing-nav__inner {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 0 24px;
-  height: 64px;
+  padding: 0 28px;
+  height: 68px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -215,32 +216,41 @@ const features = [
 .landing-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .landing-brand__mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #4361ee 0%, #06b6d4 100%);
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #4f46e5 0%, #0d9488 100%);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 2px 6px -1px rgba(67, 97, 238, 0.35);
+  box-shadow: 0 4px 12px -2px rgba(79, 70, 229, 0.35);
+  position: relative;
+  overflow: hidden;
+}
+
+.landing-brand__mark::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(255,255,255,0.2) 0%, transparent 50%);
 }
 
 .landing-brand__text {
-  font-size: 18px;
-  font-weight: 700;
-  color: #1e293b;
-  letter-spacing: 0.01em;
+  font-size: 19px;
+  font-weight: 800;
+  color: #0f172a;
+  letter-spacing: -0.01em;
 }
 
 /* ==================== Hero 区域 ==================== */
 .landing-hero {
   position: relative;
-  padding: 100px 24px 120px;
+  padding: 120px 24px 140px;
   text-align: center;
   overflow: hidden;
   background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%);
@@ -251,8 +261,9 @@ const features = [
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 60% 50% at 50% 0%, rgba(67, 97, 238, 0.08) 0%, transparent 70%),
-    radial-gradient(ellipse 40% 40% at 80% 80%, rgba(6, 182, 212, 0.06) 0%, transparent 60%);
+    radial-gradient(ellipse 70% 50% at 50% 0%, rgba(79, 70, 229, 0.07) 0%, transparent 70%),
+    radial-gradient(ellipse 50% 40% at 20% 100%, rgba(13, 148, 136, 0.04) 0%, transparent 60%),
+    radial-gradient(ellipse 40% 30% at 80% 80%, rgba(79, 70, 229, 0.03) 0%, transparent 60%);
 }
 
 .landing-hero__content {
@@ -263,27 +274,28 @@ const features = [
 }
 
 .landing-hero__title {
-  font-size: 42px;
+  font-size: 48px;
   font-weight: 800;
   color: #0f172a;
-  line-height: 1.2;
-  margin: 0 0 20px;
+  line-height: 1.15;
+  margin: 0 0 24px;
   letter-spacing: -0.02em;
 }
 
 .landing-hero__gradient {
-  background: linear-gradient(90deg, #4361ee, #06b6d4);
+  background: linear-gradient(90deg, #4f46e5, #0d9488);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
 }
 
 .landing-hero__desc {
-  font-size: 16px;
+  font-size: 17px;
   color: #475569;
-  line-height: 1.7;
-  margin: 0 auto 36px;
+  line-height: 1.8;
+  margin: 0 auto 40px;
   max-width: 600px;
+  font-weight: 500;
 }
 
 .landing-hero__actions {
@@ -293,16 +305,24 @@ const features = [
 }
 
 .landing-hero__btn--primary {
-  padding: 14px 32px;
+  padding: 16px 36px;
   font-size: 15px;
-  font-weight: 600;
-  border-radius: 10px;
+  font-weight: 700;
+  border-radius: 12px;
   height: auto;
+  letter-spacing: 0.01em;
+  box-shadow: 0 4px 16px rgba(79, 70, 229, 0.25);
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.landing-hero__btn--primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(79, 70, 229, 0.35);
 }
 
 /* ==================== 特性区域 ==================== */
 .landing-section {
-  padding: 80px 24px;
+  padding: 96px 24px;
   max-width: 1200px;
   margin: 0 auto;
   width: 100%;
@@ -310,20 +330,26 @@ const features = [
 
 .landing-section__header {
   text-align: center;
-  margin-bottom: 56px;
+  margin-bottom: 64px;
 }
 
 .landing-section__title {
-  font-size: 28px;
-  font-weight: 700;
+  font-size: 32px;
+  font-weight: 800;
   color: #0f172a;
-  margin: 0 0 10px;
+  margin: 0 0 12px;
+  letter-spacing: -0.02em;
 }
 
 .landing-section__subtitle {
-  font-size: 15px;
+  font-size: 16px;
   color: #64748b;
   margin: 0;
+  font-weight: 500;
+  max-width: 500px;
+  margin-left: auto;
+  margin-right: auto;
+  line-height: 1.6;
 }
 
 .feature-grid {
@@ -336,6 +362,10 @@ const features = [
   .feature-grid {
     grid-template-columns: repeat(2, 1fr);
   }
+
+  .landing-hero__title {
+    font-size: 36px;
+  }
 }
 
 @media (max-width: 640px) {
@@ -347,64 +377,106 @@ const features = [
     font-size: 28px;
   }
 
+  .landing-hero__desc {
+    font-size: 15px;
+  }
+
   .hide-mobile {
     display: none;
   }
+
+  .landing-hero {
+    padding: 80px 20px 100px;
+  }
+
+  .landing-section {
+    padding: 64px 20px;
+  }
 }
 
-/* 特性卡片 */
+/* 特性卡片 — 更精致 */
 .feature-card {
-  padding: 28px;
-  border-radius: 16px;
+  padding: 32px;
+  border-radius: 18px;
   background: #ffffff;
   border: 1px solid #e2e8f0;
-  transition: all 0.25s ease;
+  transition: all 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+  position: relative;
+  overflow: hidden;
+}
+
+.feature-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--border-color) 0%, var(--border-light) 100%);
+  opacity: 0;
+  transition: opacity 0.3s ease;
 }
 
 .feature-card:hover {
   border-color: #cbd5e1;
-  box-shadow: 0 8px 24px -6px rgba(15, 23, 42, 0.08);
-  transform: translateY(-3px);
+  box-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.1);
+  transform: translateY(-4px);
+}
+
+.feature-card:hover::before {
+  opacity: 1;
 }
 
 .feature-card__icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 18px;
+  margin-bottom: 20px;
+  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  position: relative;
+  overflow: hidden;
+}
+
+.feature-card:hover .feature-card__icon {
+  transform: scale(1.08) translateY(-2px);
 }
 
 .feature-card__title {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 700;
   color: #0f172a;
-  margin: 0 0 8px;
+  margin: 0 0 10px;
+  letter-spacing: -0.01em;
 }
 
 .feature-card__desc {
   font-size: 14px;
   color: #64748b;
-  line-height: 1.6;
+  line-height: 1.7;
   margin: 0;
+  font-weight: 500;
 }
 
 /* ==================== 页脚 ==================== */
 .landing-footer {
   margin-top: auto;
-  padding: 32px 24px;
+  padding: 40px 24px;
   border-top: 1px solid #e2e8f0;
   text-align: center;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
 }
 
 .landing-footer__inner {
   font-size: 13px;
   color: #94a3b8;
+  font-weight: 500;
 }
 
 .landing-footer__sep {
   margin: 0 8px;
+  color: #cbd5e1;
 }
 </style>

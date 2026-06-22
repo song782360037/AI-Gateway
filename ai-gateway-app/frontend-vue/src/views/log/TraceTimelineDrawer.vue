@@ -501,63 +501,87 @@ async function copyText(text: string) {
 
 <style scoped>
 .detail-loading {
-  padding: 8px 0;
+  padding: 12px 0;
 }
 
 /* 头部区域 */
 .trace-header {
-  padding: 16px;
-  background: var(--el-bg-color-page);
-  border-radius: 8px;
-  margin-bottom: 20px;
-  border: 1px solid var(--el-border-color-light);
+  padding: 18px 20px;
+  background: linear-gradient(135deg, var(--gray-50) 0%, var(--bg-card) 100%);
+  border-radius: 12px;
+  margin-bottom: 24px;
+  border: 1px solid var(--border-light);
+  position: relative;
+  overflow: hidden;
+}
+
+.trace-header::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--border-color);
 }
 
 .trace-header__id {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 12px;
   flex-wrap: wrap;
 }
 
 .trace-header__label {
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 700;
   color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .trace-header__value {
-  font-family: monospace;
+  font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', monospace;
   font-size: 13px;
   color: var(--text-primary);
   word-break: break-all;
+  font-weight: 600;
 }
 
 .trace-header__copy {
   border: none;
   background: transparent;
-  color: var(--el-color-primary);
+  color: var(--color-primary);
   cursor: pointer;
-  padding: 0;
+  padding: 4px 8px;
   font-size: 12px;
+  font-weight: 600;
+  border-radius: 6px;
+  transition: all var(--transition-fast);
+}
+
+.trace-header__copy:hover {
+  background: rgba(79, 70, 229, 0.08);
 }
 
 .trace-header__meta {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
 }
 
 .trace-header__duration {
   font-size: 13px;
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 700;
 }
 
 .trace-header__time {
   font-size: 12px;
   color: var(--text-secondary);
+  font-weight: 500;
 }
 
 /* 时间线容器 */
@@ -571,8 +595,8 @@ async function copyText(text: string) {
 /* 时间线节点 */
 .timeline-node {
   display: flex;
-  gap: 12px;
-  padding-bottom: 20px;
+  gap: 14px;
+  padding-bottom: 24px;
   position: relative;
 }
 
@@ -580,11 +604,12 @@ async function copyText(text: string) {
 .timeline-node::before {
   content: '';
   position: absolute;
-  left: 15px;
-  top: 32px;
+  left: 17px;
+  top: 36px;
   bottom: 0;
   width: 2px;
-  background: var(--el-border-color);
+  background: linear-gradient(180deg, var(--border-color) 0%, var(--border-light) 100%);
+  border-radius: 1px;
 }
 
 .timeline-node:last-child::before {
@@ -595,6 +620,7 @@ async function copyText(text: string) {
 .timeline-node--success .timeline-dot {
   background: var(--el-color-success);
   color: #fff;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.15);
 }
 
 .timeline-node--success .timeline-title {
@@ -604,6 +630,7 @@ async function copyText(text: string) {
 .timeline-node--warning .timeline-dot {
   background: var(--el-color-warning);
   color: #fff;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.15);
 }
 
 .timeline-node--warning .timeline-title {
@@ -613,6 +640,7 @@ async function copyText(text: string) {
 .timeline-node--error .timeline-dot {
   background: var(--el-color-danger);
   color: #fff;
+  box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.15);
 }
 
 .timeline-node--error .timeline-title {
@@ -620,17 +648,18 @@ async function copyText(text: string) {
 }
 
 .timeline-node--skipped .timeline-dot {
-  background: var(--el-text-color-disabled);
+  background: var(--text-placeholder);
   color: #fff;
 }
 
 .timeline-node--skipped .timeline-title {
-  color: var(--el-text-color-disabled);
+  color: var(--text-placeholder);
 }
 
 .timeline-node--pending .timeline-dot {
   background: var(--el-color-info);
   color: #fff;
+  box-shadow: 0 0 0 4px rgba(100, 116, 139, 0.15);
 }
 
 .timeline-node--pending .timeline-title {
@@ -639,17 +668,17 @@ async function copyText(text: string) {
 
 /* 圆点 */
 .timeline-dot {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   font-size: 14px;
-  background: var(--el-border-color);
+  background: var(--border-color);
   color: var(--text-secondary);
-  transition: background 0.2s, color 0.2s;
+  transition: all var(--transition-fast);
   z-index: 1;
 }
 
@@ -657,35 +686,37 @@ async function copyText(text: string) {
 .timeline-content {
   flex: 1;
   min-width: 0;
-  padding-top: 4px;
+  padding-top: 6px;
 }
 
 .timeline-title {
   font-size: 14px;
-  font-weight: 600;
-  margin-bottom: 10px;
+  font-weight: 700;
+  margin-bottom: 12px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
+  letter-spacing: -0.01em;
 }
 
 .stage-tag {
   font-size: 11px;
+  font-weight: 600;
 }
 
 .timeline-body {
-  background: var(--el-bg-color-page);
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
-  padding: 12px;
+  background: var(--gray-50);
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  padding: 14px;
 }
 
 /* 信息网格 */
 .info-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 
 @media (max-width: 600px) {
@@ -696,62 +727,76 @@ async function copyText(text: string) {
 
 /* Token 统计区域 */
 .token-section {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--el-border-color-light);
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border-light);
 }
 
 .token-section__title {
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 700;
   color: var(--text-secondary);
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .token-bar {
   display: flex;
-  gap: 8px;
+  gap: 10px;
 }
 
 .token-bar__item {
   flex: 1;
   text-align: center;
-  padding: 8px 4px;
-  border-radius: 6px;
-  background: var(--el-fill-color-light);
+  padding: 10px 6px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-top: 2px solid var(--border-color);
+  transition: all var(--transition-fast);
+}
+
+.token-bar__item:hover {
+  border-color: var(--border-color);
+  box-shadow: var(--shadow-xs);
 }
 
 .token-bar__input {
-  border-top: 3px solid var(--el-color-primary);
+  background: var(--gray-50);
 }
 
 .token-bar__cached {
-  border-top: 3px solid var(--el-color-success);
+  background: var(--gray-50);
 }
 
 .token-bar__output {
-  border-top: 3px solid var(--el-color-warning);
+  background: var(--gray-50);
 }
 
 .token-bar__total {
-  border-top: 3px solid var(--el-color-info);
-  background: var(--el-fill-color);
+  background: var(--bg-card);
+  border-top: 2px solid var(--border-strong);
+  box-shadow: var(--shadow-xs);
 }
 
 .token-bar__value {
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-primary);
   line-height: 1.2;
+  letter-spacing: -0.01em;
 }
 
 .token-bar__total .token-bar__value {
   font-size: 18px;
-  font-weight: 700;
-  color: var(--el-color-info);
+  font-weight: 800;
+  color: var(--text-primary);
 }
 
 .token-bar__label {
   font-size: 11px;
+  font-weight: 600;
   color: var(--text-secondary);
   margin-top: 4px;
 }
@@ -762,33 +807,35 @@ async function copyText(text: string) {
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
-  margin-top: 10px;
-  padding: 6px 10px;
-  background: var(--el-fill-color-light);
-  border-radius: 6px;
+  gap: 4px 10px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
   font-size: 12px;
   color: var(--text-secondary);
+  font-weight: 500;
 }
 
 .token-hint-input {
   color: var(--el-color-primary);
-  font-weight: 500;
+  font-weight: 700;
 }
 
 .token-hint-cached {
   color: var(--el-color-success);
-  font-weight: 500;
+  font-weight: 700;
 }
 
 .token-hint-output {
   color: var(--el-color-warning);
-  font-weight: 500;
+  font-weight: 700;
 }
 
 .token-hint-total {
   color: var(--el-color-info);
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .token-hint-separator {
@@ -798,64 +845,72 @@ async function copyText(text: string) {
 
 /* 链路追踪详情区域 */
 .trace-details-section {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--el-border-color-light);
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border-light);
 }
 
 .trace-details-title {
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 700;
   color: var(--text-secondary);
-  margin-bottom: 8px;
-  font-weight: 500;
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .trace-candidates {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 .trace-candidate-item {
-  padding: 10px;
-  border-radius: 6px;
-  border: 1px solid var(--el-border-color-lighter);
-  background: var(--el-fill-color-blank);
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-card);
+  transition: all var(--transition-fast);
+}
+
+.trace-candidate-item:hover {
+  border-color: var(--border-color);
+  box-shadow: var(--shadow-xs);
 }
 
 .trace-candidate--success {
-  border-left: 3px solid var(--el-color-success);
+  background: var(--gray-50);
 }
 
 .trace-candidate--failed {
-  border-left: 3px solid var(--el-color-danger);
+  background: var(--gray-50);
 }
 
 .trace-candidate--circuit_open {
-  border-left: 3px solid var(--el-color-warning);
+  background: var(--gray-50);
 }
 
 .trace-candidate--skipped {
-  border-left: 3px solid var(--el-color-info);
+  background: var(--gray-50);
 }
 
 .trace-candidate-header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .trace-candidate-index {
-  font-weight: 600;
+  font-weight: 700;
   font-size: 12px;
   color: var(--text-secondary);
   min-width: 24px;
 }
 
 .trace-candidate-provider {
-  font-weight: 500;
+  font-weight: 700;
   font-size: 13px;
   color: var(--text-primary);
 }
@@ -863,28 +918,34 @@ async function copyText(text: string) {
 .trace-candidate-model {
   font-size: 12px;
   color: var(--text-secondary);
-  font-family: monospace;
+  font-family: 'SF Mono', monospace;
+  font-weight: 500;
 }
 
 .trace-candidate-retry {
   font-size: 11px;
   color: var(--el-color-warning);
-  font-weight: 500;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.08);
+  padding: 2px 8px;
+  border-radius: 6px;
 }
 
 .trace-candidate-error {
   font-size: 12px;
   color: var(--el-color-danger);
-  margin: 4px 0;
+  margin: 6px 0;
   word-break: break-all;
   line-height: 1.4;
+  font-weight: 500;
 }
 
 .trace-candidate-meta {
   display: flex;
-  gap: 12px;
+  gap: 14px;
   font-size: 11px;
   color: var(--text-placeholder);
+  font-weight: 500;
 }
 
 /* 思考配置标签 */

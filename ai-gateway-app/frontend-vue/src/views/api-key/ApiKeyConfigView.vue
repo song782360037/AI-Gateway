@@ -381,24 +381,58 @@ onMounted(loadData)
 
 <style scoped>
 .key-reveal-intro {
-  margin-bottom: 16px;
+  margin-bottom: 20px;
 }
 
 .key-reveal-box {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  background: #f5f7fa;
-  border-radius: 6px;
-  border: 1px solid #e4e7ed;
+  gap: 14px;
+  padding: 16px 20px;
+  background: linear-gradient(135deg, var(--gray-50) 0%, var(--bg-card) 100%);
+  border-radius: 12px;
+  border: 1px solid var(--border-light);
+  position: relative;
+  overflow: hidden;
+}
+
+.key-reveal-box::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--border-color);
 }
 
 .key-reveal-value {
   flex: 1;
-  font-family: 'Courier New', Courier, monospace;
+  font-family: 'SF Mono', 'Monaco', 'Inconsolata', 'Fira Code', 'Courier New', monospace;
   font-size: 14px;
-  color: #303133;
+  color: var(--text-primary);
   word-break: break-all;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* API Key 对话框增强 */
+:deep(.admin-dialog) .el-form-item__label {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-regular);
+  padding-bottom: 6px;
+}
+
+:deep(.admin-dialog) .el-input__wrapper,
+:deep(.admin-dialog) .el-select__wrapper,
+:deep(.admin-dialog) .el-input-number__wrapper {
+  border-radius: 8px;
+  transition: all var(--transition-fast);
+}
+
+:deep(.admin-dialog) .el-input__wrapper.is-focus,
+:deep(.admin-dialog) .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08) !important;
 }
 </style>

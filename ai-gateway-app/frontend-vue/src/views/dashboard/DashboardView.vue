@@ -899,8 +899,8 @@ onUnmounted(() => {
 <style scoped>
 /* 缓存 Token 高亮 */
 .cache-highlight {
-  color: #06b6d4;
-  font-weight: 500;
+  color: #0d9488;
+  font-weight: 600;
 }
 
 /* 次要文本 */
@@ -909,156 +909,52 @@ onUnmounted(() => {
 }
 
 .text-success {
-  color: #10b981;
+  color: #059669;
 }
 
 .text-warning {
-  color: #f59e0b;
+  color: #d97706;
 }
 
-/* 实时指标卡片条 */
-.realtime-metrics-bar {
-  display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  gap: 12px;
-  padding: 16px 20px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-light);
-  border-radius: 14px;
-  box-shadow: var(--shadow-card);
-  transition: box-shadow var(--transition-normal);
-}
-
-.realtime-metrics-bar:hover {
-  box-shadow: var(--shadow-card-hover);
-}
-
-.realtime-metric {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  transition: background var(--transition-fast);
-}
-
-.realtime-metric:hover {
-  background: #f8fafc;
-}
-
-.realtime-metric__icon {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  flex-shrink: 0;
-  transition: transform var(--transition-fast);
-}
-
-.realtime-metric:hover .realtime-metric__icon {
-  transform: scale(1.05);
-}
-
-/* 活跃状态脉冲动画 */
-.realtime-metric__pulse {
-  position: absolute;
-  top: -2px;
-  right: -2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #10b981;
-  border: 2px solid #fff;
-  animation: active-pulse 1.5s ease-in-out infinite;
-}
-
-@keyframes active-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.8); }
-}
-
-.realtime-metric__info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.realtime-metric__label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-}
-
-.realtime-metric__value {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text-primary);
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.realtime-metric__detail {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  margin-left: 2px;
-}
-
-/* 活跃状态高亮 */
-.realtime-metric--active .realtime-metric__value {
-  color: #10b981;
-}
-
-/* 迷你趋势条 */
-.sparkline {
-  margin-top: 12px;
-  height: 40px;
-  position: relative;
-}
-
-.sparkline-chart {
-  width: 100%;
-  height: 100%;
-}
-
-/* 活跃请求弹出框 */
+/* 活跃请求弹出框 — 更精致 */
 .active-requests-popover__header {
   font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary, #1e293b);
-  margin-bottom: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid #f1f5f9;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-light);
+  letter-spacing: -0.01em;
 }
 
 .active-requests-popover__list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .active-request-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 0;
+  gap: 10px;
+  padding: 6px 0;
+  transition: background var(--transition-fast);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+}
+
+.active-request-row:hover {
+  background: var(--gray-50);
 }
 
 .active-request-row__provider {
   font-size: 12px;
-  font-weight: 600;
-  color: var(--text-primary, #1e293b);
-  background: rgba(67, 97, 238, 0.08);
-  padding: 2px 8px;
-  border-radius: 4px;
+  font-weight: 700;
+  color: var(--text-primary);
+  background: rgba(79, 70, 229, 0.08);
+  padding: 3px 10px;
+  border-radius: 6px;
   min-width: 60px;
   text-align: center;
 }
@@ -1066,90 +962,52 @@ onUnmounted(() => {
 .active-request-row__model {
   flex: 1;
   font-size: 12px;
-  color: var(--text-secondary, #64748b);
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
 }
 
 .active-request-row__count {
   font-size: 13px;
-  font-weight: 700;
-  color: #10b981;
-  min-width: 20px;
+  font-weight: 800;
+  color: #059669;
+  min-width: 24px;
   text-align: right;
 }
 
 .active-requests-popover__empty {
   font-size: 12px;
-  color: var(--text-placeholder, #94a3b8);
+  color: var(--text-placeholder);
   text-align: center;
-  padding: 8px 0;
+  padding: 12px 0;
+  font-weight: 500;
 }
 
-/* 图表区 */
-.charts-section {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-}
-
-.chart-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-light);
-  border-radius: 14px;
-  box-shadow: var(--shadow-card);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-width: 0;
-}
-
-.chart-card__header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 16px 18px 10px;
-  border-bottom: 1px solid var(--border-light);
-}
-
-.chart-card__title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.chart-card__body {
-  flex: 1;
-  padding: 10px 14px 14px;
-  min-height: 240px;
-  position: relative;
-}
-
-.chart-instance {
-  width: 100%;
-  height: 240px;
-}
-
+/* 图表区特有 */
 .chart-empty {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 240px;
+  height: 260px;
   color: var(--text-placeholder);
   font-size: 13px;
+  font-weight: 500;
 }
 
 /* 错误分析 */
 .error-section {
   background: var(--bg-card);
   border: 1px solid var(--border-light);
-  border-radius: 14px;
+  border-radius: 16px;
   box-shadow: var(--shadow-card);
   overflow: hidden;
+  transition: box-shadow var(--transition-normal);
+}
+
+.error-section:hover {
+  box-shadow: var(--shadow-card-hover);
 }
 
 .error-section :deep(.el-collapse) {
@@ -1157,11 +1015,13 @@ onUnmounted(() => {
 }
 
 .error-section :deep(.el-collapse-item__header) {
-  padding: 14px 18px;
+  padding: 16px 22px;
   border-bottom: 1px solid var(--border-light);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-primary);
+  background: linear-gradient(180deg, var(--bg-card) 0%, var(--gray-50) 100%);
+  letter-spacing: -0.01em;
 }
 
 .error-section :deep(.el-collapse-item__wrap) {
@@ -1175,19 +1035,19 @@ onUnmounted(() => {
 .error-section__title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .error-count-tag {
   margin-left: 8px;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .error-section__body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 20px;
-  padding: 16px 18px;
+  padding: 20px 22px;
 }
 
 .error-chart-wrapper {
@@ -1200,16 +1060,22 @@ onUnmounted(() => {
 }
 
 /* 响应式 */
-@media (max-width: 1280px) {
+@media (max-width: 1400px) {
   .realtime-metrics-bar {
     grid-template-columns: repeat(4, 1fr);
   }
+}
 
+@media (max-width: 1280px) {
   .charts-section {
     grid-template-columns: 1fr;
   }
 
   .error-section__body {
+    grid-template-columns: 1fr;
+  }
+
+  .tables-section {
     grid-template-columns: 1fr;
   }
 }
@@ -1236,8 +1102,8 @@ onUnmounted(() => {
 
   .realtime-metrics-bar {
     grid-template-columns: repeat(2, 1fr);
-    gap: 8px;
-    padding: 12px;
+    gap: 10px;
+    padding: 14px;
   }
 
   .overview-grid--primary,
@@ -1245,8 +1111,8 @@ onUnmounted(() => {
     grid-template-columns: repeat(2, 1fr);
   }
 
-  .tables-section {
-    grid-template-columns: 1fr;
+  .error-section__body {
+    padding: 16px;
   }
 }
 </style>

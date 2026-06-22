@@ -200,11 +200,30 @@ async function save() {
 .custom-header-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  background: var(--bg-card);
+  transition: all var(--transition-fast);
+}
+
+.custom-header-row:hover {
+  border-color: var(--border-color);
+  box-shadow: var(--shadow-xs);
 }
 
 .custom-header-input {
   flex: 1;
+}
+
+.custom-header-input :deep(.el-input__wrapper) {
+  border-radius: 6px;
+  transition: all var(--transition-fast);
+}
+
+.custom-header-input :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08) !important;
 }
 </style>

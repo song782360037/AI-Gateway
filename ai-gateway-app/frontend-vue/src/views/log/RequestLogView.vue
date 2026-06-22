@@ -472,28 +472,32 @@ onMounted(loadData)
 <style scoped>
 .token-usage {
   display: inline-flex;
-  flex-direction: column; /* 纵向堆叠，确保每行都水平居中 */
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 3px;
 }
 
 .token-total {
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-primary);
+  font-size: 13px;
 }
 
 .token-detail {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-secondary);
+  font-weight: 500;
 }
 
 .token-cached {
-  font-size: 12px;
-  color: #10b981;
-  background: rgba(16, 185, 129, 0.08);
-  padding: 1px 6px;
-  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--gray-50);
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+  border: 1px solid var(--border-light);
 }
 
 .text-muted {
@@ -503,32 +507,55 @@ onMounted(loadData)
 .error-detail {
   color: var(--el-color-danger);
   font-size: 12px;
+  font-weight: 500;
 }
 
 .governance-tags {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   flex-wrap: wrap;
+}
+
+.governance-tags :deep(.el-tag) {
+  font-weight: 600;
+  border-radius: 6px;
 }
 
 .duration-cell {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
 }
 
 .duration-first-token {
   font-size: 11px;
-  color: var(--el-color-primary);
-  font-weight: 500;
+  color: var(--color-primary);
+  font-weight: 700;
+  background: rgba(79, 70, 229, 0.08);
+  padding: 1px 8px;
+  border-radius: 6px;
 }
 
 .duration-total {
   font-size: 13px;
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 700;
+}
+
+/* 思考标签 */
+.thinking-tags {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.thinking-tags :deep(.el-tag) {
+  font-weight: 600;
+  border-radius: 6px;
 }
 </style>

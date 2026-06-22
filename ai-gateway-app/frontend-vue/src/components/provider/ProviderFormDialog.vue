@@ -100,10 +100,14 @@
             @keyup.space.prevent="toggleProtocol(item.value)"
           >
             <div class="protocol-card__check">
-              <el-icon v-if="form.supportedProtocols.includes(item.value)" :size="16" color="var(--color-primary)">
-                <Check />
-              </el-icon>
-              <div v-else class="protocol-unchecked-box" />
+              <div
+                class="protocol-checkbox"
+                :class="{ 'protocol-checkbox--checked': form.supportedProtocols.includes(item.value) }"
+              >
+                <el-icon v-if="form.supportedProtocols.includes(item.value)" :size="12">
+                  <Check />
+                </el-icon>
+              </div>
             </div>
             <div class="protocol-card__body">
               <span class="protocol-card__label">{{ item.label }}</span>
@@ -769,34 +773,45 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
 .protocol-card-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
+  gap: 12px;
 }
 
 .protocol-card {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1.5px solid var(--border-color);
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   background: var(--bg-card);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: all var(--transition-fast);
+  position: relative;
+}
+
+.protocol-card::before {
+  content: none;
 }
 
 .protocol-card:hover {
-  border-color: var(--color-primary);
-  background: rgba(var(--color-primary-rgb), 0.02);
+  border-color: var(--border-strong);
+  background: var(--gray-50);
+  box-shadow: var(--shadow-sm);
 }
 
 .protocol-card--active {
-  border-color: var(--color-primary);
-  background: rgba(var(--color-primary-rgb), 0.04);
+  border-color: var(--border-strong);
+  background: var(--gray-50);
+  box-shadow: 0 0 0 1px var(--text-secondary);
+}
+
+.protocol-card--active .protocol-card__check {
+  color: var(--text-primary);
 }
 
 .protocol-card__check {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -804,31 +819,34 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
   margin-top: 1px;
 }
 
-.protocol-unchecked-box {
-  width: 14px;
-  height: 14px;
-  border: 1.5px solid var(--border-color);
-  border-radius: 3px;
-  transition: all 0.2s ease;
+.protocol-checkbox {
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition-fast);
+  flex-shrink: 0;
 }
 
-.protocol-card:hover .protocol-unchecked-box {
-  border-color: var(--color-primary);
-}
-
-.protocol-card--active .protocol-unchecked-box {
-  display: none;
+.protocol-checkbox--checked {
+  background: var(--text-secondary);
+  border-color: var(--text-secondary);
+  color: #fff;
 }
 
 .protocol-card__body {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
 .protocol-card__label {
   font-size: 13px;
+  font-weight: 600;
   color: var(--text-primary);
   user-select: none;
   line-height: 1.4;
@@ -836,7 +854,7 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
 
 .protocol-card__desc {
   font-size: 11px;
-  color: var(--text-tertiary, var(--text-secondary));
+  color: var(--text-secondary);
   user-select: none;
   line-height: 1.4;
   font-family: var(--font-mono, monospace);
@@ -847,33 +865,36 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 24px;
-  margin-bottom: 12px;
+  gap: 10px;
+  padding: 28px;
+  margin-bottom: 14px;
   border: 1px dashed var(--border-light);
   border-radius: var(--radius-md);
   color: var(--text-secondary);
   font-size: 13px;
+  font-weight: 500;
+  background: var(--gray-50);
 }
 
 /* 自定义请求头卡片行 */
 .custom-header-row {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .custom-header-card {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 10px;
+  padding: 12px 14px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
   background: var(--bg-card);
-  transition: border-color 0.2s;
+  transition: all var(--transition-fast);
 }
 
 .custom-header-card:hover {
-  border-color: var(--border-base);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .custom-header-input {
@@ -884,11 +905,12 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
   box-shadow: none !important;
   background: transparent;
   padding: 0;
+  border-radius: 6px;
 }
 
 .custom-header-divider {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-secondary);
   flex-shrink: 0;
   user-select: none;
@@ -898,28 +920,35 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
 .thinking-card-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  gap: 14px;
 }
 
 .thinking-card {
   display: flex;
-  gap: 12px;
-  padding: 16px;
-  border: 1.5px solid var(--border-color);
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   background: var(--bg-card);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: all var(--transition-fast);
+  position: relative;
+}
+
+.thinking-card::before {
+  content: none;
 }
 
 .thinking-card:hover {
-  border-color: var(--color-primary);
-  background: rgba(var(--color-primary-rgb), 0.02);
+  border-color: var(--border-strong);
+  background: var(--gray-50);
+  box-shadow: var(--shadow-sm);
 }
 
 .thinking-card--active {
-  border-color: var(--color-primary);
-  background: rgba(var(--color-primary-rgb), 0.04);
+  border-color: var(--border-strong);
+  background: var(--gray-50);
+  box-shadow: 0 0 0 1px var(--text-secondary);
 }
 
 .thinking-card__check {
@@ -928,35 +957,38 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
 }
 
 .thinking-check-circle {
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--border-color);
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border-color);
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.2s ease;
+  transition: all var(--transition-fast);
 }
 
 .thinking-card:hover .thinking-check-circle {
-  border-color: var(--color-primary);
+  border-color: var(--border-strong);
 }
 
 .thinking-card--active .thinking-check-circle {
-  border-color: var(--color-primary);
+  border-color: var(--text-secondary);
+  background: var(--gray-100);
 }
 
 .thinking-check-dot {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
-  background: var(--color-primary);
+  background: var(--text-primary);
 }
 
 .thinking-card__body strong {
   font-size: 14px;
+  font-weight: 700;
   color: var(--text-primary);
   line-height: 1.4;
+  letter-spacing: -0.01em;
 }
 
 .thinking-card__body p {
@@ -964,5 +996,6 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
   color: var(--text-secondary);
   margin-top: 6px;
   line-height: 1.5;
+  font-weight: 500;
 }
 </style>

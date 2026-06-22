@@ -571,8 +571,18 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #0a0b1a;
+  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #0f172a 100%);
   overflow: hidden;
+}
+
+.login-page::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(79, 70, 229, 0.12) 0%, transparent 60%),
+    radial-gradient(ellipse 60% 40% at 80% 100%, rgba(13, 148, 136, 0.06) 0%, transparent 50%);
+  pointer-events: none;
 }
 
 .login-canvas {
@@ -582,133 +592,184 @@ onUnmounted(() => {
   height: 100%;
 }
 
-/* 登录卡片 — 玻璃态 */
+/* 登录卡片 — 更精致的玻璃态 */
 .login-card {
   position: relative;
   z-index: 1;
-  width: 420px;
-  padding: 40px 36px 32px;
-  background: rgba(29, 30, 44, 0.85);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  width: 440px;
+  padding: 44px 40px 36px;
+  background: rgba(15, 23, 42, 0.75);
+  backdrop-filter: blur(32px);
+  -webkit-backdrop-filter: blur(32px);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 16px;
+  border-radius: 20px;
   box-shadow:
     0 32px 64px rgba(0, 0, 0, 0.4),
     0 0 0 1px rgba(255, 255, 255, 0.04) inset,
-    0 1px 0 rgba(255, 255, 255, 0.06) inset;
+    0 1px 0 rgba(255, 255, 255, 0.06) inset,
+    0 0 60px -20px rgba(79, 70, 229, 0.15);
+  transition: box-shadow 0.4s ease;
 }
 
-/* 品牌区 */
+.login-card:hover {
+  box-shadow:
+    0 32px 64px rgba(0, 0, 0, 0.4),
+    0 0 0 1px rgba(255, 255, 255, 0.06) inset,
+    0 1px 0 rgba(255, 255, 255, 0.08) inset,
+    0 0 80px -15px rgba(79, 70, 229, 0.2);
+}
+
+/* 品牌区 — 更精致 */
 .login-brand {
   text-align: center;
-  margin-bottom: 28px;
+  margin-bottom: 32px;
 }
 
 .brand-header {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: 14px;
+  margin-bottom: 20px;
 }
 
 .brand-icon {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #4361ee 0%, #3451b2 100%);
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #4f46e5 0%, #0d9488 100%);
   color: #fff;
-  box-shadow: 0 6px 18px rgba(67, 97, 238, 0.3);
+  box-shadow: 0 8px 24px rgba(79, 70, 229, 0.35);
+  position: relative;
+  overflow: hidden;
+}
+
+.brand-icon::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(255,255,255,0.2) 0%, transparent 60%);
 }
 
 .mode-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 88px;
-  height: 28px;
-  padding: 0 12px;
+  min-width: 92px;
+  height: 30px;
+  padding: 0 14px;
   border-radius: 999px;
-  background: rgba(67, 97, 238, 0.14);
-  color: #a9b8ff;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(226, 232, 240, 0.85);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.08em;
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .brand-title {
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 24px;
+  font-weight: 800;
   color: #ffffff;
-  letter-spacing: 0.01em;
-  margin: 0 0 4px;
+  letter-spacing: -0.01em;
+  margin: 0 0 6px;
 }
 
 .brand-subtitle {
-  font-size: 13px;
-  color: rgba(163, 166, 183, 0.8);
+  font-size: 14px;
+  color: rgba(148, 163, 184, 0.85);
   margin: 0;
+  font-weight: 500;
 }
 
 .login-loading {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  min-height: 160px;
+  gap: 12px;
+  min-height: 180px;
   color: rgba(226, 232, 240, 0.82);
+  font-weight: 500;
 }
 
 .login-loading__icon {
-  font-size: 18px;
+  font-size: 20px;
   animation: rotating 1s linear infinite;
 }
 
+/* 状态警告 — 更精致 */
 .status-warning {
-  margin-bottom: 16px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.22);
+  margin-bottom: 20px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  position: relative;
+  overflow: hidden;
+}
+
+.status-warning::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: rgba(255, 255, 255, 0.3);
 }
 
 .status-warning__title {
   font-size: 13px;
-  font-weight: 600;
-  color: #fde68a;
+  font-weight: 700;
+  color: #fbbf24;
+  letter-spacing: 0.01em;
 }
 
 .status-warning__desc {
   margin-top: 6px;
   font-size: 12px;
   line-height: 1.6;
-  color: rgba(253, 230, 138, 0.86);
+  color: rgba(253, 230, 138, 0.8);
+  font-weight: 500;
 }
 
 .status-warning__actions {
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
+/* 设置提示 — 更精致 */
 .setup-tip {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
-  margin-bottom: 24px;
-  padding: 16px;
-  border-radius: 12px;
-  background: linear-gradient(145deg, rgba(67, 97, 238, 0.12), rgba(67, 97, 238, 0.04));
-  border: 1px solid rgba(67, 97, 238, 0.2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  gap: 14px;
+  margin-bottom: 28px;
+  padding: 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 16px rgba(0, 0, 0, 0.12);
+  position: relative;
+  overflow: hidden;
+}
+
+.setup-tip::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: rgba(255, 255, 255, 0.3);
 }
 
 .setup-tip__icon {
-  font-size: 20px;
-  color: #6983f2;
+  font-size: 22px;
+  color: rgba(226, 232, 240, 0.9);
   margin-top: 2px;
+  flex-shrink: 0;
 }
 
 .setup-tip__content {
@@ -717,7 +778,7 @@ onUnmounted(() => {
 
 .setup-tip__title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   color: #ffffff;
   margin-bottom: 6px;
   letter-spacing: 0.02em;
@@ -725,35 +786,39 @@ onUnmounted(() => {
 
 .setup-tip__desc {
   font-size: 12px;
-  line-height: 1.6;
-  color: rgba(191, 201, 232, 0.85);
+  line-height: 1.7;
+  color: rgba(226, 232, 240, 0.7);
+  font-weight: 500;
 }
 
+/* 密码提示 — 更精致 */
 .password-hints {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  margin: -4px 0 16px;
+  margin: -4px 0 20px;
 }
 
 .password-hints__item {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: 28px;
   padding: 0 12px;
-  border-radius: 6px;
+  border-radius: 8px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.08);
   color: rgba(196, 200, 216, 0.7);
   font-size: 12px;
-  transition: all 0.25s ease;
+  font-weight: 600;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .password-hints__item.is-valid {
-  background: rgba(16, 185, 129, 0.1);
-  border-color: rgba(16, 185, 129, 0.3);
-  color: #34d399;
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #e2e8f0;
+  box-shadow: 0 2px 8px rgba(255, 255, 255, 0.06);
 }
 
 .hint-dot {
@@ -768,61 +833,103 @@ onUnmounted(() => {
   font-size: 14px;
 }
 
-/* 表单 — Element Plus 暗色覆盖 */
+/* 表单 — 更精致的暗色覆盖 */
 .login-form :deep(.el-input__wrapper) {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow: none !important;
-  transition:
-    border-color 0.2s,
-    background 0.2s;
+  padding: 2px 14px;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .login-form :deep(.el-input__wrapper:hover) {
-  border-color: rgba(67, 97, 238, 0.4);
-  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.04) !important;
 }
 
 .login-form :deep(.el-input__wrapper.is-focus) {
-  border-color: #4361ee;
-  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.06) !important;
 }
 
 .login-form :deep(.el-input__inner) {
-  color: #e0e0e8;
+  color: #e2e8f0;
+  font-weight: 500;
+  height: 40px;
 }
 
 .login-form :deep(.el-input__inner::placeholder) {
-  color: rgba(163, 166, 183, 0.6);
+  color: rgba(148, 163, 184, 0.55);
+}
+
+.login-form :deep(.el-input__prefix-inner) {
+  color: rgba(148, 163, 184, 0.6);
 }
 
 .login-form :deep(.el-form-item__error) {
-  color: #f56c6c;
+  color: #f87171;
+  font-weight: 600;
+  font-size: 12px;
+  margin-top: 6px;
+  padding-left: 4px;
 }
 
+.login-form :deep(.el-form-item) {
+  margin-bottom: 20px;
+}
+
+/* 登录按钮 — 更精致 */
 .login-btn {
   width: 100%;
-  height: 44px;
+  height: 48px;
   font-size: 15px;
-  font-weight: 600;
-  border-radius: 8px;
-  margin-top: 4px;
-  background: linear-gradient(135deg, #4361ee, #3451b2);
+  font-weight: 700;
+  border-radius: 10px;
+  margin-top: 8px;
+  background: linear-gradient(135deg, #4f46e5, #3730a3);
   border: none;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.03em;
+  position: relative;
+  overflow: hidden;
+  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: 0 4px 16px rgba(79, 70, 229, 0.3), 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+.login-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(255,255,255,0.15) 0%, transparent 50%);
+  opacity: 0;
+  transition: opacity 0.3s ease;
 }
 
 .login-btn:hover {
-  background: linear-gradient(135deg, #5575f0, #3f5ec2);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 24px rgba(79, 70, 229, 0.4), 0 2px 4px rgba(0, 0, 0, 0.1);
+  background: linear-gradient(135deg, #6366f1, #4338ca);
+}
+
+.login-btn:hover::after {
+  opacity: 1;
+}
+
+.login-btn:active {
+  transform: translateY(0);
+  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.3);
 }
 
 /* 底部 */
 .login-footer {
   text-align: center;
-  margin-top: 24px;
+  margin-top: 28px;
   font-size: 12px;
-  color: rgba(163, 166, 183, 0.4);
+  color: rgba(148, 163, 184, 0.4);
+  font-weight: 500;
+  letter-spacing: 0.02em;
 }
 
 @keyframes rotating {
@@ -838,11 +945,16 @@ onUnmounted(() => {
 @media (max-width: 480px) {
   .login-card {
     width: calc(100% - 32px);
-    padding: 32px 24px 24px;
+    padding: 36px 24px 28px;
+    border-radius: 16px;
   }
 
   .password-hints {
     gap: 6px;
+  }
+
+  .brand-title {
+    font-size: 20px;
   }
 }
 </style>

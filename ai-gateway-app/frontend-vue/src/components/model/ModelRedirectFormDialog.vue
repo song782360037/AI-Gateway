@@ -264,7 +264,16 @@ async function handleFetchUpstreamModels() {
 <style scoped>
 .target-model-input {
   display: flex;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
+}
+
+.target-model-input :deep(.el-input__wrapper) {
+  border-radius: 8px;
+  transition: all var(--transition-fast);
+}
+
+.target-model-input :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08) !important;
 }
 </style>

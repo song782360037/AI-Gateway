@@ -134,7 +134,12 @@
     <!-- 右侧主内容区 -->
     <div class="main-wrapper">
       <header class="topbar">
-        <h2 class="topbar-title">{{ pageTitle }}</h2>
+        <div class="topbar-left">
+          <h2 class="topbar-title">{{ pageTitle }}</h2>
+        </div>
+        <div class="topbar-right">
+          <span class="topbar-version">v1.0</span>
+        </div>
       </header>
       <main class="content">
         <slot></slot>
@@ -466,7 +471,7 @@ async function handleLogout() {
 </script>
 
 <style scoped>
-/* 侧边栏底部用户区 */
+/* 侧边栏底部用户区 — 克制、中性 */
 .sidebar-footer {
   margin-top: auto;
   padding: 14px 16px;
@@ -475,6 +480,7 @@ async function handleLogout() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  background: transparent;
 }
 
 .sidebar-user {
@@ -492,10 +498,18 @@ async function handleLogout() {
   background: transparent;
   cursor: pointer;
   text-align: left;
+  transition: all var(--transition-fast);
+  border-radius: 8px;
+  padding: 4px 8px;
+  margin-left: -8px;
+}
+
+.sidebar-user--button:hover {
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .sidebar-user--button:hover .sidebar-user__name {
-  color: #ffffff;
+  color: #f4f4f5;
 }
 
 .sidebar-user__content {
@@ -504,79 +518,97 @@ async function handleLogout() {
   min-width: 0;
 }
 
-/* 用户头像占位圆 */
+/* 用户头像占位圆 — 中性 */
 .sidebar-user__avatar {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
-  background: linear-gradient(135deg, rgba(67, 97, 238, 0.12), rgba(6, 182, 212, 0.08));
+  background: var(--sidebar-surface);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .sidebar-user__avatar .el-icon {
-  color: var(--color-primary);
+  color: #a1a1aa;
   font-size: 14px;
 }
 
 .sidebar-user__name {
   font-size: 13px;
-  font-weight: 450;
-  color: var(--text-regular);
+  font-weight: 500;
+  color: #e2e8f0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color var(--transition-fast);
 }
 
 .sidebar-user__meta {
   margin-top: 2px;
   font-size: 11px;
-  color: rgba(163, 166, 183, 0.68);
+  color: var(--sidebar-text-muted);
+  font-weight: 500;
 }
 
 .sidebar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .sidebar-action {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border: none;
   border-radius: 8px;
-  background: transparent;
+  background: rgba(255, 255, 255, 0.04);
   color: var(--sidebar-text);
   cursor: pointer;
   transition: all var(--transition-fast);
 }
 
 .sidebar-action:hover {
-  background: rgba(67, 97, 238, 0.08);
-  color: #4361ee;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f5;
 }
 
 .sidebar-action--danger:hover {
-  background: rgba(239, 68, 68, 0.08);
-  color: #f87171;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f4f4f5;
 }
 
+/* 账号对话框 — 更精致 */
 .account-dialog__intro {
-  margin-bottom: 18px;
-  padding: 14px 16px;
+  margin-bottom: 20px;
+  padding: 16px 20px;
   border-radius: 12px;
-  background: linear-gradient(135deg, rgba(67, 97, 238, 0.08), rgba(6, 182, 212, 0.06));
+  background: linear-gradient(135deg, var(--gray-50), var(--bg-card));
+  border: 1px solid var(--border-light);
+  position: relative;
+  overflow: hidden;
+}
+
+.account-dialog__intro::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--border-color);
 }
 
 .account-dialog__intro-title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 700;
   color: #1f2937;
+  letter-spacing: -0.01em;
 }
 
 .account-dialog__intro-desc {
@@ -584,17 +616,25 @@ async function handleLogout() {
   font-size: 12px;
   line-height: 1.6;
   color: #64748b;
+  font-weight: 500;
 }
 
 .account-tabs {
   margin-top: 8px;
 }
 
+.account-tabs :deep(.el-tabs__item) {
+  font-weight: 600;
+  font-size: 14px;
+}
+
 .account-actions {
   display: flex;
   justify-content: flex-end;
   gap: 12px;
-  margin-top: 18px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-light);
 }
 
 .password-hints {
@@ -607,11 +647,54 @@ async function handleLogout() {
 .password-hints__item {
   display: inline-flex;
   align-items: center;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 999px;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 8px;
   background: #f1f5f9;
   color: #64748b;
   font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border-light);
+  transition: all var(--transition-fast);
+}
+
+.password-hints__item:hover {
+  background: #e2e8f0;
+  transform: translateY(-1px);
+}
+
+/* 顶栏版本号 */
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.topbar-version {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-placeholder);
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: var(--gray-50);
+  border: 1px solid var(--border-light);
+  letter-spacing: 0.02em;
+}
+
+/* 对话框表单增强 */
+.account-dialog :deep(.el-form-item__label) {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-regular);
+  padding-bottom: 6px;
+}
+
+.account-dialog :deep(.el-input__wrapper) {
+  border-radius: 8px;
+  transition: all var(--transition-fast);
+}
+
+.account-dialog :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08) !important;
 }
 </style>

@@ -490,20 +490,43 @@ async function removeCandidate(row: AutoRouteCandidateRsp) {
 .candidate-toolbar {
   display: flex;
   justify-content: flex-end;
-  gap: 10px;
-  margin-bottom: 16px;
+  gap: 12px;
+  margin-bottom: 20px;
 }
 
 .candidate-tags {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
+}
+
+.candidate-tags :deep(.el-tag) {
+  font-weight: 600;
+  border-radius: 6px;
 }
 
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 16px;
+  column-gap: 20px;
+}
+
+:deep(.el-form-item__label) {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-regular);
+  padding-bottom: 6px;
+}
+
+:deep(.el-input__wrapper),
+:deep(.el-select__wrapper) {
+  border-radius: 8px;
+  transition: all var(--transition-fast);
+}
+
+:deep(.el-input__wrapper.is-focus),
+:deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.08) !important;
 }
 </style>

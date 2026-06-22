@@ -35,8 +35,11 @@ const displayValue = computed(() => (hasValue.value ? String(props.value) : '-')
 
 .info-item__label {
   font-size: 11px;
+  font-weight: 700;
   color: var(--text-secondary);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .info-item__value {
@@ -45,10 +48,11 @@ const displayValue = computed(() => (hasValue.value ? String(props.value) : '-')
   color: var(--text-primary);
   word-break: break-all;
   font-size: 13px;
+  font-weight: 600;
 }
 
 .info-item__value.is-highlight {
   color: var(--el-color-danger);
-  font-weight: 500;
+  font-weight: 700;
 }
 </style>
