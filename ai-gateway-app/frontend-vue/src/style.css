@@ -1348,6 +1348,21 @@ a {
   background: var(--gray-50);
 }
 
+/* ==================== 提供商卡片容器 ==================== */
+.provider-card {
+  margin-bottom: 24px;
+  padding: 20px 24px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-card);
+  transition: box-shadow var(--transition-normal);
+}
+
+.provider-card:hover {
+  box-shadow: var(--shadow-card-hover);
+}
+
 /* ==================== 提供商页面摘要区 — 更精致 ==================== */
 .provider-page-hero {
   display: flex;
@@ -1441,12 +1456,8 @@ a {
 
 /* ==================== 提供商筛选工具条 — 更精致 ==================== */
 .provider-toolbar {
-  margin-bottom: 20px;
-  padding: 18px 20px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-  background: var(--bg-card);
-  box-shadow: var(--shadow-xs);
+  padding: 0;
+  margin-bottom: 0;
 }
 
 .provider-toolbar .filter-bar {

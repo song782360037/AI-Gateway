@@ -29,37 +29,36 @@
             </template>
           </el-table-column>
           <el-table-column prop="targetModel" label="实际模型" min-width="200" />
-          <el-table-column label="状态" min-width="80">
+          <el-table-column label="状态" min-width="75" align="center">
             <template #default="{ row }">
-              <el-tag
-                :class="
-                  row.enabled
-                    ? 'status-chip status-chip--success'
-                    : 'status-chip status-chip--muted'
-                "
-                :type="row.enabled ? 'success' : 'info'"
+              <el-switch
+                :model-value="row.enabled"
                 size="small"
-              >
-                {{ row.enabled ? '启用' : '禁用' }}
-              </el-tag>
+                :loading="togglingIds.has(row.id)"
+                @change="(val: boolean) => handleToggleSwitch(row, val)"
+              />
             </template>
           </el-table-column>
-          <el-table-column label="操作" fixed="right" width="200">
+          <el-table-column label="操作" fixed="right" width="90" align="center">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="emit('editRedirect', row)"
-                >编辑</el-button
-              >
-              <el-button
-                link
-                :type="row.enabled ? 'warning' : 'success'"
-                size="small"
-                @click="emit('toggleRedirect', row)"
-              >
-                {{ row.enabled ? '禁用' : '启用' }}
-              </el-button>
-              <el-button link type="danger" size="small" @click="emit('deleteRedirect', row)"
-                >删除</el-button
-              >
+              <el-tooltip content="编辑" placement="top">
+                <el-button
+                  class="action-icon-btn"
+                  aria-label="编辑路由规则"
+                  @click="emit('editRedirect', row)"
+                >
+                  <el-icon :size="16"><Edit /></el-icon>
+                </el-button>
+              </el-tooltip>
+              <el-tooltip content="删除" placement="top">
+                <el-button
+                  class="action-icon-btn action-icon-btn--danger"
+                  aria-label="删除路由规则"
+                  @click="emit('deleteRedirect', row)"
+                >
+                  <el-icon :size="16"><Delete /></el-icon>
+                </el-button>
+              </el-tooltip>
             </template>
           </el-table-column>
 
@@ -76,13 +75,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { Plus } from '@element-plus/icons-vue'
+import { reactive, ref, watch } from 'vue'
+import { Delete, Edit, Plus } from '@element-plus/icons-vue'
 import { fetchModelRedirectsByProvider } from '../../api/model-redirect-config'
 import type { MatchType, ModelRedirectConfigRsp } from '../../types/model'
 
 const props = defineProps<{
   providerCode: string
+  providerType: string
 }>()
 
 const emit = defineEmits<{
@@ -90,12 +90,13 @@ const emit = defineEmits<{
   editRedirect: [item: ModelRedirectConfigRsp]
   toggleRedirect: [item: ModelRedirectConfigRsp]
   deleteRedirect: [item: ModelRedirectConfigRsp]
+  routesLoaded: [count: number]
 }>()
 
 const routes = ref<ModelRedirectConfigRsp[]>([])
 const loading = ref(false)
+const togglingIds = reactive(new Set<number>())
 
-/** 匹配类型显示文本 */
 function matchTypeLabel(matchType?: MatchType): string {
   switch (matchType) {
     case 'GLOB':
@@ -107,7 +108,6 @@ function matchTypeLabel(matchType?: MatchType): string {
   }
 }
 
-/** 匹配类型标签颜色 */
 function matchTypeTagType(matchType?: MatchType): '' | 'warning' | 'danger' {
   switch (matchType) {
     case 'GLOB':
@@ -119,20 +119,27 @@ function matchTypeTagType(matchType?: MatchType): '' | 'warning' | 'danger' {
   }
 }
 
-/** 加载当前 Provider 的路由规则 */
+/** 内联 Switch 切换启用/禁用（子表不走 confirm，由父组件处理） */
+function handleToggleSwitch(item: ModelRedirectConfigRsp, _newVal: boolean) {
+  togglingIds.add(item.id)
+  emit('toggleRedirect', item)
+  // 父组件 refreshExpandRow → 组件重渲染 → togglingIds 自然清空
+}
+
 async function loadRoutes(): Promise<void> {
   loading.value = true
   try {
     const result = await fetchModelRedirectsByProvider(props.providerCode)
     routes.value = result.list
+    emit('routesLoaded', result.list.length)
   } catch {
     routes.value = []
+    emit('routesLoaded', 0)
   } finally {
     loading.value = false
   }
 }
 
-/** 供父组件调用，操作完成后刷新列表 */
 function refresh() {
   return loadRoutes()
 }
@@ -147,3 +154,27 @@ watch(
 
 defineExpose({ refresh })
 </script>
+
+<style scoped>
+.action-icon-btn {
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  transition: color var(--transition-fast);
+}
+
+.action-icon-btn:hover {
+  color: var(--color-primary);
+  background: rgba(var(--color-primary-rgb), 0.06);
+}
+
+.action-icon-btn:focus-visible {
+  box-shadow: 0 0 0 2px rgba(var(--color-primary-rgb), 0.2);
+}
+
+.action-icon-btn--danger:hover {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.08);
+}
+</style>
