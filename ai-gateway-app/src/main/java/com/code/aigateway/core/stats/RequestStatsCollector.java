@@ -1,7 +1,10 @@
 package com.code.aigateway.core.stats;
 
+import com.code.aigateway.admin.mapper.ApiKeyConfigMapper;
+import com.code.aigateway.admin.mapper.ApiKeyDailyUsageMapper;
 import com.code.aigateway.admin.mapper.RequestLogMapper;
 import com.code.aigateway.admin.mapper.RequestStatHourlyMapper;
+import com.code.aigateway.admin.model.dataobject.ApiKeyConfigDO;
 import com.code.aigateway.admin.model.dataobject.RequestLogDO;
 import com.code.aigateway.admin.model.dataobject.RequestStatHourlyDO;
 import com.code.aigateway.core.error.GatewayException;
@@ -18,6 +21,7 @@ import reactor.util.concurrent.Queues;
 
 import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -43,6 +47,8 @@ public class RequestStatsCollector {
 
     private final RequestLogMapper requestLogMapper;
     private final RequestStatHourlyMapper statHourlyMapper;
+    private final ApiKeyConfigMapper apiKeyConfigMapper;
+    private final ApiKeyDailyUsageMapper apiKeyDailyUsageMapper;
     private final TransactionTemplate transactionTemplate;
 
     /** 异步缓冲队列：初始容量 8192，可动态扩容 */
@@ -169,10 +175,11 @@ public class RequestStatsCollector {
         int failCount = 0;
         for (RequestLogDO record : batch) {
             try {
-                // 在同一事务中写入日志和聚合统计，保证数据一致性
+                // 在同一事务中写入日志、聚合统计并累计 Key 额度，保证数据一致性
                 transactionTemplate.executeWithoutResult(status -> {
                     requestLogMapper.insert(record);
                     upsertHourlyStat(record);
+                    accumulateQuota(record);
                 });
             } catch (Exception e) {
                 failCount++;
@@ -219,6 +226,38 @@ public class RequestStatsCollector {
         }
     }
 
+    /**
+     * 累计 API Key 的 Token / 成本用量（累计 + 每日）。
+     * <p>
+     * 仅在请求关联了 API Key 且有 Token 用量时执行；成本为基于价格表的估算值。
+     * 单条失败不影响主链路（由外层事务统一回滚或捕获）。
+     * </p>
+     */
+    private void accumulateQuota(RequestLogDO record) {
+        Long apiKeyConfigId = record.getApiKeyConfigId();
+        if (apiKeyConfigId == null) {
+            return;
+        }
+        long totalTokens = nullToZero(record.getTotalTokens());
+        if (totalTokens <= 0) {
+            return;
+        }
+        String model = record.getTargetModel() != null ? record.getTargetModel() : record.getAliasModel();
+        BigDecimal cost = BigDecimal.valueOf(ModelPriceTable.estimateCost(
+                model,
+                nullToZero(record.getPromptTokens()),
+                nullToZero(record.getCachedInputTokens()),
+                nullToZero(record.getCompletionTokens())
+        ));
+        try {
+            apiKeyConfigMapper.incrementQuotaUsage(apiKeyConfigId, totalTokens, cost);
+            apiKeyDailyUsageMapper.upsert(apiKeyConfigId, LocalDate.now(), totalTokens, cost);
+        } catch (Exception e) {
+            log.warn("[请求统计] 累计 Key 额度失败，apiKeyConfigId={}，requestId={}",
+                    apiKeyConfigId, record.getRequestId(), e);
+        }
+    }
+
     private RequestLogDO buildLog(RequestStatsContext context, String status, String errorCode, String errorMessage) {
         RequestLogDO logDO = new RequestLogDO();
         // 优先使用 correlationId 作为 requestId，便于链路追踪
@@ -232,6 +271,7 @@ public class RequestStatsCollector {
         logDO.setRequestPath(context.getRequestPath());
         logDO.setHttpMethod(context.getHttpMethod());
         logDO.setApiKeyPrefix(context.getApiKeyPrefix());
+        logDO.setApiKeyConfigId(context.getApiKeyConfigId());
         logDO.setProviderApiKeyMasked(context.getProviderApiKeyMasked());
         logDO.setProviderKeyId(context.getProviderKeyId());
         logDO.setCandidateCount(context.getCandidateCount());

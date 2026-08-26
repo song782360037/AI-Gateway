@@ -12,6 +12,10 @@ export interface ApiKeyConfigAddReq {
   rpmLimit?: number | null
   hourlyLimit?: number | null
   totalLimit?: number | null
+  totalTokenLimit?: number | null
+  dailyTokenLimit?: number | null
+  totalCostLimit?: number | null
+  dailyCostLimit?: number | null
   expireTime?: string | null
 }
 
@@ -24,6 +28,10 @@ export interface ApiKeyConfigUpdateReq {
   rpmLimit?: number | null
   hourlyLimit?: number | null
   totalLimit?: number | null
+  totalTokenLimit?: number | null
+  dailyTokenLimit?: number | null
+  totalCostLimit?: number | null
+  dailyCostLimit?: number | null
   expireTime?: string | null
 }
 
@@ -37,6 +45,12 @@ export interface ApiKeyConfigRsp {
   hourlyLimit?: number | null
   totalLimit?: number | null
   usedCount: number
+  totalTokenLimit?: number | null
+  usedTokenCount?: number | null
+  dailyTokenLimit?: number | null
+  totalCostLimit?: number | null
+  usedCost?: number | null
+  dailyCostLimit?: number | null
   expireTime?: string | null
   versionNo: number
   createTime?: string

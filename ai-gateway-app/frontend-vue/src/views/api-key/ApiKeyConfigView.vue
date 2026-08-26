@@ -53,6 +53,25 @@
         <el-table-column prop="usedCount" label="已使用" min-width="90" align="center">
           <template #default="{ row }">{{ row.usedCount?.toLocaleString() ?? 0 }}</template>
         </el-table-column>
+        <el-table-column label="Token 用量" min-width="140" align="center">
+          <template #default="{ row }">
+            {{ (row.usedTokenCount ?? 0).toLocaleString() }} / {{ row.totalTokenLimit?.toLocaleString() ?? '不限' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="每日 Token 限额" min-width="120" align="center">
+          <template #default="{ row }">{{ row.dailyTokenLimit?.toLocaleString() ?? '不限' }}</template>
+        </el-table-column>
+        <el-table-column label="成本用量" min-width="140" align="center">
+          <template #default="{ row }">
+            ${{ (row.usedCost ?? 0).toLocaleString(undefined, { maximumFractionDigits: 6 }) }}
+            / ${{ row.totalCostLimit?.toLocaleString(undefined, { maximumFractionDigits: 6 }) ?? '不限' }}
+          </template>
+        </el-table-column>
+        <el-table-column label="每日成本限额" min-width="120" align="center">
+          <template #default="{ row }">
+            ${{ row.dailyCostLimit?.toLocaleString(undefined, { maximumFractionDigits: 6 }) ?? '不限' }}
+          </template>
+        </el-table-column>
         <el-table-column label="过期时间" min-width="160" align="center">
           <template #default="{ row }">{{ row.expireTime ?? '永不过期' }}</template>
         </el-table-column>
@@ -152,6 +171,44 @@
             style="width: 100%"
           />
         </el-form-item>
+        <el-form-item label="累计 Token 限额">
+          <el-input-number
+            v-model="form.totalTokenLimit"
+            :min="1"
+            :precision="0"
+            placeholder="不限"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="每日 Token 限额">
+          <el-input-number
+            v-model="form.dailyTokenLimit"
+            :min="1"
+            :precision="0"
+            placeholder="不限"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="累计成本限额">
+          <el-input-number
+            v-model="form.totalCostLimit"
+            :min="0"
+            :precision="4"
+            :step="0.01"
+            placeholder="不限，单位 USD"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="每日成本限额">
+          <el-input-number
+            v-model="form.dailyCostLimit"
+            :min="0"
+            :precision="4"
+            :step="0.01"
+            placeholder="不限，单位 USD"
+            style="width: 100%"
+          />
+        </el-form-item>
         <el-form-item label="过期时间">
           <el-date-picker
             v-model="form.expireTime"
@@ -231,6 +288,10 @@ const form = reactive({
   rpmLimit: undefined as number | undefined,
   hourlyLimit: undefined as number | undefined,
   totalLimit: undefined as number | undefined,
+  totalTokenLimit: undefined as number | undefined,
+  dailyTokenLimit: undefined as number | undefined,
+  totalCostLimit: undefined as number | undefined,
+  dailyCostLimit: undefined as number | undefined,
   expireTime: undefined as string | undefined,
 })
 
@@ -286,6 +347,10 @@ function openEdit(row: ApiKeyConfigRsp) {
   form.rpmLimit = row.rpmLimit ?? undefined
   form.hourlyLimit = row.hourlyLimit ?? undefined
   form.totalLimit = row.totalLimit ?? undefined
+  form.totalTokenLimit = row.totalTokenLimit ?? undefined
+  form.dailyTokenLimit = row.dailyTokenLimit ?? undefined
+  form.totalCostLimit = row.totalCostLimit ?? undefined
+  form.dailyCostLimit = row.dailyCostLimit ?? undefined
   form.expireTime = row.expireTime ?? undefined
   dialogVisible.value = true
 }
@@ -297,6 +362,10 @@ function resetForm() {
   form.rpmLimit = undefined
   form.hourlyLimit = undefined
   form.totalLimit = undefined
+  form.totalTokenLimit = undefined
+  form.dailyTokenLimit = undefined
+  form.totalCostLimit = undefined
+  form.dailyCostLimit = undefined
   form.expireTime = undefined
   formRef.value?.resetFields()
 }
@@ -317,6 +386,10 @@ async function handleSubmit() {
           rpmLimit: form.rpmLimit ?? null,
           hourlyLimit: form.hourlyLimit ?? null,
           totalLimit: form.totalLimit ?? null,
+          totalTokenLimit: form.totalTokenLimit ?? null,
+          dailyTokenLimit: form.dailyTokenLimit ?? null,
+          totalCostLimit: form.totalCostLimit ?? null,
+          dailyCostLimit: form.dailyCostLimit ?? null,
           expireTime: form.expireTime ?? null,
         }
         await updateApiKey(payload)
@@ -329,6 +402,10 @@ async function handleSubmit() {
           rpmLimit: form.rpmLimit ?? null,
           hourlyLimit: form.hourlyLimit ?? null,
           totalLimit: form.totalLimit ?? null,
+          totalTokenLimit: form.totalTokenLimit ?? null,
+          dailyTokenLimit: form.dailyTokenLimit ?? null,
+          totalCostLimit: form.totalCostLimit ?? null,
+          dailyCostLimit: form.dailyCostLimit ?? null,
           expireTime: form.expireTime ?? null,
         }
         const created = await addApiKey(payload)

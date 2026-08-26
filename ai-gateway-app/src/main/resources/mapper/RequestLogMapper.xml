@@ -49,7 +49,7 @@
     <!-- 分页查询请求日志 -->
     <select id="selectPage" resultType="com.code.aigateway.admin.model.dataobject.RequestLogDO">
         SELECT rl.id, rl.request_id, rl.alias_model, rl.target_model, rl.provider_code, rl.provider_type,
-               rl.response_protocol, rl.request_path, rl.http_method, rl.api_key_prefix, rl.provider_api_key_masked, rl.provider_key_id,
+               rl.response_protocol, rl.request_path, rl.http_method, rl.api_key_prefix, rl.api_key_config_id, rl.provider_api_key_masked, rl.provider_key_id,
                rl.candidate_count, rl.attempt_count, rl.failover_count, rl.retry_count, rl.circuit_open_skipped_count,
                rl.rate_limit_triggered, rl.upstream_http_status, rl.upstream_error_type, rl.terminal_stage,
                rl.thinking_enabled, rl.thinking_depth, rl.thinking_mapped, rl.trace_details_json, rl.first_token_latency_ms,

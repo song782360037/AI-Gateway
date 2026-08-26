@@ -2,6 +2,7 @@ package com.code.aigateway.admin.model.dataobject;
 
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
@@ -39,6 +40,24 @@ public class ApiKeyConfigDO {
 
     /** 累计已使用次数 */
     private Long usedCount;
+
+    /** 累计 Token 上限（NULL 不限） */
+    private Long totalTokenLimit;
+
+    /** 累计已用 Token */
+    private Long usedTokenCount;
+
+    /** 累计成本上限（USD，估算，NULL 不限） */
+    private BigDecimal totalCostLimit;
+
+    /** 累计已用成本（USD，估算） */
+    private BigDecimal usedCost;
+
+    /** 每日 Token 上限（NULL 不限） */
+    private Long dailyTokenLimit;
+
+    /** 每日成本上限（USD，估算，NULL 不限） */
+    private BigDecimal dailyCostLimit;
 
     /** 过期时间（NULL 永不过期） */
     private LocalDateTime expireTime;

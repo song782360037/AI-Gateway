@@ -24,6 +24,7 @@ public interface RequestLogMapper {
             @Result(property = "requestPath", column = "request_path"),
             @Result(property = "httpMethod", column = "http_method"),
             @Result(property = "apiKeyPrefix", column = "api_key_prefix"),
+            @Result(property = "apiKeyConfigId", column = "api_key_config_id"),
             @Result(property = "providerApiKeyMasked", column = "provider_api_key_masked"),
             @Result(property = "providerKeyId", column = "provider_key_id"),
             @Result(property = "providerApiKeyRemark", column = "provider_api_key_remark"),
@@ -55,7 +56,7 @@ public interface RequestLogMapper {
     })
     @Select("""
             SELECT rl.id, rl.request_id, rl.alias_model, rl.target_model, rl.provider_code, rl.provider_type,
-                   rl.response_protocol, rl.request_path, rl.http_method, rl.api_key_prefix, rl.provider_api_key_masked, rl.provider_key_id,
+                   rl.response_protocol, rl.request_path, rl.http_method, rl.api_key_prefix, rl.api_key_config_id, rl.provider_api_key_masked, rl.provider_key_id,
                    rl.candidate_count, rl.attempt_count, rl.failover_count, rl.retry_count, rl.circuit_open_skipped_count,
                    rl.rate_limit_triggered, rl.upstream_http_status, rl.upstream_error_type, rl.terminal_stage,
                    rl.thinking_enabled, rl.thinking_depth, rl.thinking_mapped, rl.trace_details_json, rl.first_token_latency_ms,
@@ -70,7 +71,7 @@ public interface RequestLogMapper {
 
     @Select("""
             SELECT rl.id, rl.request_id, rl.alias_model, rl.target_model, rl.provider_code, rl.provider_type,
-                   rl.response_protocol, rl.request_path, rl.http_method, rl.api_key_prefix, rl.provider_api_key_masked, rl.provider_key_id,
+                   rl.response_protocol, rl.request_path, rl.http_method, rl.api_key_prefix, rl.api_key_config_id, rl.provider_api_key_masked, rl.provider_key_id,
                    rl.candidate_count, rl.attempt_count, rl.failover_count, rl.retry_count, rl.circuit_open_skipped_count,
                    rl.rate_limit_triggered, rl.upstream_http_status, rl.upstream_error_type, rl.terminal_stage,
                    rl.thinking_enabled, rl.thinking_depth, rl.thinking_mapped, rl.trace_details_json, rl.first_token_latency_ms,
@@ -91,7 +92,7 @@ public interface RequestLogMapper {
     @Insert("""
             INSERT INTO request_log (
                 request_id, alias_model, target_model, provider_code, provider_type,
-                response_protocol, request_path, http_method, api_key_prefix, provider_api_key_masked, provider_key_id,
+                response_protocol, request_path, http_method, api_key_prefix, api_key_config_id, provider_api_key_masked, provider_key_id,
                 candidate_count, attempt_count, failover_count, retry_count, circuit_open_skipped_count,
                 rate_limit_triggered, upstream_http_status, upstream_error_type, terminal_stage,
                 thinking_enabled, thinking_depth, thinking_mapped, trace_details_json, first_token_latency_ms,
@@ -99,7 +100,7 @@ public interface RequestLogMapper {
                 status, error_code, error_message, source_ip, create_time
             ) VALUES (
                 #{requestId}, #{aliasModel}, #{targetModel}, #{providerCode}, #{providerType},
-                #{responseProtocol}, #{requestPath}, #{httpMethod}, #{apiKeyPrefix}, #{providerApiKeyMasked}, #{providerKeyId},
+                #{responseProtocol}, #{requestPath}, #{httpMethod}, #{apiKeyPrefix}, #{apiKeyConfigId}, #{providerApiKeyMasked}, #{providerKeyId},
                 #{candidateCount}, #{attemptCount}, #{failoverCount}, #{retryCount}, #{circuitOpenSkippedCount},
                 #{rateLimitTriggered}, #{upstreamHttpStatus}, #{upstreamErrorType}, #{terminalStage},
                 #{thinkingEnabled}, #{thinkingDepth}, #{thinkingMapped}, #{traceDetailsJson}, #{firstTokenLatencyMs},
@@ -129,7 +130,7 @@ public interface RequestLogMapper {
     @Select("""
             <script>
             SELECT rl.id, rl.request_id, rl.alias_model, rl.target_model, rl.provider_code, rl.provider_type,
-                   rl.response_protocol, rl.request_path, rl.http_method, rl.api_key_prefix, rl.provider_api_key_masked, rl.provider_key_id,
+                   rl.response_protocol, rl.request_path, rl.http_method, rl.api_key_prefix, rl.api_key_config_id, rl.provider_api_key_masked, rl.provider_key_id,
                    rl.candidate_count, rl.attempt_count, rl.failover_count, rl.retry_count, rl.circuit_open_skipped_count,
                    rl.rate_limit_triggered, rl.upstream_http_status, rl.upstream_error_type, rl.terminal_stage,
                    rl.thinking_enabled, rl.thinking_depth, rl.thinking_mapped, rl.trace_details_json, rl.first_token_latency_ms,

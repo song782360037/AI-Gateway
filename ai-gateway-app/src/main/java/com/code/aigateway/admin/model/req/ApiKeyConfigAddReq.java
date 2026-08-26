@@ -4,6 +4,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
@@ -31,6 +32,18 @@ public class ApiKeyConfigAddReq {
 
     /** 累计调用上限（NULL 不限） */
     private Long totalLimit;
+
+    /** 累计 Token 上限（NULL 不限） */
+    private Long totalTokenLimit;
+
+    /** 每日 Token 上限（NULL 不限） */
+    private Long dailyTokenLimit;
+
+    /** 累计成本上限（USD，估算，NULL 不限） */
+    private BigDecimal totalCostLimit;
+
+    /** 每日成本上限（USD，估算，NULL 不限） */
+    private BigDecimal dailyCostLimit;
 
     /** 过期时间（NULL 永不过期） */
     private LocalDateTime expireTime;

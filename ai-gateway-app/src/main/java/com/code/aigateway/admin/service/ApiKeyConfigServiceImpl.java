@@ -65,7 +65,13 @@ public class ApiKeyConfigServiceImpl implements IApiKeyConfigService {
         record.setRpmLimit(req.getRpmLimit());
         record.setHourlyLimit(req.getHourlyLimit());
         record.setTotalLimit(req.getTotalLimit());
+        record.setTotalTokenLimit(req.getTotalTokenLimit());
+        record.setDailyTokenLimit(req.getDailyTokenLimit());
+        record.setTotalCostLimit(req.getTotalCostLimit());
+        record.setDailyCostLimit(req.getDailyCostLimit());
         record.setUsedCount(0L);
+        record.setUsedTokenCount(0L);
+        record.setUsedCost(java.math.BigDecimal.ZERO);
         record.setExpireTime(req.getExpireTime());
         record.setVersionNo(0L);
         record.setCreator("");
@@ -106,6 +112,10 @@ public class ApiKeyConfigServiceImpl implements IApiKeyConfigService {
         record.setRpmLimit(req.getRpmLimit());
         record.setHourlyLimit(req.getHourlyLimit());
         record.setTotalLimit(req.getTotalLimit());
+        record.setTotalTokenLimit(req.getTotalTokenLimit());
+        record.setDailyTokenLimit(req.getDailyTokenLimit());
+        record.setTotalCostLimit(req.getTotalCostLimit());
+        record.setDailyCostLimit(req.getDailyCostLimit());
         record.setExpireTime(req.getExpireTime());
         record.setUpdater("");
         record.setUpdateTime(LocalDateTime.now());
@@ -201,6 +211,12 @@ public class ApiKeyConfigServiceImpl implements IApiKeyConfigService {
         rsp.setRpmLimit(record.getRpmLimit());
         rsp.setHourlyLimit(record.getHourlyLimit());
         rsp.setTotalLimit(record.getTotalLimit());
+        rsp.setTotalTokenLimit(record.getTotalTokenLimit());
+        rsp.setUsedTokenCount(record.getUsedTokenCount());
+        rsp.setDailyTokenLimit(record.getDailyTokenLimit());
+        rsp.setTotalCostLimit(record.getTotalCostLimit());
+        rsp.setUsedCost(record.getUsedCost());
+        rsp.setDailyCostLimit(record.getDailyCostLimit());
         rsp.setUsedCount(record.getUsedCount());
         rsp.setExpireTime(record.getExpireTime());
         rsp.setVersionNo(record.getVersionNo());

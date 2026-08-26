@@ -1,7 +1,9 @@
 package com.code.aigateway.core.auth;
 
 import com.code.aigateway.admin.mapper.ApiKeyConfigMapper;
+import com.code.aigateway.admin.mapper.ApiKeyDailyUsageMapper;
 import com.code.aigateway.admin.model.dataobject.ApiKeyConfigDO;
+import com.code.aigateway.admin.model.dataobject.ApiKeyDailyUsageDO;
 import com.code.aigateway.api.response.AnthropicErrorResponse;
 import com.code.aigateway.api.response.GeminiErrorResponse;
 import com.code.aigateway.api.response.OpenAiErrorResponse;
@@ -29,8 +31,10 @@ import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HexFormat;
 
@@ -58,6 +62,7 @@ public class ApiKeyAuthWebFilter implements WebFilter {
 
     private final GatewayProperties gatewayProperties;
     private final ApiKeyConfigMapper apiKeyConfigMapper;
+    private final ApiKeyDailyUsageMapper apiKeyDailyUsageMapper;
     private final ObjectMapper objectMapper;
     private final RateLimitService rateLimitService;
     private final RequestStatsCollector requestStatsCollector;
@@ -119,8 +124,8 @@ public class ApiKeyAuthWebFilter implements WebFilter {
                         context.setAuthStatus("PASSED");
                     }
 
-                    // 鉴权通过，检查限流
-                    return checkRateLimitAndContinue(exchange, chain, path, config, context);
+                    // 鉴权通过，检查 Token/成本额度，再检查限流
+                    return checkQuotaAndContinue(exchange, chain, path, config, context);
                 });
     }
 
@@ -177,6 +182,114 @@ public class ApiKeyAuthWebFilter implements WebFilter {
                         .then()
         );
         return chain.filter(exchange);
+    }
+
+    // ==================== Token / 成本额度检查 ====================
+
+    /**
+     * 检查 API Key 的 Token/成本额度。
+     * <p>
+     * 若未配置任何额度则直接进入限流检查；
+     * 否则先查累计额度（已随配置加载），再在配置了每日额度时查询当日用量。
+     * </p>
+     */
+    private Mono<Void> checkQuotaAndContinue(ServerWebExchange exchange, WebFilterChain chain,
+                                             String path, ApiKeyConfigDO config, RequestStatsContext context) {
+        boolean hasQuota = config.getTotalTokenLimit() != null || config.getDailyTokenLimit() != null
+                || config.getTotalCostLimit() != null || config.getDailyCostLimit() != null;
+        if (!hasQuota) {
+            return checkRateLimitAndContinue(exchange, chain, path, config, context);
+        }
+
+        String totalExceeded = checkTotalQuota(config);
+        if (totalExceeded != null) {
+            log.warn("[API Key额度] keyPrefix={}, 已超累计额度: {}", config.getKeyPrefix(), totalExceeded);
+            return writeQuotaError(exchange, path, totalExceeded, context);
+        }
+
+        boolean hasDaily = config.getDailyTokenLimit() != null || config.getDailyCostLimit() != null;
+        if (!hasDaily) {
+            return checkRateLimitAndContinue(exchange, chain, path, config, context);
+        }
+
+        return Mono.fromCallable(() ->
+                        apiKeyDailyUsageMapper.selectByConfigIdAndDate(config.getId(), LocalDate.now()))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(usage -> {
+                    String dailyExceeded = checkDailyQuota(config, usage);
+                    if (dailyExceeded != null) {
+                        log.warn("[API Key额度] keyPrefix={}, 已超每日额度: {}", config.getKeyPrefix(), dailyExceeded);
+                        return writeQuotaError(exchange, path, dailyExceeded, context);
+                    }
+                    return checkRateLimitAndContinue(exchange, chain, path, config, context);
+                })
+                .onErrorResume(ex -> {
+                    // 每日用量查询失败时放行，避免影响主链路
+                    log.warn("[API Key额度] 每日用量查询失败，放行: {}", ex.getMessage());
+                    return checkRateLimitAndContinue(exchange, chain, path, config, context);
+                });
+    }
+
+    /** 检查累计额度，返回 null 表示通过 */
+    private String checkTotalQuota(ApiKeyConfigDO config) {
+        if (config.getTotalTokenLimit() != null && config.getUsedTokenCount() != null
+                && config.getUsedTokenCount() >= config.getTotalTokenLimit()) {
+            return "API key token quota exceeded";
+        }
+        if (config.getTotalCostLimit() != null && config.getUsedCost() != null
+                && config.getUsedCost().compareTo(config.getTotalCostLimit()) >= 0) {
+            return "API key cost quota exceeded";
+        }
+        return null;
+    }
+
+    /** 检查每日额度，返回 null 表示通过 */
+    private String checkDailyQuota(ApiKeyConfigDO config, ApiKeyDailyUsageDO usage) {
+        long usedTokens = usage != null && usage.getUsedTokenCount() != null
+                ? usage.getUsedTokenCount() : 0L;
+        BigDecimal usedCost = usage != null && usage.getUsedCost() != null
+                ? usage.getUsedCost() : BigDecimal.ZERO;
+        if (config.getDailyTokenLimit() != null && usedTokens >= config.getDailyTokenLimit()) {
+            return "API key daily token quota exceeded";
+        }
+        if (config.getDailyCostLimit() != null && usedCost.compareTo(config.getDailyCostLimit()) >= 0) {
+            return "API key daily cost quota exceeded";
+        }
+        return null;
+    }
+
+    /** 返回 429，按协议构建额度不足错误响应 */
+    private Mono<Void> writeQuotaError(ServerWebExchange exchange, String path,
+                                       String message, RequestStatsContext context) {
+        ServerHttpResponse response = exchange.getResponse();
+        response.setStatusCode(HttpStatus.TOO_MANY_REQUESTS);
+        response.getHeaders().set(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
+
+        ProtocolType protocol = ProtocolResolver.fromPath(path);
+        if (context != null) {
+            context.setResponseProtocol(protocol);
+            context.setRateLimitTriggered(Boolean.TRUE);
+            context.setRateLimitReason(message);
+            context.setTerminalStage("QUOTA");
+        }
+        byte[] bytes = toJsonBytes(buildQuotaError(protocol, message));
+        return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)))
+                .doOnSuccess(unused -> requestStatsCollector.collectRejected(context, "QUOTA_EXCEEDED", message));
+    }
+
+    /** 按协议构建额度不足错误响应体 */
+    private Object buildQuotaError(ProtocolType protocol, String message) {
+        return switch (protocol) {
+            case ANTHROPIC -> new AnthropicErrorResponse(
+                    "error", new AnthropicErrorResponse.ErrorDetail("rate_limit_error", message)
+            );
+            case GEMINI -> new GeminiErrorResponse(
+                    new GeminiErrorResponse.ErrorDetail(429, message, "RESOURCE_EXHAUSTED")
+            );
+            default -> new OpenAiErrorResponse(
+                    new OpenAiErrorResponse.Error(message, "insufficient_quota", "QUOTA_EXCEEDED", null)
+            );
+        };
     }
 
     /** 检查 auth 开关 */

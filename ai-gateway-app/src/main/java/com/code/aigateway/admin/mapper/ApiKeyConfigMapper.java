@@ -23,6 +23,12 @@ public interface ApiKeyConfigMapper {
             @Result(property = "hourlyLimit", column = "hourly_limit"),
             @Result(property = "totalLimit", column = "total_limit"),
             @Result(property = "usedCount", column = "used_count"),
+            @Result(property = "totalTokenLimit", column = "total_token_limit"),
+            @Result(property = "usedTokenCount", column = "used_token_count"),
+            @Result(property = "totalCostLimit", column = "total_cost_limit"),
+            @Result(property = "usedCost", column = "used_cost"),
+            @Result(property = "dailyTokenLimit", column = "daily_token_limit"),
+            @Result(property = "dailyCostLimit", column = "daily_cost_limit"),
             @Result(property = "expireTime", column = "expire_time"),
             @Result(property = "versionNo", column = "version_no"),
             @Result(property = "creator", column = "creator"),
@@ -33,8 +39,9 @@ public interface ApiKeyConfigMapper {
     })
     @Select("""
             SELECT id, key_hash, key_prefix, name, status, daily_limit, rpm_limit, hourly_limit,
-                   total_limit, used_count, expire_time, version_no, creator, create_time, updater,
-                   update_time, deleted
+                   total_limit, used_count, total_token_limit, used_token_count, total_cost_limit,
+                   used_cost, daily_token_limit, daily_cost_limit, expire_time, version_no, creator,
+                   create_time, updater, update_time, deleted
             FROM api_key_config
             WHERE id = #{id}
               AND deleted = 0
@@ -44,8 +51,9 @@ public interface ApiKeyConfigMapper {
     /** 按 key 哈希查询，供鉴权过滤器使用 */
     @Select("""
             SELECT id, key_hash, key_prefix, name, status, daily_limit, rpm_limit, hourly_limit,
-                   total_limit, used_count, expire_time, version_no, creator, create_time, updater,
-                   update_time, deleted
+                   total_limit, used_count, total_token_limit, used_token_count, total_cost_limit,
+                   used_cost, daily_token_limit, daily_cost_limit, expire_time, version_no, creator,
+                   create_time, updater, update_time, deleted
             FROM api_key_config
             WHERE key_hash = #{keyHash}
               AND deleted = 0
@@ -58,12 +66,14 @@ public interface ApiKeyConfigMapper {
     @Insert("""
             INSERT INTO api_key_config (
                 key_hash, key_prefix, name, status, daily_limit, rpm_limit, hourly_limit,
-                total_limit, used_count, expire_time, version_no, creator, create_time, updater,
-                update_time, deleted
+                total_limit, used_count, total_token_limit, used_token_count, total_cost_limit,
+                used_cost, daily_token_limit, daily_cost_limit, expire_time, version_no, creator,
+                create_time, updater, update_time, deleted
             ) VALUES (
                 #{keyHash}, #{keyPrefix}, #{name}, #{status}, #{dailyLimit}, #{rpmLimit}, #{hourlyLimit},
-                #{totalLimit}, #{usedCount}, #{expireTime}, #{versionNo}, #{creator}, #{createTime}, #{updater},
-                #{updateTime}, #{deleted}
+                #{totalLimit}, #{usedCount}, #{totalTokenLimit}, #{usedTokenCount}, #{totalCostLimit},
+                #{usedCost}, #{dailyTokenLimit}, #{dailyCostLimit}, #{expireTime}, #{versionNo}, #{creator},
+                #{createTime}, #{updater}, #{updateTime}, #{deleted}
             )
             """)
     @Options(useGeneratedKeys = true, keyProperty = "id")
@@ -78,6 +88,10 @@ public interface ApiKeyConfigMapper {
                 rpm_limit = #{rpmLimit},
                 hourly_limit = #{hourlyLimit},
                 total_limit = #{totalLimit},
+                total_token_limit = #{totalTokenLimit},
+                daily_token_limit = #{dailyTokenLimit},
+                total_cost_limit = #{totalCostLimit},
+                daily_cost_limit = #{dailyCostLimit},
                 expire_time = #{expireTime},
                 version_no = #{versionNo} + 1,
                 updater = #{updater},
@@ -107,12 +121,26 @@ public interface ApiKeyConfigMapper {
             """)
     int incrementUsedCount(@Param("id") Long id);
 
+    /** 累计 Token / 成本用量，请求完成后异步调用 */
+    @Update("""
+            UPDATE api_key_config
+            SET used_token_count = used_token_count + #{tokenCount},
+                used_cost = used_cost + #{cost},
+                update_time = NOW()
+            WHERE id = #{id}
+              AND deleted = 0
+            """)
+    int incrementQuotaUsage(@Param("id") Long id,
+                            @Param("tokenCount") long tokenCount,
+                            @Param("cost") java.math.BigDecimal cost);
+
     /** 分页查询，动态拼接筛选条件 */
     @Select("""
             <script>
             SELECT id, key_hash, key_prefix, name, status, daily_limit, rpm_limit, hourly_limit,
-                   total_limit, used_count, expire_time, version_no, creator, create_time, updater,
-                   update_time, deleted
+                   total_limit, used_count, total_token_limit, used_token_count, total_cost_limit,
+                   used_cost, daily_token_limit, daily_cost_limit, expire_time, version_no, creator,
+                   create_time, updater, update_time, deleted
             FROM api_key_config
             WHERE deleted = 0
             <if test='name != null and name != ""'>

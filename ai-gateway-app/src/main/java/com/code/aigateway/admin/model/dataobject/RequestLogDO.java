@@ -40,6 +40,9 @@ public class RequestLogDO {
     /** API Key 前缀 */
     private String apiKeyPrefix;
 
+    /** API Key 配置 ID（用于额度累计与按 Key 统计） */
+    private Long apiKeyConfigId;
+
     /** 本次请求使用的提供商 API Key（脱敏，前8后4） */
     private String providerApiKeyMasked;
 

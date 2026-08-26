@@ -1,7 +1,9 @@
 package com.code.aigateway.core.auth;
 
 import com.code.aigateway.admin.mapper.ApiKeyConfigMapper;
+import com.code.aigateway.admin.mapper.ApiKeyDailyUsageMapper;
 import com.code.aigateway.admin.model.dataobject.ApiKeyConfigDO;
+import com.code.aigateway.admin.model.dataobject.ApiKeyDailyUsageDO;
 import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.ratelimit.RateLimitService;
 import com.code.aigateway.core.stats.RequestStatsCollector;
@@ -19,6 +21,7 @@ import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +46,7 @@ class ApiKeyAuthWebFilterTest {
 
     private GatewayProperties gatewayProperties;
     private ApiKeyConfigMapper apiKeyConfigMapper;
+    private ApiKeyDailyUsageMapper apiKeyDailyUsageMapper;
     private ObjectMapper objectMapper;
     private ApiKeyAuthWebFilter filter;
     private WebFilterChain filterChain;
@@ -54,6 +58,7 @@ class ApiKeyAuthWebFilterTest {
     void setUp() {
         gatewayProperties = new GatewayProperties();
         apiKeyConfigMapper = Mockito.mock(ApiKeyConfigMapper.class);
+        apiKeyDailyUsageMapper = Mockito.mock(ApiKeyDailyUsageMapper.class);
         objectMapper = new ObjectMapper();
         filterChain = Mockito.mock(WebFilterChain.class);
 
@@ -65,8 +70,8 @@ class ApiKeyAuthWebFilterTest {
         // 默认 filterChain 放行
         when(filterChain.filter(any())).thenReturn(Mono.empty());
 
-        filter = new ApiKeyAuthWebFilter(gatewayProperties, apiKeyConfigMapper, objectMapper,
-                Mockito.mock(RateLimitService.class), Mockito.mock(RequestStatsCollector.class));
+        filter = new ApiKeyAuthWebFilter(gatewayProperties, apiKeyConfigMapper, apiKeyDailyUsageMapper,
+                objectMapper, Mockito.mock(RateLimitService.class), Mockito.mock(RequestStatsCollector.class));
     }
 
     @AfterEach
@@ -208,6 +213,118 @@ class ApiKeyAuthWebFilterTest {
         // Key 状态正常、未过期、未超限，应放行
         ApiKeyConfigDO config = buildConfig("ACTIVE", null, 10L, 100L);
         when(apiKeyConfigMapper.selectByHash(anyString())).thenReturn(config);
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + RAW_KEY)
+                        .build()
+        );
+
+        filter.filter(exchange, filterChain).block();
+
+        verify(filterChain).filter(exchange);
+    }
+
+    // ==================== Token / 成本额度 ====================
+
+    @Test
+    void filter_totalTokenQuotaExceeded_returns429() {
+        // 累计 Token 用量达到上限，应返回 429
+        ApiKeyConfigDO config = buildConfig("ACTIVE", null, 10L, 100L);
+        config.setTotalTokenLimit(1000L);
+        config.setUsedTokenCount(1000L);
+        when(apiKeyConfigMapper.selectByHash(anyString())).thenReturn(config);
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + RAW_KEY)
+                        .build()
+        );
+
+        filter.filter(exchange, filterChain).block();
+
+        assertResponseStatusCode(exchange, HttpStatus.TOO_MANY_REQUESTS);
+        verify(filterChain, never()).filter(any());
+    }
+
+    @Test
+    void filter_totalCostQuotaExceeded_returns429() {
+        // 累计成本达到上限，应返回 429
+        ApiKeyConfigDO config = buildConfig("ACTIVE", null, 10L, 100L);
+        config.setTotalCostLimit(new BigDecimal("1.00"));
+        config.setUsedCost(new BigDecimal("1.50"));
+        when(apiKeyConfigMapper.selectByHash(anyString())).thenReturn(config);
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + RAW_KEY)
+                        .build()
+        );
+
+        filter.filter(exchange, filterChain).block();
+
+        assertResponseStatusCode(exchange, HttpStatus.TOO_MANY_REQUESTS);
+        verify(filterChain, never()).filter(any());
+    }
+
+    @Test
+    void filter_dailyTokenQuotaExceeded_returns429() {
+        // 当日 Token 用量达到上限，应返回 429
+        ApiKeyConfigDO config = buildConfig("ACTIVE", null, 10L, 100L);
+        config.setDailyTokenLimit(500L);
+        when(apiKeyConfigMapper.selectByHash(anyString())).thenReturn(config);
+
+        ApiKeyDailyUsageDO usage = new ApiKeyDailyUsageDO();
+        usage.setUsedTokenCount(500L);
+        when(apiKeyDailyUsageMapper.selectByConfigIdAndDate(Mockito.eq(1L), any())).thenReturn(usage);
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + RAW_KEY)
+                        .build()
+        );
+
+        filter.filter(exchange, filterChain).block();
+
+        assertResponseStatusCode(exchange, HttpStatus.TOO_MANY_REQUESTS);
+        verify(filterChain, never()).filter(any());
+    }
+
+    @Test
+    void filter_dailyCostQuotaExceeded_returns429() {
+        // 当日成本达到上限，应返回 429
+        ApiKeyConfigDO config = buildConfig("ACTIVE", null, 10L, 100L);
+        config.setDailyCostLimit(new BigDecimal("2.00"));
+        when(apiKeyConfigMapper.selectByHash(anyString())).thenReturn(config);
+
+        ApiKeyDailyUsageDO usage = new ApiKeyDailyUsageDO();
+        usage.setUsedCost(new BigDecimal("2.50"));
+        when(apiKeyDailyUsageMapper.selectByConfigIdAndDate(Mockito.eq(1L), any())).thenReturn(usage);
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + RAW_KEY)
+                        .build()
+        );
+
+        filter.filter(exchange, filterChain).block();
+
+        assertResponseStatusCode(exchange, HttpStatus.TOO_MANY_REQUESTS);
+        verify(filterChain, never()).filter(any());
+    }
+
+    @Test
+    void filter_quotaWithinLimit_passesThrough() {
+        // 配置了额度但未超限，应放行
+        ApiKeyConfigDO config = buildConfig("ACTIVE", null, 10L, 100L);
+        config.setTotalTokenLimit(1000L);
+        config.setUsedTokenCount(100L);
+        config.setDailyTokenLimit(500L);
+        when(apiKeyConfigMapper.selectByHash(anyString())).thenReturn(config);
+
+        ApiKeyDailyUsageDO usage = new ApiKeyDailyUsageDO();
+        usage.setUsedTokenCount(50L);
+        when(apiKeyDailyUsageMapper.selectByConfigIdAndDate(Mockito.eq(1L), any())).thenReturn(usage);
 
         MockServerWebExchange exchange = MockServerWebExchange.from(
                 MockServerHttpRequest.post("/v1/chat/completions")
