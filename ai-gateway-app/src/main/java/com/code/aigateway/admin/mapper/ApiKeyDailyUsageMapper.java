@@ -28,7 +28,6 @@ public interface ApiKeyDailyUsageMapper {
               AND stat_date = #{statDate}
             LIMIT 1
             """)
-    @ResultMap("apiKeyDailyUsageResultMap")
     ApiKeyDailyUsageDO selectByConfigIdAndDate(@Param("apiKeyConfigId") Long apiKeyConfigId,
                                                @Param("statDate") LocalDate statDate);
 
