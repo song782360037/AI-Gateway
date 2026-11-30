@@ -45,6 +45,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OpenAiProviderClientTest {
 
+    @Test
+    void resolvesIdOnlyDeltaAndRejectsConflictWithAnotherIndex() {
+        startServer(exchange -> writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, """
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"first"}},{"index":1,"id":"b","function":{"name":"second"}}]}}]}
+
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"b","function":{"arguments":"{}"}}]}}]}
+
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"b","index":0,"function":{"arguments":"{}"}}]}}]}
+
+                """));
+        providerClient = newProviderClient(5);
+        StepVerifier.create(providerClient.streamChat(buildRequest(true)))
+                .expectNextCount(2)
+                .assertNext(event -> assertEquals(1, event.getOutputIndex()))
+                .expectErrorMatches(error -> error.getMessage().contains("conflicting tool call identity"))
+                .verify();
+    }
+
     private final ObjectMapper objectMapper = new ObjectMapper();
     private HttpServer httpServer;
     private OpenAiProviderClient providerClient;
@@ -692,6 +710,24 @@ class OpenAiProviderClientTest {
                 .verify(Duration.ofSeconds(5));
 
         assertEquals(1, requestCount.get());
+    }
+
+    @Test
+    void decodesLargeJsonWithinBudgetAndReportsOversizeWithoutRetry() {
+        AtomicInteger attempts = new AtomicInteger();
+        startServer(exchange -> {
+            int length = attempts.incrementAndGet() == 1 ? 300_000 : 4 * 1024 * 1024;
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE,
+                    "{\"choices\":[{\"message\":{\"content\":\"" + "a".repeat(length) + "\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClientWithRetry(5, 1, 10, 10);
+        StepVerifier.create(providerClient.chat(buildRequest(false)))
+                .assertNext(reply -> assertEquals(300_000, reply.getOutputs().getFirst().getParts().getFirst().getText().length()))
+                .verifyComplete();
+        StepVerifier.create(providerClient.chat(buildRequest(false)))
+                .expectErrorSatisfies(error -> assertEquals(ErrorCode.PROVIDER_RESPONSE_TOO_LARGE,
+                        ((GatewayException) error).getErrorCode())).verify();
+        assertEquals(2, attempts.get());
     }
 
     private OpenAiProviderClient newProviderClient(int timeoutSeconds) {

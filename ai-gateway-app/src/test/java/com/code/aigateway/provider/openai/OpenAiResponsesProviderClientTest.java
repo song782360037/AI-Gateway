@@ -76,6 +76,115 @@ class OpenAiResponsesProviderClientTest {
 
     // ==================== 1. 非流式文本响应 ====================
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "true,open-conflict", "false,open-conflict", "true,closed-conflict", "false,closed-conflict",
+            "true,closed-valid", "false,closed-valid", "true,open-valid", "false,open-valid",
+            "true,final-only", "false,final-only", "true,changed-id", "false,changed-id",
+            "true,closed-incomplete", "false,closed-incomplete"})
+    void verifiesResponseLevelSnapshot(boolean nativeStream, String scenario) throws Exception {
+        var item = objectMapper.createObjectNode().put("type", "function_call").put("id", "item")
+                .put("call_id", "call").put("name", "search").put("arguments", "{\"id\":1}");
+        StringBuilder wire = new StringBuilder();
+        if (!"final-only".equals(scenario)) {
+            var added = objectMapper.createObjectNode().put("type", "response.output_item.added").put("output_index", 0);
+            added.set("item", item.deepCopy().put("arguments", ""));
+            wire.append("data: ").append(added).append("\n\n");
+            var delta = objectMapper.createObjectNode().put("type", "response.function_call_arguments.delta")
+                    .put("item_id", "item").put("delta", "open-valid".equals(scenario) ? "{\"id\":" : "{\"id\":1}");
+            wire.append("data: ").append(delta).append("\n\n");
+            if (scenario.startsWith("closed")) {
+                var close = objectMapper.createObjectNode().put("type", "response.output_item.done").put("output_index", 0);
+                close.set("item", item.deepCopy().put("status", "closed-incomplete".equals(scenario) ? "incomplete" : "completed"));
+                wire.append("data: ").append(close).append("\n\n");
+            }
+        }
+        if (scenario.endsWith("conflict")) item.put("arguments", "{\"id\":2}");
+        if ("changed-id".equals(scenario)) item.put("call_id", "another");
+        var completed = objectMapper.createObjectNode().put("type", "response.completed");
+        completed.putObject("response").put("status", "completed").putArray("output").add(item);
+        wire.append("data: ").append(completed).append("\n\n");
+        startServer(exchange -> writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, wire.toString()));
+        providerClient = newProviderClient(5);
+        var request = buildBasicRequest(true);
+        if (nativeStream) {
+            request.setRequestProtocol("openai-responses");
+            request.setNativeHistory(Map.of("input", "hi"));
+        }
+        var stream = providerClient.streamChat(request);
+        boolean valid = scenario.endsWith("valid") || nativeStream && "final-only".equals(scenario);
+        if (valid) {
+            var events = stream.collectList().block(Duration.ofSeconds(5));
+            assertNotNull(events);
+            assertEquals("done", events.getLast().getType());
+            if (nativeStream) assertEquals(completed, objectMapper.readTree((String) events.getLast().getMetadata().get("responses_data")));
+            if (!nativeStream && "open-valid".equals(scenario)) assertEquals("1}", events.get(events.size() - 2).getArgumentsDelta());
+        } else {
+            StepVerifier.create(stream).thenConsumeWhile(event -> !"done".equals(event.getType()))
+                    .expectErrorMatches(error -> error instanceof GatewayException gateway && gateway.getErrorCode() == ErrorCode.STREAM_PARSE_ERROR
+                            || error instanceof com.code.aigateway.sdk.error.ProtocolException protocol && protocol.getErrorCode() == ErrorCode.STREAM_PARSE_ERROR)
+                    .verify();
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void conflictingCompletionCannotReplaceArgumentsAlreadyStreamed(boolean nativeStream, boolean itemDone) {
+        String finalFrame = itemDone
+                ? "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"i\",\"call_id\":\"c\",\"name\":\"search\",\"status\":\"completed\",\"arguments\":\"{\\\"id\\\":2}\"}}"
+                : "{\"type\":\"response.function_call_arguments.done\",\"item_id\":\"i\",\"output_index\":0,\"arguments\":\"{\\\"id\\\":2}\"}";
+        startServer(exchange -> writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, """
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"i","call_id":"c","name":"search"}}
+
+                data: {"type":"response.function_call_arguments.delta","item_id":"i","delta":"{\\"id\\":1}"}
+
+                data: %s
+
+                data: {"type":"response.completed","response":{"status":"completed"}}
+
+                """.formatted(finalFrame)));
+        providerClient = newProviderClient(5);
+        var request = buildBasicRequest(true);
+        if (nativeStream) {
+            request.setRequestProtocol("openai-responses");
+            request.setNativeHistory(Map.of("input", "hi"));
+        }
+        StepVerifier.create(providerClient.streamChat(request))
+                .expectNextCount(2)
+                .expectErrorMatches(error -> error instanceof GatewayException gateway && gateway.getErrorCode() == ErrorCode.STREAM_PARSE_ERROR
+                        || error instanceof com.code.aigateway.sdk.error.ProtocolException protocol && protocol.getErrorCode() == ErrorCode.STREAM_PARSE_ERROR)
+                .verify();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void rejectsConflictingNativeAndTranslatedToolIdentities(boolean nativeStream) {
+        startServer(exchange -> writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, """
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"ia","call_id":"ca","name":"search"}}
+
+                data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"ib","call_id":"cb","name":"search"}}
+
+                data: {"type":"response.function_call_arguments.delta","item_id":"ib","delta":"{}"}
+
+                data: {"type":"response.function_call_arguments.delta","item_id":"ia","call_id":"ca","output_index":1,"delta":"{}"}
+
+                """));
+        providerClient = newProviderClient(10);
+        var request = buildBasicRequest(true);
+        if (nativeStream) {
+            request.setRequestProtocol("openai-responses");
+            request.setNativeHistory(Map.of("input", "hi"));
+        }
+        StepVerifier.create(providerClient.streamChat(request))
+                .expectNextCount(2)
+                .assertNext(delta -> {
+                    if (nativeStream) assertEquals("response.function_call_arguments.delta", delta.getMetadata().get("responses_event"));
+                    else assertEquals("cb", delta.getToolCallId());
+                })
+                .expectErrorMatches(error -> error.getMessage().contains("conflicting tool call identity"))
+                .verify();
+    }
+
     @Test
     void chat_textResponse_returnsUnifiedResponse() {
         startServer(exchange -> {
@@ -197,7 +306,7 @@ class OpenAiResponsesProviderClientTest {
 
         StepVerifier.create(providerClient.chat(buildBasicRequest(false)))
                 .assertNext(response -> {
-                    assertEquals("stop", response.getFinishReason());
+                    assertEquals("tool_calls", response.getFinishReason());
                     assertNotNull(response.getOutputs().getFirst().getToolCalls());
                     assertEquals(1, response.getOutputs().getFirst().getToolCalls().size());
 
@@ -431,9 +540,39 @@ class OpenAiResponsesProviderClientTest {
                 })
                 .assertNext(event -> {
                     assertEquals("done", event.getType());
-                    assertEquals("stop", event.getFinishReason());
+                    assertEquals("tool_calls", event.getFinishReason());
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    void nativeFileSearchKeepsToolOptionsAndAllStreamEvents() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, """
+                    event: response.file_search_call.searching
+                    data: {"type":"response.file_search_call.searching","item_id":"fs_1","output_index":0}
+
+                    event: response.completed
+                    data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"file_search_call","id":"fs_1"}],"usage":{"output_tokens":3}}}
+
+                    """);
+        });
+        providerClient = newProviderClient(5);
+        UnifiedRequest request = buildBasicRequest(true);
+        request.setRequestProtocol("openai-responses");
+        request.setNativeHistory(Map.of("input", "find receipt", "tools", List.of(Map.of(
+                "type", "file_search", "vector_store_ids", List.of("vs_1"))), "tool_choice", Map.of("type", "file_search")));
+        var streamed = providerClient.streamChat(request).collectList().block();
+        assertNotNull(streamed);
+        assertEquals(2, streamed.size());
+        assertEquals("response.file_search_call.searching", streamed.getFirst().getMetadata().get("responses_event"));
+        assertEquals("done", streamed.getLast().getType());
+        assertEquals(3, streamed.getLast().getUsage().getOutputTokens());
+        var body = objectMapper.readTree(requestBody.get());
+        assertEquals("find receipt", body.path("input").asText());
+        assertEquals("vs_1", body.at("/tools/0/vector_store_ids/0").asText());
+        assertEquals("file_search", body.at("/tool_choice/type").asText());
     }
 
     @Test
@@ -650,9 +789,15 @@ class OpenAiResponsesProviderClientTest {
         });
         providerClient = newProviderClient(5);
 
-        StepVerifier.create(providerClient.chat(buildBasicRequest(false)))
-                .assertNext(response -> assertEquals(expected, response.getFinishReason()))
-                .verifyComplete();
+        if ("failed".equals(apiStatus) || "cancelled".equals(apiStatus)) {
+            StepVerifier.create(providerClient.chat(buildBasicRequest(false)))
+                    .expectErrorMatches(ex -> ex instanceof GatewayException ge && ge.getErrorCode() == ErrorCode.PROVIDER_ERROR)
+                    .verify();
+        } else {
+            StepVerifier.create(providerClient.chat(buildBasicRequest(false)))
+                    .assertNext(response -> assertEquals(expected, response.getFinishReason()))
+                    .verifyComplete();
+        }
     }
 
     // ==================== 7. 请求体验证 ====================

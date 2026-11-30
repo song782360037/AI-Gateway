@@ -1,6 +1,8 @@
 package com.code.aigateway.core.resilience;
 
 import com.code.aigateway.config.GatewayProperties;
+import com.code.aigateway.core.error.GatewayException;
+import com.code.aigateway.sdk.error.ErrorCode;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.circuitbreaker.event.CircuitBreakerOnErrorEvent;
@@ -42,6 +44,7 @@ public class CircuitBreakerManager {
 
         if (props != null && props.isEnabled()) {
             config = io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
+                    .ignoreException(CircuitBreakerManager::isContextLengthError)
                     .slidingWindowSize(props.getSlidingWindowSize())
                     .failureRateThreshold(props.getFailureRateThreshold())
                     .slowCallDurationThreshold(java.time.Duration.ofMillis(props.getSlowCallDurationMs()))
@@ -96,6 +99,7 @@ public class CircuitBreakerManager {
             // 使用独立前缀，避免被 isAnyCircuitOpen/getProviderSummary 聚合误计
             return registry.circuitBreaker(DISABLED_PREFIX + buildKey(providerCode, model),
                     io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
+                            .ignoreException(CircuitBreakerManager::isContextLengthError)
                             .slidingWindowSize(1)
                             .failureRateThreshold(100)
                             .build());
@@ -116,6 +120,11 @@ public class CircuitBreakerManager {
             return false;
         }
         return cb.getState() == CircuitBreaker.State.OPEN;
+    }
+
+    /** A valid model limit is not a provider health failure. */
+    private static boolean isContextLengthError(Throwable error) {
+        return error instanceof GatewayException ge && ge.getErrorCode() == ErrorCode.CONTEXT_LENGTH_EXCEEDED;
     }
 
     /**

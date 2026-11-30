@@ -23,10 +23,38 @@ public class StreamEncodeContext {
     /** 首个 content chunk 是否已发送 */
     private boolean firstContentSent;
 
+    private boolean includeChatUsage;
+    private final StreamRetentionBudget chatToolBudget = new StreamRetentionBudget();
+    final ChatToolArgumentStream chatTools = new ChatToolArgumentStream(chatToolBudget);
+    private final java.util.Map<Integer, ToolCallSlots> chatToolSlots = new java.util.HashMap<>();
+
+    /** Keep each Chat choice's tool indices separate while enforcing one stream-wide budget. */
+    ToolCallSlots chatToolSlots(Integer choice) {
+        return chatToolSlots.computeIfAbsent(choice == null ? 0 : choice, ignored -> {
+            chatToolBudget.reserveEntry();
+            return new ToolCallSlots(chatToolBudget);
+        });
+    }
+
+    /** Drop the per-choice identity tables after encoding the terminal marker. */
+    void clearChatToolSlots() {
+        chatTools.clear();
+        chatToolSlots.clear();
+        chatToolBudget.clear();
+    }
+    com.code.aigateway.sdk.model.UnifiedUsage chatUsage;
+
+    /** Whether Chat should emit usage in a dedicated chunk before [DONE]. */
+    public boolean isIncludeChatUsage() { return includeChatUsage; }
+
+    /** Apply the caller's stream_options.include_usage setting. */
+    public void setIncludeChatUsage(boolean include) { includeChatUsage = include; }
+
     /** Anthropic content block 管理 */
     private int openBlockIndex = -1;
     private String openBlockType;
     private int nextContentBlockSeq;
+    final AnthropicToolStream anthropicTools = new AnthropicToolStream();
 
     /**
      * 输入 token 数。
@@ -44,6 +72,7 @@ public class StreamEncodeContext {
 
     /** Anthropic message_start 是否已发送 */
     private boolean messageStartSent;
+    private boolean nativeAnthropicStopSent;
 
     /** message_delta 是否已携带真实 usage（output_tokens 非兜底值） */
     private boolean outputTokensSent;
@@ -63,6 +92,10 @@ public class StreamEncodeContext {
 
     /** OpenAI Responses 专属流状态 */
     private final ResponsesStreamState responsesState = new ResponsesStreamState();
+    private final GeminiToolStreamState geminiTools = new GeminiToolStreamState();
+
+    /** Keep Gemini tool argument assembly scoped to one stream. */
+    GeminiToolStreamState geminiTools() { return geminiTools; }
 
     /** JSON 序列化器 */
     private final ObjectMapper objectMapper;
@@ -136,6 +169,8 @@ public class StreamEncodeContext {
     public void setCacheCreationInputTokens(Integer cacheCreationInputTokens) { this.cacheCreationInputTokens = cacheCreationInputTokens; }
     public boolean isMessageStartSent() { return messageStartSent; }
     public void setMessageStartSent(boolean messageStartSent) { this.messageStartSent = messageStartSent; }
+    public boolean isNativeAnthropicStopSent() { return nativeAnthropicStopSent; }
+    public void setNativeAnthropicStopSent(boolean sent) { nativeAnthropicStopSent = sent; }
     public boolean isOutputTokensSent() { return outputTokensSent; }
     public void setOutputTokensSent(boolean outputTokensSent) { this.outputTokensSent = outputTokensSent; }
     public boolean isDoneProcessed() { return doneProcessed; }
@@ -153,6 +188,7 @@ public class StreamEncodeContext {
      * <p>单线程使用，无需线程安全。</p>
      */
     public static class ResponsesStreamState {
+        final ResponsesOutputItems output = new ResponsesOutputItems();
         private int nextOutputItemIndex;
         private int reasoningOutputItemIndex = -1;
         private String reasoningItemId;

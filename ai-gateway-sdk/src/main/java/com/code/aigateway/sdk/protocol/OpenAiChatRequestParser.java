@@ -45,9 +45,13 @@ class OpenAiChatRequestParser {
 
         // stream_options 存入 metadata（不做深层解析）
         if (req.get("stream_options") instanceof Map<?, ?> streamOpts) {
-            if (unified.getMetadata() == null) {
-                unified.setMetadata(new java.util.LinkedHashMap<>());
+            Object includeUsage = streamOpts.get("include_usage");
+            if (includeUsage != null && !(includeUsage instanceof Boolean)) {
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "include_usage must be a boolean", "stream_options.include_usage");
             }
+            unified.setIncludeStreamUsage(Boolean.TRUE.equals(includeUsage));
+            unified.setMetadata(unified.getMetadata() == null ? new java.util.LinkedHashMap<>()
+                    : new java.util.LinkedHashMap<>(unified.getMetadata()));
             unified.getMetadata().put("stream_options", streamOpts);
         }
         unified.setGenerationConfig(parseGenerationConfig(req));
@@ -79,15 +83,24 @@ class OpenAiChatRequestParser {
             String role = (String) msg.get("role");
             String paramPath = "messages[" + i + "]";
 
-            if ("system".equalsIgnoreCase(role) && msg.get("content") instanceof String str) {
-                systemPrompts.add(str);
-                continue;
-            }
-
             UnifiedMessage unified = new UnifiedMessage();
             unified.setRole(role);
             unified.setToolCallId((String) msg.get("tool_call_id"));
             unified.setParts(parseContent(msg.get("content"), paramPath + ".content"));
+            if (result.isEmpty() && "system".equals(role) && !unified.getParts().isEmpty()
+                    && unified.getParts().stream().allMatch(part -> "text".equals(part.getType()))) {
+                systemPrompts.add(unified.getParts().stream().map(UnifiedPart::getText).filter(Objects::nonNull)
+                        .collect(java.util.stream.Collectors.joining("")));
+                continue;
+            }
+            if ("assistant".equals(role) && msg.get("reasoning_content") instanceof String reasoning) {
+                List<UnifiedPart> parts = new ArrayList<>(unified.getParts());
+                UnifiedPart thinking = new UnifiedPart();
+                thinking.setType("thinking");
+                thinking.setText(reasoning);
+                parts.add(0, thinking);
+                unified.setParts(parts);
+            }
             unified.setToolCalls(parseMessageToolCalls(msg.get("tool_calls"), paramPath + ".tool_calls"));
             result.add(unified);
         }
@@ -136,17 +149,23 @@ class OpenAiChatRequestParser {
     private List<UnifiedToolCall> parseMessageToolCalls(Object toolCallsObj, String paramPath) {
         if (!(toolCallsObj instanceof List<?> list)) return null;
         List<UnifiedToolCall> result = new ArrayList<>();
-        for (Object item : list) {
-            if (!(item instanceof Map<?, ?> raw)) continue;
+        for (int i = 0; i < list.size(); i++) {
+            if (!(list.get(i) instanceof Map<?, ?> raw)) {
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "Invalid tool call at " + paramPath + "[" + i + "]", paramPath + "[" + i + "]");
+            }
             Map<String, Object> tc = ProtocolUtils.toStringMap(raw);
             Map<String, Object> function = tc.get("function") instanceof Map<?, ?> m ? ProtocolUtils.toStringMap(m) : null;
-            if (function == null) continue;
+            if (function == null) {
+                String field = paramPath + "[" + i + "].function";
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, field + " is required", field);
+            }
 
             UnifiedToolCall call = new UnifiedToolCall();
             call.setId((String) tc.get("id"));
             call.setType((String) tc.get("type"));
             call.setToolName((String) function.get("name"));
-            call.setArgumentsJson((String) function.get("arguments"));
+            call.setArgumentsJson(ToolArguments.text(objectMapper, function.get("arguments"), ErrorCode.INVALID_REQUEST,
+                    paramPath + "[" + i + "].function.arguments"));
             result.add(call);
         }
         return result.isEmpty() ? null : result;
@@ -222,9 +241,11 @@ class OpenAiChatRequestParser {
         config.setTemperature(req.get("temperature") instanceof Number n ? n.doubleValue() : null);
         config.setTopP(req.get("top_p") instanceof Number n ? n.doubleValue() : null);
         // 优先使用 max_completion_tokens
-        Integer maxTokens = req.get("max_completion_tokens") instanceof Number n ? n.intValue() :
-                (req.get("max_tokens") instanceof Number n2 ? n2.intValue() : null);
-        config.setMaxOutputTokens(maxTokens);
+        Object maxTokens = req.get("max_completion_tokens");
+        if (!(maxTokens instanceof Number)) {
+            maxTokens = req.get("max_tokens");
+        }
+        config.setMaxOutputTokens(maxTokens instanceof Number n ? n.intValue() : null);
 
         // reasoning_effort（OpenAI Chat Completions 原生格式）
         String reasoningEffort = (String) req.get("reasoning_effort");

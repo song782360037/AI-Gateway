@@ -80,9 +80,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
     @Override
     protected WebClient buildWebClient(ProviderRuntimeConfig config, String correlationId) {
         // Anthropic 使用 x-api-key header 而非 Bearer Token
-        WebClient.Builder builder = WebClient.builder()
-                .clientConnector(httpConnector)
-                .baseUrl(config.baseUrl());
+        WebClient.Builder builder = providerWebClientBuilder(config);
         // 先设置自定义请求头（优先级最低）
         com.code.aigateway.common.util.CustomHeaderUtils.applyCustomHeaders(builder, config.customHeaders(), "Provider客户端");
         // 再设置认证头（优先级最高，不可被自定义头覆盖）
@@ -142,6 +140,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
     @Override
     public Flux<UnifiedStreamEvent> streamChat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, true);
+        boolean nativeServerTools = request.anthropicServerToolParam() != null;
         AtomicBoolean firstTokenReceived = new AtomicBoolean(false);
 
         return withStreamKeyDegradedRetry(request, config -> {
@@ -164,7 +163,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
 
             return withCircuitBreakerFlux(config.providerName(), request.getModel(), sseFlux)
                     .onErrorMap(this::mapTransportError)
-                    .flatMap(event -> parseStreamEvent(event, state));
+                    .concatMap(event -> parseStreamEvent(event, state, nativeServerTools))
+                    .doFinally(signal -> state.clear());
         }, firstTokenReceived);
     }
 
@@ -198,6 +198,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             body.put("tools", buildTools(request.getTools()));
         }
 
+        replayNativeInput(request, body);
         return body;
     }
 
@@ -272,7 +273,16 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             outputConfig.put("format", formatInner);
             body.put("output_config", outputConfig);
         }
+        replayNativeInput(request, body);
         return body;
+    }
+
+    /** 聊天与计数使用相同缓存断点；兼容模式只重写含思考块的消息。 */
+    private void replayNativeInput(UnifiedRequest request, Map<String, Object> body) {
+        preserveNativeHistory(request, body, "anthropic", "cache_control", "tools", "system");
+        if (!isSimplifiedThinkingMode(request) || request.anthropicServerToolParam() != null) {
+            preserveNativeHistory(request, body, "anthropic", "messages");
+        }
     }
 
     /**
@@ -292,38 +302,40 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         List<Map<String, Object>> messages = new ArrayList<>();
         for (UnifiedMessage msg : request.getMessages()) {
             switch (msg.getRole()) {
-                case "user" -> messages.add(buildUserMessage(msg));
-                case "assistant" -> messages.add(buildAssistantMessage(msg, simplifiedThinking));
+                case "user" -> appendMessage(messages, buildUserMessage(msg));
+                case "assistant" -> appendMessage(messages, buildAssistantMessage(msg, simplifiedThinking));
                 case "tool" -> {
                     // tool → user + tool_result content block
                     Map<String, Object> toolResult = new LinkedHashMap<>();
                     toolResult.put("type", "tool_result");
                     toolResult.put("tool_use_id", msg.getToolCallId() != null ? msg.getToolCallId() : "");
-                    toolResult.put("content", extractTextContent(msg));
+                    toolResult.put("content", buildUserMessage(msg).get("content"));
+                    if (msg.getToolResultError() != null) toolResult.put("is_error", msg.getToolResultError());
 
-                    // 如果前一条也是 tool_result 合并到同一个 user 消息中
-                    if (!messages.isEmpty()) {
-                        Map<String, Object> last = messages.get(messages.size() - 1);
-                        if ("user".equals(last.get("role")) && last.get("content") instanceof List<?> list) {
-                            if (!list.isEmpty() && list.getFirst() instanceof Map<?, ?> firstBlock
-                                    && "tool_result".equals(firstBlock.get("type"))) {
-                                List<Object> merged = new ArrayList<>(list);
-                                merged.add(toolResult);
-                                last.put("content", merged);
-                                continue;
-                            }
-                        }
-                    }
-                    // 新建可变的 user 消息（后续可能被合并修改）
-                    Map<String, Object> userMsg = new LinkedHashMap<>();
-                    userMsg.put("role", "user");
-                    userMsg.put("content", new ArrayList<>(List.of(toolResult)));
-                    messages.add(userMsg);
+                    appendMessage(messages, Map.of("role", "user", "content", List.of(toolResult)));
                 }
                 default -> log.warn("[Anthropic] 忽略不支持的角色: {}", msg.getRole());
             }
         }
         return messages;
+    }
+
+    /** Keep adjacent fragments of one turn together, including user text after tool results. */
+    private void appendMessage(List<Map<String, Object>> messages, Map<String, Object> next) {
+        if (messages.isEmpty() || !next.get("role").equals(messages.getLast().get("role"))) {
+            messages.add(next);
+            return;
+        }
+        List<Object> blocks = new ArrayList<>();
+        appendContent(blocks, messages.getLast().get("content"));
+        appendContent(blocks, next.get("content"));
+        messages.set(messages.size() - 1, Map.of("role", next.get("role"), "content", blocks));
+    }
+
+    /** Convert a shorthand text message to a content block when merging turns. */
+    private void appendContent(List<Object> blocks, Object content) {
+        if (content instanceof List<?> list) blocks.addAll(list);
+        else if (content instanceof String text && !text.isEmpty()) blocks.add(Map.of("type", "text", "text", text));
     }
 
     private Map<String, Object> buildUserMessage(UnifiedMessage msg) {
@@ -334,7 +346,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         // 检查是否只有文本内容且无 cache_control（走快速路径）
         boolean hasOnlyText = msg.getParts().stream().allMatch(p -> "text".equals(p.getType()));
         boolean anyCacheControl = msg.getParts().stream().anyMatch(AnthropicProviderClient::hasCacheControl);
-        if (hasOnlyText && !anyCacheControl) {
+        if (hasOnlyText && !anyCacheControl && msg.getParts().size() == 1) {
             return Map.of("role", "user", "content", extractTextContent(msg));
         }
 
@@ -495,6 +507,10 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                     && "redacted_thinking".equals(part.getAttributes().get("anthropic_type"))
                     ? "redacted_thinking" : "thinking";
             thinking.put("type", originalType);
+            if ("redacted_thinking".equals(originalType) && part.getAttributes().get("data") instanceof String data) {
+                thinking.put("data", data);
+                return thinking;
+            }
         }
 
         thinking.put("thinking", part.getText() != null ? part.getText() : "");
@@ -660,7 +676,11 @@ public class AnthropicProviderClient extends AbstractProviderClient {
      */
     private UnifiedResponse parseResponse(JsonNode json) {
         if ("error".equals(textOrNull(json.get("type")))) {
-            String msg = json.path("error").path("message").asText("unknown error");
+            JsonNode error = json.path("error");
+            if (isContextLengthError(error)) {
+                throw upstreamEventError(error, "context length exceeded");
+            }
+            String msg = error.path("message").asText("unknown error");
             throw new GatewayException(ErrorCode.PROVIDER_ERROR, "Anthropic error: " + msg);
         }
 
@@ -671,7 +691,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         JsonNode contentArray = json.path("content");
 
         if (contentArray.isArray()) {
-            for (JsonNode block : contentArray) {
+            for (int i = 0; i < contentArray.size(); i++) {
+                JsonNode block = contentArray.get(i);
                 String blockType = block.path("type").asText();
                 if ("text".equals(blockType)) {
                     textBuilder.append(block.path("text").asText());
@@ -681,6 +702,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                     thinkingPart.setText(block.has("thinking") ? block.path("thinking").asText() : block.path("text").asText());
                     Map<String, Object> attributes = new LinkedHashMap<>();
                     attributes.put("anthropic_type", blockType);
+                    if (block.has("data")) attributes.put("data", block.path("data").asText());
                     if (block.has("signature")) {
                         attributes.put("signature", block.path("signature").asText());
                     }
@@ -692,7 +714,9 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                     call.setType("function");
                     call.setToolName(block.path("name").asText());
                     // Anthropic input 是 object，序列化为 JSON string
-                    call.setArgumentsJson(objectToString(block.get("input")));
+                    call.setArgumentsJson(upstreamArguments(block.get("input"), false,
+                            !com.code.aigateway.sdk.protocol.GenerationLimits.isIncomplete(mapFinishReason(textOrNull(json.get("stop_reason")))),
+                            "content[" + i + "].input"));
                     toolCalls.add(call);
                 } else if (UnifiedPart.TYPE_SERVER_TOOL_USE.equals(blockType)
                         || UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT.equals(blockType)
@@ -725,6 +749,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         response.setId(textOrNull(json.get("id")));
         response.setModel(textOrNull(json.get("model")));
         response.setProvider("anthropic");
+        response.setNativePayload(json);
         response.setCreated(longOrNull(json.get("created_at")));
         response.setFinishReason(mapFinishReason(textOrNull(json.get("stop_reason"))));
         // 解析 stop_sequence（当 stop_reason=stop_sequence 时，Anthropic 返回匹配的序列文本）
@@ -740,7 +765,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
     /**
      * 解析流式 SSE 事件（6 种 Anthropic event type）
      */
-    private Flux<UnifiedStreamEvent> parseStreamEvent(ServerSentEvent<String> event, AnthropicStreamState state) {
+    private Flux<UnifiedStreamEvent> parseStreamEvent(ServerSentEvent<String> event, AnthropicStreamState state,
+                                                       boolean nativeServerTools) {
         String data = event.data();
         if (data == null || data.isBlank()) {
             return Flux.empty();
@@ -757,6 +783,21 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         if (eventType == null) {
             return Flux.empty();
         }
+        if (nativeServerTools && !"error".equals(eventType)) {
+            Flux<UnifiedStreamEvent> nativeFrames = switch (eventType) {
+                case "message_start" -> handleStart(json, state);
+                case "message_delta" -> {
+                    handleMessageDelta(json, state);
+                    yield Flux.just(new UnifiedStreamEvent());
+                }
+                case "message_stop" -> finishStream(state);
+                default -> Flux.just(new UnifiedStreamEvent());
+            };
+            return nativeFrames.doOnNext(frame -> {
+                if (frame.getType() == null) frame.setType("anthropic_native");
+                frame.setMetadata(Map.of("anthropic_event", eventType, "anthropic_data", data));
+            });
+        }
 
         return switch (eventType) {
             case "message_start" -> handleStart(json, state);
@@ -764,12 +805,23 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             case "content_block_delta" -> handleContentBlockDelta(json, state);
             case "content_block_stop" -> handleContentBlockStop(json, state);
             case "message_delta" -> handleMessageDelta(json, state);
-            case "message_stop" -> Flux.empty();
+            case "message_stop" -> finishStream(state);
             case "ping" -> Flux.empty();
-            case "error" -> Flux.error(new GatewayException(ErrorCode.PROVIDER_ERROR,
-                    json.path("error").path("message").asText("Anthropic stream error")));
+            case "error" -> Flux.error(upstreamEventError(json.path("error"), "Anthropic stream error"));
             default -> Flux.empty();
         };
+    }
+
+    /** 将已收到停止原因的流标记为完整结束。 */
+    private Flux<UnifiedStreamEvent> finishStream(AnthropicStreamState state) {
+        UnifiedStreamEvent end = state.pendingEnd;
+        state.pendingEnd = null;
+        if (end != null && (!state.toolIds.isEmpty() || state.currentServerToolBlock != null)
+                && !com.code.aigateway.sdk.protocol.GenerationLimits.isIncomplete(end.getFinishReason())) {
+            return Flux.error(new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "Anthropic tool block was not closed"));
+        }
+        return end == null ? Flux.error(new GatewayException(ErrorCode.STREAM_PARSE_ERROR,
+                "Anthropic stream ended without stop_reason")) : Flux.just(end);
     }
 
     /** message_start: 捕获消息 ID 和初始 usage，发射 usage_only 事件供协议适配器生成 message_start */
@@ -800,18 +852,28 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         JsonNode block = json.path("content_block");
         String blockType = block.path("type").asText();
 
-        if ("tool_use".equals(blockType)) {
-            state.currentToolId = textOrNull(block.get("id"));
-            state.currentToolName = block.path("name").asText();
-            state.currentToolArgs = new StringBuilder();
-            state.currentToolIndex = index;
-
+        if ("redacted_thinking".equals(blockType)) {
             UnifiedStreamEvent e = new UnifiedStreamEvent();
-            e.setType("tool_call");
+            e.setType(UnifiedStreamEvent.TYPE_CONTENT_BLOCK);
             e.setOutputIndex(index);
-            e.setToolCallId(state.currentToolId);
-            e.setToolName(state.currentToolName);
+            e.setContentBlock(objectMapper.convertValue(block, new TypeReference<Map<String, Object>>() {}));
             return Flux.just(e);
+        }
+        if ("tool_use".equals(blockType)) {
+            String id = textOrNull(block.get("id"));
+            state.openTool(index, id);
+            UnifiedStreamEvent start = UnifiedStreamEvent.toolCall(id, block.path("name").asText(), index);
+            JsonNode initial = block.path("input");
+            if (!initial.isMissingNode() && !initial.isObject()) {
+                return Flux.error(new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "content_block.input must be an object"));
+            }
+            if (initial.isObject() && initial.isEmpty()) state.explicitEmptyInputs.add(index);
+            if (initial.isObject() && !initial.isEmpty()) {
+                UnifiedStreamEvent args = UnifiedStreamEvent.toolCallDelta(index, initial.toString());
+                args.setToolCallId(id);
+                return Flux.just(start, args);
+            }
+            return Flux.just(start);
         }
 
         // 服务器端工具 content block：捕获完整 block 数据，待 content_block_stop 时一次性透传
@@ -822,10 +884,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         if (UnifiedPart.TYPE_SERVER_TOOL_USE.equals(blockType)
                 || UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT.equals(blockType)
                 || UnifiedPart.TYPE_CODE_EXECUTION_TOOL_RESULT.equals(blockType)) {
-            state.currentServerToolType = blockType;
-            state.currentServerToolIndex = index;
-            state.currentServerToolBlock = objectMapper.convertValue(block,
-                    new TypeReference<Map<String, Object>>() {});
+            state.openServer(index, objectMapper.convertValue(block, new TypeReference<Map<String, Object>>() {}));
         }
         return Flux.empty();
     }
@@ -839,7 +898,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         // 服务器端工具 block 的 delta（input_json_delta / text_delta in result）：
         // 不向前转发，统一在 content_block_stop 时聚合为完整 block 输出
         if (index == state.currentServerToolIndex && state.currentServerToolBlock != null) {
-            accumulateServerToolDelta(state, deltaType, delta);
+            if ("input_json_delta".equals(deltaType)) state.appendServer(delta.path("partial_json").asText(""), true);
+            if ("text_delta".equals(deltaType)) state.appendServer(delta.path("text").asText(""), false);
             return Flux.empty();
         }
 
@@ -861,94 +921,37 @@ public class AnthropicProviderClient extends AbstractProviderClient {
 
         if ("input_json_delta".equals(deltaType)) {
             String partial = delta.path("partial_json").asText();
-            state.currentToolArgs.append(partial);
+            String id = state.toolIds.get(index);
+            if (id == null) return Flux.error(new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "Unmatched Anthropic tool argument delta"));
+            if (!partial.isEmpty()) state.explicitEmptyInputs.remove(index);
 
             UnifiedStreamEvent e = new UnifiedStreamEvent();
             e.setType("tool_call_delta");
             e.setOutputIndex(index);
-            e.setToolCallId(state.currentToolId);
+            e.setToolCallId(id);
             e.setArgumentsDelta(partial);
+            return Flux.just(e);
+        }
+        if ("signature_delta".equals(deltaType)) {
+            UnifiedStreamEvent e = new UnifiedStreamEvent();
+            e.setType("signature_delta");
+            e.setOutputIndex(index);
+            e.setContentBlock(Map.of("type", deltaType, "signature", delta.path("signature").asText()));
             return Flux.just(e);
         }
         return Flux.empty();
     }
 
-    /**
-     * 累积服务器端工具 block 的 delta 数据到 currentServerToolBlock。
-     * <p>支持两种 delta 类型：
-     * <ul>
-     *   <li>input_json_delta：追加到 server_tool_use 的 input 字段（JSON 字符串拼接）</li>
-     *   <li>text_delta：追加到 web_search_tool_result / code_execution_tool_result 的 content 数组</li>
-     * </ul>
-     * </p>
-     */
-    private void accumulateServerToolDelta(AnthropicStreamState state, String deltaType, JsonNode delta) {
-        Map<String, Object> block = state.currentServerToolBlock;
-        if ("input_json_delta".equals(deltaType)) {
-            String partial = delta.path("partial_json").asText("");
-            Object existing = block.get("input");
-            String merged = (existing instanceof String s ? s : "") + partial;
-            block.put("input", merged);
-        } else if ("text_delta".equals(deltaType)) {
-            String text = delta.path("text").asText("");
-            if (!text.isEmpty()) {
-                Map<String, Object> textPart = new LinkedHashMap<>();
-                textPart.put("type", "text");
-                textPart.put("text", text);
-                ensureContentList(block).add(textPart);
-            }
-        }
-    }
-
-    /**
-     * 从 block.content 获取可变的 {@code List<Map<String,Object>>}（类型安全）。
-     * <p>处理三类场景：
-     * <ul>
-     *   <li>不存在或非 List：新建空列表并写入 block</li>
-     *   <li>已经是 {@code List<Map>}（包括空列表）：原样复用，避免重复分配</li>
-     *   <li>List 但元素非 Map（畸形上游）：过滤后替换为新列表，避免 ClassCastException</li>
-     * </ul>
-     * </p>
-     */
-    @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> ensureContentList(Map<String, Object> block) {
-        Object existingContent = block.get("content");
-        if (existingContent instanceof List<?> list) {
-            // 防御性检查：仅当所有元素都是 Map 时才复用，避免类型污染
-            boolean allMaps = true;
-            for (Object item : list) {
-                if (!(item instanceof Map<?, ?>)) {
-                    allMaps = false;
-                    break;
-                }
-            }
-            if (allMaps) {
-                return (List<Map<String, Object>>) list;
-            }
-            // 元素类型异常：过滤后替换
-            List<Map<String, Object>> filtered = new ArrayList<>(list.size());
-            for (Object item : list) {
-                if (item instanceof Map<?, ?> m) {
-                    filtered.add((Map<String, Object>) m);
-                }
-            }
-            block.put("content", filtered);
-            return filtered;
-        }
-        List<Map<String, Object>> fresh = new ArrayList<>();
-        block.put("content", fresh);
-        return fresh;
-    }
-
     /** content_block_stop: tool_use / server_tool_use 块结束时发射对应结束事件 */
     private Flux<UnifiedStreamEvent> handleContentBlockStop(JsonNode json, AnthropicStreamState state) {
         int index = json.path("index").asInt();
-        if (index == state.currentToolIndex && state.currentToolId != null) {
-            // 重置工具状态
-            state.currentToolId = null;
-            state.currentToolName = null;
-            state.currentToolArgs = null;
-            state.currentToolIndex = -1;
+        String id = state.closeTool(index);
+        if (id != null) {
+            if (state.explicitEmptyInputs.remove(index)) {
+                UnifiedStreamEvent empty = UnifiedStreamEvent.toolCallDelta(index, "{}");
+                empty.setToolCallId(id);
+                return Flux.just(empty);
+            }
             return Flux.empty();
         }
         // 服务器端工具 block：发射聚合后的完整 block 事件，并重置状态
@@ -956,16 +959,13 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             UnifiedStreamEvent e = new UnifiedStreamEvent();
             e.setType(UnifiedStreamEvent.TYPE_CONTENT_BLOCK);
             e.setOutputIndex(index);
-            e.setContentBlock(state.currentServerToolBlock);
-            state.currentServerToolType = null;
-            state.currentServerToolBlock = null;
-            state.currentServerToolIndex = -1;
+            e.setContentBlock(state.closeServer());
             return Flux.just(e);
         }
         return Flux.empty();
     }
 
-    /** message_delta: 发射 done 事件（含 finish_reason 和 usage） */
+    /** Keep the final reason and usage until the upstream confirms message_stop. */
     private Flux<UnifiedStreamEvent> handleMessageDelta(JsonNode json, AnthropicStreamState state) {
         JsonNode delta = json.path("delta");
         JsonNode usageNode = json.path("usage");
@@ -992,7 +992,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             e.setStopSequence(stopSeq);
         }
         e.setUsage(usage);
-        return Flux.just(e);
+        if (e.getFinishReason() != null) state.pendingEnd = e;
+        return Flux.empty();
     }
 
     // ==================== 工具方法 ====================

@@ -50,7 +50,7 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         Objects.requireNonNull(response, "response must not be null");
 
         String content = response.collectText();
-        List<Map<String, Object>> toolCalls = encodeToolCalls(response.collectToolCalls());
+        List<Map<String, Object>> toolCalls = encodeToolCalls(response.collectToolCalls(), !GenerationLimits.isIncomplete(response.getFinishReason()));
 
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("role", "assistant");
@@ -80,7 +80,7 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         Map<String, Object> choice = new LinkedHashMap<>();
         choice.put("index", 0);
         choice.put("message", message);
-        choice.put("finish_reason", response.getFinishReason());
+        choice.put("finish_reason", chatFinishReason(response.getFinishReason()));
         // 修复：透传 logprobs（当请求 logprobs=true 且上游返回时，由 Provider 层填充到 outputs[0].logprobs）
         if (response.getOutputs() != null && !response.getOutputs().isEmpty()) {
             UnifiedOutput firstOutput = response.getOutputs().get(0);
@@ -111,7 +111,12 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
 
     @Override
     public List<EncodedEvent> encodeStreamEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        if (ctx.isIncludeChatUsage() && event.getUsage() != null
+                && ("done".equals(event.getType()) || UnifiedStreamEvent.TYPE_USAGE_ONLY.equals(event.getType()))) {
+            ctx.chatUsage = event.getUsage();
+        }
         if ("done".equals(event.getType())) {
+            ctx.chatTools.finish(objectMapper, event);
             return encodeDoneEvent(event, ctx);
         }
         if ("tool_call".equals(event.getType())) {
@@ -132,6 +137,14 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
 
     @Override
     public List<EncodedEvent> terminalStreamEvents(StreamEncodeContext ctx) {
+        ctx.clearChatToolSlots();
+        if (ctx.isIncludeChatUsage() && ctx.chatUsage != null) {
+            Map<String, Object> chunk = chunkHeader(ctx);
+            chunk.put("choices", List.of());
+            chunk.put("usage", encodeUsage(ctx.chatUsage));
+            ctx.chatUsage = null;
+            return List.of(EncodedEvent.data(ctx.toJson(chunk)), EncodedEvent.data("[DONE]"));
+        }
         return List.of(EncodedEvent.data("[DONE]"));
     }
 
@@ -153,7 +166,7 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
             case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED -> "invalid_request_error";
             case AUTH_FAILED, PROVIDER_AUTH_ERROR -> "authentication_error";
             case RATE_LIMITED, PROVIDER_RATE_LIMIT -> "rate_limit_error";
-            case PROVIDER_BAD_REQUEST -> "invalid_request_error";
+            case PROVIDER_BAD_REQUEST, CONTEXT_LENGTH_EXCEEDED -> "invalid_request_error";
             case PROVIDER_RESOURCE_NOT_FOUND, PROVIDER_NOT_FOUND -> "invalid_request_error";
             case PROVIDER_TIMEOUT -> "server_error";
             case PROVIDER_CIRCUIT_OPEN, PROVIDER_DISABLED -> "server_error";
@@ -183,12 +196,8 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
     private List<EncodedEvent> encodeDoneEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         Map<String, Object> delta = new LinkedHashMap<>();
         Map<String, Object> chunk = buildChunk(delta,
-                event.getFinishReason() == null ? "stop" : event.getFinishReason(),
+                event.getFinishReason() == null ? "stop" : chatFinishReason(event.getFinishReason()),
                 event.getOutputIndex(), ctx);
-        // 若 done 事件携带 usage，编码到最终 chunk 中（支持 stream_options.include_usage 场景）
-        if (event.getUsage() != null) {
-            chunk.put("usage", encodeUsage(event.getUsage()));
-        }
         // 流式 logprobs 透传：当请求 logprobs=true 时，上游在携带 finish_reason 的 chunk 中返回 logprobs
         // 需注入到 choice.logprobs，与非流式 encodeResponse 行为一致
         if (event.getLogprobs() != null) {
@@ -202,13 +211,20 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         return List.of(EncodedEvent.data(ctx.toJson(chunk)));
     }
 
+    /** Chat uses length for both an exhausted context and an exhausted output budget. */
+    private String chatFinishReason(String reason) {
+        return GenerationLimits.isTruncated(reason) ? "length" : reason;
+    }
+
     private List<EncodedEvent> encodeToolCallEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        int slot = ctx.chatToolSlots(event.getChoiceIndex()).open(event.getItemId(), event.getToolCallId(), event.getOutputIndex());
+        ctx.chatTools.open(event, slot);
         Map<String, Object> function = new LinkedHashMap<>();
         function.put("name", event.getToolName() != null ? event.getToolName() : "");
         function.put("arguments", "");
 
         Map<String, Object> tc = new LinkedHashMap<>();
-        tc.put("index", event.getOutputIndex() != null ? event.getOutputIndex() : 0);
+        tc.put("index", slot);
         tc.put("id", event.getToolCallId());
         tc.put("type", "function");
         tc.put("function", function);
@@ -219,21 +235,23 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         }
         delta.put("tool_calls", List.of(tc));
 
-        return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getOutputIndex(), ctx))));
+        return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getChoiceIndex(), ctx))));
     }
 
     private List<EncodedEvent> encodeToolCallDeltaEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        int slot = ctx.chatToolSlots(event.getChoiceIndex()).resolve(event.getItemId(), event.getToolCallId(), event.getOutputIndex());
+        ctx.chatTools.append(event, slot);
         Map<String, Object> function = new LinkedHashMap<>();
         function.put("arguments", event.getArgumentsDelta() != null ? event.getArgumentsDelta() : "");
 
         Map<String, Object> tc = new LinkedHashMap<>();
-        tc.put("index", event.getOutputIndex() != null ? event.getOutputIndex() : 0);
+        tc.put("index", slot);
         tc.put("function", function);
 
         Map<String, Object> delta = new LinkedHashMap<>();
         delta.put("tool_calls", List.of(tc));
 
-        return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getOutputIndex(), ctx))));
+        return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getChoiceIndex(), ctx))));
     }
 
     /** 构建 SSE chunk 结构 */
@@ -245,23 +263,32 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
             choice.put("finish_reason", finishReason);
         }
 
+        Map<String, Object> chunk = chunkHeader(ctx);
+        chunk.put("choices", List.of(choice));
+        if (ctx.isIncludeChatUsage()) chunk.put("usage", null);
+        return chunk;
+    }
+
+    /** Shared fields for choice and usage chunks. */
+    private Map<String, Object> chunkHeader(StreamEncodeContext ctx) {
         Map<String, Object> chunk = new LinkedHashMap<>();
         chunk.put("id", ctx.getResponseId());
         chunk.put("object", "chat.completion.chunk");
         chunk.put("created", ctx.getCreated());
         chunk.put("model", ctx.getModel());
-        chunk.put("choices", List.of(choice));
         return chunk;
     }
 
     // ===================== 响应编码辅助方法 =====================
 
-    private List<Map<String, Object>> encodeToolCalls(List<UnifiedToolCall> toolCalls) {
+    private List<Map<String, Object>> encodeToolCalls(List<UnifiedToolCall> toolCalls, boolean complete) {
         if (toolCalls == null || toolCalls.isEmpty()) return List.of();
         return toolCalls.stream().map(tc -> {
             Map<String, Object> function = new LinkedHashMap<>();
             function.put("name", tc.getToolName());
-            function.put("arguments", tc.getArgumentsJson() != null ? tc.getArgumentsJson() : "{}");
+            String args = tc.getArgumentsJson();
+            function.put("arguments", complete ? ToolArguments.text(objectMapper, args, ErrorCode.PROVIDER_ERROR, "tool_call.arguments")
+                    : args == null ? "" : args);
 
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", tc.getId());

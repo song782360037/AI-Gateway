@@ -2,6 +2,7 @@ package com.code.aigateway.api.request;
 
 import com.code.aigateway.core.stats.StatsRequestInfo;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import lombok.Data;
@@ -41,6 +42,10 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     /** 工具配置 */
     private ToolConfig toolConfig;
 
+    private List<Map<String, Object>> safetySettings;
+    @JsonAlias("cached_content")
+    private String cachedContent;
+
     /** 是否启用流式输出（由 endpoint 决定，此处用于标记） */
     private Boolean stream = false;
 
@@ -62,9 +67,12 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Part {
         private String text;
-        @JsonProperty("function_call")
+        private Boolean thought;
+        @JsonAlias("thought_signature")
+        private String thoughtSignature;
+        @JsonAlias("function_call")
         private FunctionCall functionCall;
-        @JsonProperty("function_response")
+        @JsonAlias("function_response")
         private FunctionResponse functionResponse;
         /** 内联二进制数据（图片 base64） */
         @JsonProperty("inlineData")
@@ -94,15 +102,24 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class FunctionCall {
+        private String id;
         private String name;
         private Object args;
+
+        /** Keep an explicit JSON null distinct from the optional missing argument field. */
+        @com.fasterxml.jackson.annotation.JsonSetter("args")
+        public void setArgs(Object args) {
+            this.args = args == null ? com.fasterxml.jackson.databind.node.NullNode.getInstance() : args;
+        }
     }
 
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class FunctionResponse {
+        private String id;
         private String name;
         private Object response;
+        private List<Part> parts;
     }
 
     // ===================== 系统指令 =====================
@@ -126,6 +143,10 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
         @JsonProperty("topK")
         private Integer topK;
         private List<String> stopSequences;
+        private Map<String, Object> thinkingConfig;
+        private String responseMimeType;
+        private Map<String, Object> responseSchema;
+        private Integer candidateCount;
     }
 
     // ===================== 工具定义 =====================
@@ -133,7 +154,10 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Tool {
-        @JsonProperty("function_declarations")
+        private Map<String, Object> googleSearch;
+        private Map<String, Object> codeExecution;
+        private Map<String, Object> retrieval;
+        @JsonAlias("function_declarations")
         private List<FunctionDeclaration> functionDeclarations;
     }
 
@@ -150,7 +174,7 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ToolConfig {
-        @JsonProperty("function_calling_config")
+        @JsonAlias("function_calling_config")
         private FunctionCallingConfig functionCallingConfig;
     }
 
@@ -158,7 +182,7 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class FunctionCallingConfig {
         private String mode;
-        @JsonProperty("allowed_function_names")
+        @JsonAlias("allowed_function_names")
         private List<String> allowedFunctionNames;
     }
 }

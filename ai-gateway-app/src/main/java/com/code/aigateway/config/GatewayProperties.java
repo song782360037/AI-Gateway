@@ -75,7 +75,7 @@ public class GatewayProperties {
     /**
      * WebClient HTTP 传输层配置（连接池、超时等）
      */
-    private HttpClientProperties httpClient;
+    private HttpClientProperties httpClient = new HttpClientProperties();
 
     /**
      * 认证配置类
@@ -278,6 +278,16 @@ public class GatewayProperties {
      */
     @Data
     public static class HttpClientProperties {
+        /** 单个上游 JSON 响应或 SSE 事件允许缓冲的最大字节数。 */
+        private int maxResponseBytes = 4 * 1024 * 1024;
+
+        /** 保证上游解码器始终有有限的缓冲预算。 */
+        public void setMaxResponseBytes(int maxResponseBytes) {
+            if (maxResponseBytes <= 0) {
+                throw new IllegalArgumentException("gateway.http-client.max-response-bytes must be positive");
+            }
+            this.maxResponseBytes = maxResponseBytes;
+        }
         /** 连接池最大连接数，默认 500 */
         private int maxConnections = 500;
         /** 连接池等待获取连接的超时时间（毫秒），默认 30000ms */

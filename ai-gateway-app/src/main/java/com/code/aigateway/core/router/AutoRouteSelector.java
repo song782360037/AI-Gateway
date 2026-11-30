@@ -2,6 +2,7 @@ package com.code.aigateway.core.router;
 
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.error.GatewayException;
+import com.code.aigateway.core.capability.CapabilityChecker;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.core.router.auto.AutoRequestProfile;
 import com.code.aigateway.core.router.auto.AutoRouteRequestClassifier;
@@ -25,13 +26,16 @@ public class AutoRouteSelector {
     private final AutoRouteRequestClassifier requestClassifier;
     private final AutoRouteScorer routeScorer;
     private final ProviderKeySelector providerKeySelector;
+    private final CapabilityChecker capabilityChecker;
 
     public AutoRouteSelector(AutoRouteRequestClassifier requestClassifier,
                              AutoRouteScorer routeScorer,
-                             ProviderKeySelector providerKeySelector) {
+                             ProviderKeySelector providerKeySelector,
+                             CapabilityChecker capabilityChecker) {
         this.requestClassifier = requestClassifier;
         this.routeScorer = routeScorer;
         this.providerKeySelector = providerKeySelector;
+        this.capabilityChecker = capabilityChecker;
     }
 
     public boolean isAutoModel(String modelName) {
@@ -59,10 +63,23 @@ public class AutoRouteSelector {
         }
 
         AutoRequestProfile profile = requestClassifier.classify(request);
-        List<RouteCandidate> rankedCandidates = routeScorer.rank(entry.candidates(), profile, request.getRequestProtocol());
-        if (rankedCandidates.isEmpty()) {
-            throw new GatewayException(ErrorCode.PROVIDER_NOT_FOUND,
-                    "no auto route candidates match request profile for model " + request.getModel());
+        List<RouteCandidate> available = entry.candidates().stream().filter(candidate -> {
+            var provider = snapshot.getProviderMap().get(candidate.getProviderCode());
+            return provider != null && provider.enabled() && provider.apiKeys() != null && !provider.apiKeys().isEmpty();
+        }).toList();
+        List<RouteCandidate> rankedCandidates = routeScorer.rank(available, profile, request.getRequestProtocol());
+        if (rankedCandidates.isEmpty() || rankedCandidates.stream().noneMatch(candidate -> canReplay(request, candidate))) {
+            boolean capacityOnly = available.stream()
+                    .filter(candidate -> routeScorer.capabilityRejection(candidate, profile, request.getRequestProtocol()) == null)
+                    .anyMatch(candidate -> canReplay(request, candidate));
+            if (capacityOnly) {
+                throw new GatewayException(ErrorCode.CONTEXT_LENGTH_EXCEEDED,
+                        "Estimated input or requested output exceeds the configured model capacity");
+            }
+            if (rankedCandidates.isEmpty()) {
+                throw new GatewayException(ErrorCode.PROVIDER_NOT_FOUND,
+                        "no auto route candidates match request profile for model " + request.getModel());
+            }
         }
         return rankedCandidates.stream()
                 .map(candidate -> buildRouteResult(candidate, request.getModel(), snapshot))
@@ -70,6 +87,18 @@ public class AutoRouteSelector {
                 .toList();
     }
 
+    /** 核对容量不足的候选原本能否承载该请求的协议专属历史。 */
+    private boolean canReplay(UnifiedRequest request, RouteCandidate candidate) {
+        var route = RouteResult.builder().providerType(resolveProviderType(candidate.getProviderType(), request.getModel()))
+                .providerName(candidate.getProviderCode()).targetModel(candidate.getTargetModel()).build();
+        try {
+            capabilityChecker.validate(request, route);
+            return true;
+        } catch (GatewayException ex) {
+            if (ex.getErrorCode() != ErrorCode.CAPABILITY_NOT_SUPPORTED) throw ex;
+            return false;
+        }
+    }
     private String resolveRouteKey(String modelName) {
         String normalized = modelName.trim().toLowerCase();
         if (AUTO_MODEL.equals(normalized)) {

@@ -48,13 +48,20 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     public UnifiedRequest parse(Object rawRequest) {
         Objects.requireNonNull(rawRequest, "rawRequest must not be null");
         Map<String, Object> req = toMap(rawRequest, "rawRequest");
+        // A cache resource is scoped to its upstream project. No trusted binding is available.
+        if (req.get("cachedContent") != null || req.get("cached_content") != null) {
+            throw new ProtocolException(ErrorCode.INVALID_REQUEST,
+                    "cachedContent cannot be bound to its upstream project; send the cached contents inline",
+                    "cachedContent");
+        }
 
         UnifiedRequest unified = new UnifiedRequest();
         unified.setRequestProtocol("gemini");
         unified.setResponseProtocol("gemini");
         unified.setModel(requireString(req, "model", "model is required"));
         unified.setStream(Boolean.TRUE.equals(req.get("stream")));
-        unified.setGenerationConfig(parseGenerationConfig(req));
+        unified.setGenerationConfig(parseGenerationConfig(req.get("generationConfig") instanceof Map<?, ?> gen
+                ? toStringMap(gen) : req));
 
         // 解析系统指令：systemInstruction.parts[].text
         unified.setSystemPrompt(extractSystemInstruction(req.get("systemInstruction")));
@@ -74,15 +81,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             unified.getMetadata().put("safetySettings", safetyList);
         }
 
-        // 解析 cachedContent
-        if (req.get("cachedContent") instanceof String cached && !cached.isBlank()) {
-            if (unified.getMetadata() == null) {
-                unified.setMetadata(new LinkedHashMap<>());
-            }
-            unified.getMetadata().put("cachedContent", cached);
-        }
-
-        unified.setToolChoice(parseToolConfig(req.get("tool_config")));
+        unified.setToolChoice(parseToolConfig(req.getOrDefault("toolConfig", req.get("tool_config"))));
 
         return unified;
     }
@@ -103,8 +102,8 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             Map<String, Object> thoughtPart = new LinkedHashMap<>();
             thoughtPart.put("text", tp.getText() != null ? tp.getText() : "");
             thoughtPart.put("thought", true);
-            if (tp.getAttributes() != null && tp.getAttributes().get("thought_signature") != null) {
-                thoughtPart.put("thought_signature", tp.getAttributes().get("thought_signature"));
+            if (tp.getAttributes() != null && tp.getAttributes().getOrDefault("thoughtSignature", tp.getAttributes().get("thought_signature")) instanceof String signature) {
+                thoughtPart.put("thoughtSignature", signature);
             }
             parts.add(thoughtPart);
         }
@@ -118,14 +117,17 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         }
 
         // 工具调用
-        List<UnifiedToolCall> toolCalls = response.collectToolCalls();
+        List<UnifiedToolCall> toolCalls = GenerationLimits.isTruncated(response.getFinishReason())
+                ? List.of() : response.collectToolCalls();
         for (UnifiedToolCall tc : toolCalls) {
             Map<String, Object> fc = new LinkedHashMap<>();
             fc.put("name", tc.getToolName());
+            if (tc.getId() != null) fc.put("id", tc.getId());
             fc.put("args", parseArguments(tc.getArgumentsJson()));
 
             Map<String, Object> functionCallPart = new LinkedHashMap<>();
             functionCallPart.put("functionCall", fc);
+            if (tc.getThoughtSignature() != null) functionCallPart.put("thoughtSignature", tc.getThoughtSignature());
             parts.add(functionCallPart);
         }
 
@@ -218,7 +220,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     @Override
     public String mapErrorType(ErrorCode errorCode) {
         return switch (errorCode) {
-            case INVALID_REQUEST, PROVIDER_BAD_REQUEST -> "INVALID_ARGUMENT";
+            case INVALID_REQUEST, PROVIDER_BAD_REQUEST, CONTEXT_LENGTH_EXCEEDED -> "INVALID_ARGUMENT";
             case AUTH_FAILED, PROVIDER_AUTH_ERROR -> "UNAUTHENTICATED";
             case RATE_LIMITED, PROVIDER_RATE_LIMIT -> "RESOURCE_EXHAUSTED";
             case MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED -> "INVALID_ARGUMENT";
@@ -252,35 +254,15 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
 
     /** 编码工具调用开始事件 */
     private List<EncodedEvent> encodeToolCallStream(UnifiedStreamEvent event, StreamEncodeContext ctx) {
-        Map<String, Object> fc = new LinkedHashMap<>();
-        fc.put("name", event.getToolName() != null ? event.getToolName() : "");
-        fc.put("args", Map.of());
-
-        Map<String, Object> functionCallPart = new LinkedHashMap<>();
-        functionCallPart.put("functionCall", fc);
-
-        List<Map<String, Object>> parts = List.of(functionCallPart);
-        return List.of(EncodedEvent.data(ctx.toJson(buildStreamChunk(parts, null, ctx))));
+        ctx.geminiTools().start(event);
+        return List.of();
     }
 
     /** 编码工具调用参数增量事件 */
     @SuppressWarnings("unchecked")
     private List<EncodedEvent> encodeToolCallDeltaStream(UnifiedStreamEvent event, StreamEncodeContext ctx) {
-        // Gemini 流式中工具参数增量：解析增量 JSON 并放入 args
-        Object args = Map.of();
-        if (event.getArgumentsDelta() != null && !event.getArgumentsDelta().isBlank()) {
-            args = parseArguments(event.getArgumentsDelta());
-        }
-
-        Map<String, Object> fc = new LinkedHashMap<>();
-        fc.put("name", "");
-        fc.put("args", args);
-
-        Map<String, Object> functionCallPart = new LinkedHashMap<>();
-        functionCallPart.put("functionCall", fc);
-
-        List<Map<String, Object>> parts = List.of(functionCallPart);
-        return List.of(EncodedEvent.data(ctx.toJson(buildStreamChunk(parts, null, ctx))));
+        ctx.geminiTools().append(event);
+        return List.of();
     }
 
     /** 构建流式 chunk 结构 */
@@ -330,7 +312,15 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
      */
     private List<EncodedEvent> encodeDone(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         String geminiFinishReason = mapFinishReason(event.getFinishReason());
-        Map<String, Object> chunk = buildStreamChunk(List.of(), geminiFinishReason, event.getMetadata(), ctx);
+        List<Map<String, Object>> parts;
+        try {
+            parts = "STOP".equals(geminiFinishReason) || "FUNCTION_CALL".equals(geminiFinishReason)
+                    ? ctx.geminiTools().finish(objectMapper) : List.of();
+        } finally {
+            ctx.geminiTools().clear();
+        }
+        Map<String, Object> chunk = buildStreamChunk(parts, geminiFinishReason, event.getMetadata(), ctx);
+        if (event.getUsage() != null) chunk.put("usageMetadata", encodeUsageMetadata(event.getUsage()));
         return List.of(EncodedEvent.data(ctx.toJson(chunk)));
     }
 
@@ -340,6 +330,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     @SuppressWarnings("unchecked")
     private List<UnifiedMessage> parseContents(List<Map<String, Object>> contents) {
         List<UnifiedMessage> result = new ArrayList<>();
+        Map<String, String> pending = new LinkedHashMap<>();
         for (int i = 0; i < contents.size(); i++) {
             Map<String, Object> content = contents.get(i);
             String role = (String) content.get("role");
@@ -348,12 +339,8 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             // Gemini role 映射：user → user, model → assistant, function → tool
             String unifiedRole = mapRoleFromGemini(role);
 
-            if ("tool".equals(unifiedRole)) {
-                // function 角色的 content 是 functionResponse
-                parseFunctionResponse(content, result);
-            } else {
-                parseContentParts(content, unifiedRole, result, paramPath);
-            }
+            if ("assistant".equals(unifiedRole)) pending.clear();
+            parseContentParts(content, unifiedRole, result, paramPath, pending, i);
         }
         return result;
     }
@@ -361,7 +348,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     /** 解析普通 content 的 parts */
     @SuppressWarnings("unchecked")
     private void parseContentParts(Map<String, Object> content, String role,
-                                   List<UnifiedMessage> result, String paramPath) {
+                                   List<UnifiedMessage> result, String paramPath, Map<String, String> pending, int turn) {
         Object partsObj = content.get("parts");
         if (!(partsObj instanceof List<?> partsList)) return;
 
@@ -374,15 +361,15 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             String partPath = paramPath + ".parts[" + j + "]";
 
             // 文本部分（普通文本，跳过 thought flag 标记的思考内容）
-            if (part.containsKey("text")) {
+            if (part.get("text") instanceof String) {
                 boolean isThought = part.get("thought") instanceof Boolean b && b;
                 if (isThought) {
                     // 思考内容作为 thinking part 存储
                     UnifiedPart thinkingPart = new UnifiedPart();
                     thinkingPart.setType("thinking");
                     thinkingPart.setText((String) part.get("text"));
-                    if (part.get("thought_signature") instanceof String sig) {
-                        thinkingPart.setAttributes(Map.of("thought_signature", sig));
+                    if (part.getOrDefault("thoughtSignature", part.get("thought_signature")) instanceof String sig) {
+                        thinkingPart.setAttributes(Map.of("thoughtSignature", sig));
                     }
                     textParts.add(thinkingPart);
                 } else {
@@ -393,11 +380,19 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             else if (part.get("functionCall") instanceof Map<?, ?> fcRaw) {
                 Map<String, Object> fc = toStringMap(fcRaw);
                 UnifiedToolCall call = new UnifiedToolCall();
-                call.setId("fc_" + j);
+                call.setId(fc.get("id") instanceof String id && !id.isBlank() ? id : "fc_" + turn + "_" + j);
                 call.setType("function");
                 call.setToolName((String) fc.get("name"));
-                call.setArgumentsJson(stringify(fc.get("args")));
+                call.setArgumentsJson(ToolArguments.object(objectMapper, fc.getOrDefault("args", Map.of()), ErrorCode.INVALID_REQUEST,
+                        partPath + ".functionCall.args"));
+                call.setThoughtSignature((String) part.getOrDefault("thoughtSignature", part.get("thought_signature")));
+                if (pending.putIfAbsent(call.getId(), call.getToolName()) != null) {
+                    throw new ProtocolException(ErrorCode.INVALID_REQUEST, "duplicate functionCall id", partPath);
+                }
                 toolCalls.add(call);
+            }
+            else if (part.get("functionResponse") instanceof Map<?, ?> fr) {
+                result.add(parseFunctionResponse(fr, pending, partPath));
             }
             // inlineData（图片等）
             else if (part.get("inlineData") instanceof Map<?, ?> inlineRaw) {
@@ -408,45 +403,69 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
                 imgPart.setBase64Data((String) inline.get("data"));
                 textParts.add(imgPart);
             }
+            else if (part.get("fileData") instanceof Map<?, ?> file) {
+                UnifiedPart image = new UnifiedPart();
+                image.setType("image");
+                image.setMimeType((String) file.get("mimeType"));
+                image.setUrl((String) file.get("fileUri"));
+                textParts.add(image);
+            }
         }
 
         // 构建消息
-        if (!textParts.isEmpty()) {
+        if (!textParts.isEmpty() || !toolCalls.isEmpty()) {
             UnifiedMessage msg = new UnifiedMessage();
             msg.setRole(role);
             msg.setParts(textParts);
+            if (!toolCalls.isEmpty()) msg.setToolCalls(toolCalls);
             result.add(msg);
-        }
-        if (!toolCalls.isEmpty()) {
-            UnifiedMessage toolMsg = new UnifiedMessage();
-            toolMsg.setRole(role);
-            toolMsg.setToolCalls(toolCalls);
-            toolMsg.setParts(List.of());
-            result.add(toolMsg);
         }
     }
 
     /** 解析 functionResponse → role=tool 的消息 */
     @SuppressWarnings("unchecked")
-    private void parseFunctionResponse(Map<String, Object> content, List<UnifiedMessage> result) {
-        Object partsObj = content.get("parts");
-        if (!(partsObj instanceof List<?> partsList)) return;
-
-        for (Object item : partsList) {
-            if (!(item instanceof Map<?, ?> raw)) continue;
-            Map<String, Object> part = toStringMap(raw);
-            if (!(part.get("functionResponse") instanceof Map<?, ?> frRaw)) continue;
-
-            Map<String, Object> fr = toStringMap(frRaw);
-            UnifiedMessage msg = new UnifiedMessage();
-            msg.setRole("tool");
-            msg.setToolName((String) fr.get("name"));
-
-            // 将 response 内容序列化为文本
-            Object response = fr.get("response");
-            msg.setParts(List.of(textPart(response != null ? stringify(response) : "")));
-            result.add(msg);
+    private UnifiedMessage parseFunctionResponse(Map<?, ?> fr, Map<String, String> pending, String path) {
+        String name = (String) fr.get("name");
+        String id = (String) fr.get("id");
+        if (id == null || id.isBlank()) {
+            List<String> matches = pending.entrySet().stream().filter(e -> Objects.equals(e.getValue(), name))
+                    .map(Map.Entry::getKey).toList();
+            if (matches.size() != 1) {
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "functionResponse needs an unambiguous call id", path);
+            }
+            id = matches.getFirst();
         }
+        if (!pending.containsKey(id) || !Objects.equals(pending.remove(id), name)) {
+            throw new ProtocolException(ErrorCode.INVALID_REQUEST, "functionResponse does not match a pending call", path);
+        }
+        UnifiedMessage msg = new UnifiedMessage();
+        msg.setRole("tool");
+        msg.setToolName(name);
+        msg.setToolCallId(id);
+        List<UnifiedPart> parts = new ArrayList<>();
+        parts.add(textPart(stringify(fr.get("response"))));
+        if (fr.get("parts") instanceof List<?> attachments) {
+            for (Object attachment : attachments) {
+                if (!(attachment instanceof Map<?, ?> block)) continue;
+                UnifiedPart media = new UnifiedPart();
+                media.setType("image");
+                if (block.get("inlineData") instanceof Map<?, ?> inline) {
+                    media.setMimeType((String) inline.get("mimeType"));
+                    media.setBase64Data((String) inline.get("data"));
+                } else if (block.get("fileData") instanceof Map<?, ?> file) {
+                    media.setMimeType((String) file.get("mimeType"));
+                    media.setUrl((String) file.get("fileUri"));
+                } else {
+                    throw new ProtocolException(ErrorCode.INVALID_REQUEST, "unsupported functionResponse part", path);
+                }
+                parts.add(media);
+            }
+        }
+        msg.setParts(parts);
+        if (fr.get("response") instanceof Map<?, ?> response && response.containsKey("error")) {
+            msg.setToolResultError(true);
+        }
+        return msg;
     }
 
     /** 提取系统指令：systemInstruction.parts[].text */
@@ -470,6 +489,9 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     /** 解析 functionDeclarations → UnifiedTool[]，同时解析内置工具 */
     @SuppressWarnings("unchecked")
     private List<UnifiedTool> parseTools(Object toolsObj) {
+        if (toolsObj instanceof List<?> groups) {
+            return groups.stream().flatMap(group -> parseTools(group).stream()).toList();
+        }
         if (!(toolsObj instanceof Map<?, ?> toolsMap)) return List.of();
         Map<String, Object> tools = toStringMap(toolsMap);
         Object declarations = tools.get("functionDeclarations");
@@ -523,7 +545,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     private UnifiedToolChoice parseToolConfig(Object toolConfigObj) {
         if (!(toolConfigObj instanceof Map<?, ?> map)) return null;
         Map<String, Object> config = toStringMap(map);
-        Object modeObj = config.get("function_calling_config");
+        Object modeObj = config.getOrDefault("functionCallingConfig", config.get("function_calling_config"));
         if (!(modeObj instanceof Map<?, ?> modeMap)) return null;
         Map<String, Object> fcConfig = toStringMap(modeMap);
 
@@ -537,7 +559,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             choice.setType("none");
         } else if ("ANY".equalsIgnoreCase(mode)) {
             // ANY 模式下，如果有 allowed_function_names，使用第一个作为 specific
-            Object allowed = fcConfig.get("allowed_function_names");
+            Object allowed = fcConfig.getOrDefault("allowedFunctionNames", fcConfig.get("allowed_function_names"));
             if (allowed instanceof List<?> names && !names.isEmpty()) {
                 choice.setType("specific");
                 choice.setToolName((String) names.get(0));
@@ -667,7 +689,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
     /**
      * Unified finishReason → Gemini finishReason 映射。
      * <p>
-     * 修复语义丢失：tool_calls 必须映射为 FUNCTION_CALL（而非 STOP），
+     * 函数调用由 functionCall part 表示，正常结束的候选使用 STOP，
      * content_filter 映射为 SAFETY，error 映射为 OTHER。
      * 未知值兜底为 OTHER（比 STOP 更准确表达"非正常结束"）。
      * </p>
@@ -676,13 +698,13 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         if (finishReason == null) return "STOP";
         return switch (finishReason) {
             case "stop" -> "STOP";
-            case "length" -> "MAX_TOKENS";
-            case "tool_calls" -> "FUNCTION_CALL";
+            case "length", "model_context_window_exceeded" -> "MAX_TOKENS";
+            case "tool_calls" -> "STOP";
             case "content_filter" -> "SAFETY";
             case "error" -> "OTHER";
             // Anthropic/OpenAI 原生 stop_reason 若已透传到 Unified，按语义归一
             case "end_turn" -> "STOP";
-            case "tool_use" -> "FUNCTION_CALL";
+            case "tool_use" -> "STOP";
             case "max_tokens" -> "MAX_TOKENS";
             case "refusal_stop" -> "SAFETY";
             default -> "OTHER";

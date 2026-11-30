@@ -1,6 +1,13 @@
 package com.code.aigateway.provider.anthropic;
 
 import com.code.aigateway.config.GatewayProperties;
+import com.code.aigateway.api.request.AnthropicMessagesRequest;
+import com.code.aigateway.core.protocol.AnthropicProtocolAdapter;
+import com.code.aigateway.core.router.ModelRouter;
+import com.code.aigateway.core.router.RouteResult;
+import com.code.aigateway.core.service.CountTokensService;
+import com.code.aigateway.core.token.TokenEstimator;
+import com.code.aigateway.provider.ProviderClientFactory;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.error.GatewayException;
@@ -23,6 +30,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -47,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.*;
 
 /**
  * Anthropic 提供商客户端单元测试
@@ -77,6 +86,59 @@ class AnthropicProviderClientTest {
         if (httpServer != null) {
             httpServer.stop(0);
         }
+    }
+
+    @Test
+    void countTokensAndChatSendSameHistoryAndFallbackUsesIt() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        startServer(exchange -> {
+            captureRequest(exchange);
+            if (calls.incrementAndGet() == 1) {
+                writeResponse(exchange, 200, "application/json", """
+                        {"id":"m","model":"claude","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}
+                        """);
+            } else if (calls.get() == 2) {
+                writeResponse(exchange, 200, "application/json", "{\"input_tokens\":27}");
+            } else {
+                writeResponse(exchange, 503, "application/json", "{\"error\":{\"message\":\"unavailable\"}}");
+            }
+        });
+        providerClient = newProviderClient(5);
+        var dto = objectMapper.readValue("""
+                {"model":"claude","cache_control":{"type":"ephemeral","ttl":"5m"},
+                 "tools":[{"name":"find","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}}],
+                 "system":[{"type":"text","text":"policy"}],"messages":[
+                 {"role":"user","content":"lookup"},
+                 {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"find","input":{"q":1}}]},
+                 {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"ok"},{"type":"text","text":"continue"}]}]}
+                """, AnthropicMessagesRequest.class);
+        var adapter = new AnthropicProtocolAdapter(objectMapper, new com.code.aigateway.sdk.protocol.AnthropicProtocolAdapter(objectMapper));
+        var unified = adapter.parse(dto);
+        unified.setExecutionContext(buildBasicRequest(false).getExecutionContext());
+        providerClient.chat(unified).block(Duration.ofSeconds(5));
+        var chat = objectMapper.readTree(requestBody.get());
+        assertEquals("5m", chat.at("/cache_control/ttl").asText());
+        assertEquals("1h", chat.at("/tools/0/cache_control/ttl").asText());
+
+        var router = mock(ModelRouter.class);
+        var factory = mock(ProviderClientFactory.class);
+        var estimator = mock(TokenEstimator.class);
+        when(router.route(any())).thenReturn(RouteResult.builder().providerType(ProviderType.ANTHROPIC)
+                .providerName("anthropic").targetModel("claude").providerBaseUrl(unified.getExecutionContext().getProviderBaseUrl()).build());
+        when(factory.getClient(ProviderType.ANTHROPIC)).thenReturn(providerClient);
+        when(estimator.estimate(any(), eq("claude"))).thenReturn(23);
+        var counter = new CountTokensService(router, factory, estimator);
+        assertEquals(Map.of("input_tokens", 27), counter.countTokens(dto, adapter).block(Duration.ofSeconds(5)));
+        var count = objectMapper.readTree(requestBody.get());
+        assertEquals(chat.get("cache_control"), count.get("cache_control"));
+        assertEquals(chat.get("tools"), count.get("tools"));
+        assertEquals(chat.get("system"), count.get("system"));
+        assertEquals(chat.get("messages"), count.get("messages"));
+        assertEquals(Map.of("input_tokens", 23), counter.countTokens(dto, adapter).block(Duration.ofSeconds(5)));
+        var captured = ArgumentCaptor.forClass(UnifiedRequest.class);
+        verify(estimator).estimate(captured.capture(), eq("claude"));
+        assertEquals(unified.getSystemPrompt(), captured.getValue().getSystemPrompt());
+        assertEquals(unified.getMessages(), captured.getValue().getMessages());
     }
 
     // ==================== 1. 非流式文本响应解析 ====================
@@ -669,9 +731,13 @@ class AnthropicProviderClientTest {
         assertEquals("thinking", messages.get(1).get("content").get(1).get("type").asText());
         assertEquals("tool_use", messages.get(1).get("content").get(2).get("type").asText());
         assertEquals("user", messages.get(2).get("role").asText());
-        assertEquals(2, messages.get(2).get("content").size());
+        assertEquals(3, messages.get(2).get("content").size());
         assertEquals("tool_result", messages.get(2).get("content").get(0).get("type").asText());
         assertEquals("tool_result", messages.get(2).get("content").get(1).get("type").asText());
+        assertEquals("call_2", messages.at("/2/content/1/tool_use_id").asText());
+        assertTrue(messages.at("/2/content/1/is_error").asBoolean());
+        assertEquals("YQ==", messages.at("/2/content/1/content/1/source/data").asText());
+        assertEquals("continue", messages.at("/2/content/2/text").asText());
     }
 
     // ==================== 8. 跨协议兼容：thinking 块注入 ====================
@@ -950,10 +1016,16 @@ class AnthropicProviderClientTest {
         toolCall.setToolName("get_weather");
         toolCall.setArgumentsJson("{\"city\":\"Shanghai\"}");
 
+        UnifiedToolCall secondCall = new UnifiedToolCall();
+        secondCall.setId("call_2");
+        secondCall.setType("function");
+        secondCall.setToolName("get_weather");
+        secondCall.setArgumentsJson("{\"city\":\"Beijing\"}");
+
         UnifiedMessage assistantMsg = new UnifiedMessage();
         assistantMsg.setRole("assistant");
         assistantMsg.setParts(List.of(assistantPart));
-        assistantMsg.setToolCalls(List.of(toolCall));
+        assistantMsg.setToolCalls(List.of(toolCall, secondCall));
 
         UnifiedMessage toolResult1 = new UnifiedMessage();
         toolResult1.setRole("tool");
@@ -963,13 +1035,22 @@ class AnthropicProviderClientTest {
         UnifiedMessage toolResult2 = new UnifiedMessage();
         toolResult2.setRole("tool");
         toolResult2.setToolCallId("call_2");
-        toolResult2.setParts(List.of(textPart("25°C")));
+        toolResult2.setToolResultError(true);
+        UnifiedPart image = new UnifiedPart();
+        image.setType("image");
+        image.setMimeType("image/png");
+        image.setBase64Data("YQ==");
+        toolResult2.setParts(List.of(textPart("partial"), image));
+
+        UnifiedMessage followUp = new UnifiedMessage();
+        followUp.setRole("user");
+        followUp.setParts(List.of(textPart("continue")));
 
         UnifiedRequest request = new UnifiedRequest();
         request.setProvider("anthropic");
         request.setModel("claude-3-5-sonnet-20241022");
         request.setSystemPrompt("你是一个助手");
-        request.setMessages(List.of(userMsg, assistantMsg, toolResult1, toolResult2));
+        request.setMessages(List.of(userMsg, assistantMsg, toolResult1, toolResult2, followUp));
         request.setStream(stream);
 
         UnifiedRequest.ProviderExecutionContext ctx = new UnifiedRequest.ProviderExecutionContext();

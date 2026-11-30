@@ -49,6 +49,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
     public UnifiedRequest parse(Object rawRequest) {
         Objects.requireNonNull(rawRequest, "rawRequest must not be null");
         Map<String, Object> req = toMap(rawRequest, "rawRequest");
+        if (req.get("previous_response_id") != null) {
+            throw new ProtocolException(ErrorCode.INVALID_REQUEST,
+                    "previous_response_id requires a bound upstream session; send the full input history",
+                    "previous_response_id");
+        }
 
         UnifiedRequest unified = new UnifiedRequest();
         unified.setRequestProtocol("openai-responses");
@@ -66,12 +71,30 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         unified.setGenerationConfig(parseGenerationConfig(req));
 
         // 解析输入消息
-        unified.setMessages(parseInput(req.get("input")));
+        List<UnifiedMessage> messages = new ArrayList<>();
+        for (UnifiedMessage message : parseInput(req.get("input"))) {
+            if (messages.isEmpty() && "system".equals(message.getRole())
+                    && message.getParts().stream().allMatch(part -> "text".equals(part.getType()))) {
+                String instruction = message.getParts().stream().map(UnifiedPart::getText)
+                        .filter(Objects::nonNull).collect(java.util.stream.Collectors.joining("\n"));
+                if (!instruction.isBlank()) {
+                    unified.setSystemPrompt(unified.getSystemPrompt() == null ? instruction
+                            : unified.getSystemPrompt() + "\n" + instruction);
+                }
+            } else {
+                messages.add(message);
+            }
+        }
+        unified.setMessages(messages);
 
         // 解析工具
         List<UnifiedTool> tools = parseTools(req.get("tools"));
         unified.setTools(tools);
         unified.setToolChoice(parseToolChoice(req.get("tool_choice")));
+        Map<String, Object> nativeTools = new LinkedHashMap<>();
+        if (req.get("tools") instanceof List<?>) nativeTools.put("tools", req.get("tools"));
+        if (req.get("tool_choice") != null) nativeTools.put("tool_choice", req.get("tool_choice"));
+        unified.setNativeHistory(nativeTools);
 
         return unified;
     }
@@ -110,7 +133,8 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             messageItem.put("type", "message");
             messageItem.put("id", "msg_" + response.getId());
             messageItem.put("role", "assistant");
-            messageItem.put("status", "completed");
+            messageItem.put("status", isIncomplete(response.getFinishReason()) && response.collectToolCalls().isEmpty()
+                    ? "incomplete" : "completed");
 
             Map<String, Object> content = new LinkedHashMap<>();
             content.put("type", "output_text");
@@ -128,8 +152,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             fcItem.put("id", tc.getId());
             fcItem.put("call_id", tc.getId());
             fcItem.put("name", tc.getToolName());
-            fcItem.put("arguments", tc.getArgumentsJson() != null ? tc.getArgumentsJson() : "{}");
-            fcItem.put("status", "completed");
+            String args = tc.getArgumentsJson() != null ? tc.getArgumentsJson() : "";
+            boolean complete = !isIncomplete(response.getFinishReason()) && !"error".equals(response.getFinishReason());
+            if (complete) ToolArguments.read(objectMapper, args, ErrorCode.PROVIDER_ERROR, "tool_call.arguments");
+            fcItem.put("arguments", args);
+            fcItem.put("status", complete ? "completed" : "incomplete");
             outputItems.add(fcItem);
         }
 
@@ -139,7 +166,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         result.put("object", "response");
         result.put("created_at", response.getCreated() != null ? response.getCreated() : System.currentTimeMillis() / 1000);
         result.put("model", response.getModel());
-        result.put("status", "completed");
+        writeStatus(result, response.getFinishReason());
         result.put("output", outputItems);
 
         if (response.getUsage() != null) {
@@ -153,22 +180,48 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
 
     @Override
     public List<EncodedEvent> encodeStreamEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        if (event.getMetadata() != null && event.getMetadata().get("responses_event") instanceof String name
+                && event.getMetadata().get("responses_data") instanceof String data) {
+            var output = ctx.responses().output;
+            long upstream = event.getMetadata().get("responses_sequence") instanceof Number n ? n.longValue() : -1;
+            output.sequence = Math.max(output.sequence + 1, upstream + 1);
+            return List.of(EncodedEvent.named(name, data));
+        }
+        ResponsesOutputItems output = ctx.responses().output;
+        if (output.finished) return List.of();
+        List<EncodedEvent> events = new ArrayList<>();
+        if (!output.started) {
+            output.started = true;
+            Map<String, Object> response = Map.of("id", ctx.getResponseId(), "object", "response",
+                    "created_at", ctx.getCreated(), "model", ctx.getModel(), "status", "in_progress", "output", List.of());
+            events.add(streamEvent("response.created", Map.of("response", response), ctx));
+            events.add(streamEvent("response.in_progress", Map.of("response", response), ctx));
+        }
         if ("done".equals(event.getType())) {
-            return encodeDoneEvent(ctx);
+            try {
+                events.addAll(encodeDoneEvent(event, ctx));
+            } finally {
+                output.clear();
+                output.finished = true;
+            }
+        } else if ("text_delta".equals(event.getType())) {
+            events.addAll(encodeTextDeltaEvent(event, ctx));
+        } else if ("thinking_delta".equals(event.getType())) {
+            events.addAll(encodeThinkingDeltaEvent(event, ctx));
+        } else if ("tool_call".equals(event.getType())) {
+            events.addAll(encodeToolCallStreamEvent(event, ctx));
+        } else if ("tool_call_delta".equals(event.getType())) {
+            events.addAll(encodeToolCallDeltaStreamEvent(event, ctx));
         }
-        if ("text_delta".equals(event.getType())) {
-            return encodeTextDeltaEvent(event, ctx);
-        }
-        if ("thinking_delta".equals(event.getType())) {
-            return encodeThinkingDeltaEvent(event, ctx);
-        }
-        if ("tool_call".equals(event.getType())) {
-            return encodeToolCallStreamEvent(event, ctx);
-        }
-        if ("tool_call_delta".equals(event.getType())) {
-            return encodeToolCallDeltaStreamEvent(event, ctx);
-        }
-        return List.of();
+        return events;
+    }
+
+    /** Assign a monotonically increasing sequence across all events of one response. */
+    private EncodedEvent streamEvent(String type, Map<String, Object> fields, StreamEncodeContext ctx) {
+        Map<String, Object> payload = new LinkedHashMap<>(fields);
+        payload.put("type", type);
+        payload.put("sequence_number", ctx.responses().output.sequence++);
+        return EncodedEvent.named(type, ctx.toJson(payload));
     }
 
     @Override
@@ -198,7 +251,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED -> "invalid_request_error";
             case AUTH_FAILED, PROVIDER_AUTH_ERROR -> "authentication_error";
             case RATE_LIMITED, PROVIDER_RATE_LIMIT -> "rate_limit_error";
-            case PROVIDER_BAD_REQUEST -> "invalid_request_error";
+            case PROVIDER_BAD_REQUEST, CONTEXT_LENGTH_EXCEEDED -> "invalid_request_error";
             case PROVIDER_RESOURCE_NOT_FOUND, PROVIDER_NOT_FOUND -> "invalid_request_error";
             case PROVIDER_TIMEOUT -> "server_error";
             case PROVIDER_CIRCUIT_OPEN, PROVIDER_DISABLED -> "server_error";
@@ -217,7 +270,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         // 首次文本输出：发送 output_item.added（嵌套 item 结构）
         if (state.tryOpenTextBlock()) {
             int idx = state.nextOutputItemIndex();
-            String itemId = "msg_" + ctx.getResponseId();
+            String itemId = "msg_" + ctx.getResponseId() + "_" + idx;
             state.setTextOutputItemIndex(idx);
             state.setTextItemId(itemId);
 
@@ -227,9 +280,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             item.put("role", "assistant");
             item.put("status", "in_progress");
             item.put("content", List.of());
+            state.output.open(idx, item);
 
-            events.add(EncodedEvent.named("response.output_item.added",
-                    ctx.toJson(buildItemAddedPayload("response.output_item.added", item, idx))));
+            events.add(streamEvent("response.output_item.added", Map.of("item", item, "output_index", idx), ctx));
+            events.add(streamEvent("response.content_part.added", Map.of("item_id", itemId, "output_index", idx,
+                    "content_index", 0, "part", Map.of("type", "output_text", "text", "", "annotations", List.of())), ctx));
         }
 
         // 文本增量（使用 delta 字段 + item_id，与旧格式一致）
@@ -240,9 +295,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         delta.put("type", "response.output_text.delta");
         delta.put("output_index", outputIndex);
         delta.put("item_id", itemId);
+        delta.put("content_index", 0);
         delta.put("delta", event.getTextDelta() != null ? event.getTextDelta() : "");
+        state.output.append(outputIndex, event.getTextDelta());
 
-        events.add(EncodedEvent.named("response.output_text.delta", ctx.toJson(delta)));
+        events.add(streamEvent("response.output_text.delta", delta, ctx));
 
         return events;
     }
@@ -255,7 +312,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         // 首次 reasoning 输出
         if (state.tryOpenReasoningBlock()) {
             int idx = state.nextOutputItemIndex();
-            String itemId = "rs_" + ctx.getResponseId();
+            String itemId = "rs_" + ctx.getResponseId() + "_" + idx;
             state.setReasoningOutputItemIndex(idx);
             state.setReasoningItemId(itemId);
 
@@ -264,9 +321,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             item.put("id", itemId);
             item.put("status", "in_progress");
             item.put("summary", List.of());
+            state.output.open(idx, item);
 
-            events.add(EncodedEvent.named("response.output_item.added",
-                    ctx.toJson(buildItemAddedPayload("response.output_item.added", item, idx))));
+            events.add(streamEvent("response.output_item.added", Map.of("item", item, "output_index", idx), ctx));
+            events.add(streamEvent("response.reasoning_summary_part.added", Map.of("item_id", itemId, "output_index", idx,
+                    "summary_index", 0, "part", Map.of("type", "summary_text", "text", "")), ctx));
         }
 
         // reasoning 文本增量
@@ -277,9 +336,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         delta.put("type", "response.reasoning_summary_text.delta");
         delta.put("output_index", outputIndex);
         delta.put("item_id", itemId);
+        delta.put("summary_index", 0);
         delta.put("delta", event.getThinkingDelta() != null ? event.getThinkingDelta() : "");
+        state.output.append(outputIndex, event.getThinkingDelta());
 
-        events.add(EncodedEvent.named("response.reasoning_summary_text.delta", ctx.toJson(delta)));
+        events.add(streamEvent("response.reasoning_summary_text.delta", delta, ctx));
         return events;
     }
 
@@ -293,14 +354,14 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
 
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("type", "function_call");
-        item.put("id", event.getToolCallId());
-        item.put("call_id", event.getToolCallId());
+        item.put("id", event.getItemId() != null ? event.getItemId() : "fc_" + ctx.getResponseId() + "_" + idx);
+        item.put("call_id", event.getToolCallId() != null ? event.getToolCallId() : "call_" + ctx.getResponseId() + "_" + idx);
         item.put("name", event.getToolName() != null ? event.getToolName() : "");
         item.put("arguments", "");
         item.put("status", "in_progress");
+        state.output.openTool(idx, item, event);
 
-        events.add(EncodedEvent.named("response.output_item.added",
-                ctx.toJson(buildItemAddedPayload("response.output_item.added", item, idx))));
+        events.add(streamEvent("response.output_item.added", Map.of("item", item, "output_index", idx), ctx));
 
         return events;
     }
@@ -308,80 +369,132 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
     /** tool_call_delta：response.function_call_arguments.delta */
     private List<EncodedEvent> encodeToolCallDeltaStreamEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         StreamEncodeContext.ResponsesStreamState state = ctx.responses();
-        int idx = state.getLastOutputItemIndex();
+        int idx = state.output.toolIndex(event);
+        Map<String, Object> item = state.output.items.get(idx);
 
         Map<String, Object> delta = new LinkedHashMap<>();
         delta.put("type", "response.function_call_arguments.delta");
         delta.put("output_index", idx);
-        if (event.getItemId() != null && !event.getItemId().isBlank()) {
-            delta.put("item_id", event.getItemId());
-        }
-        if (event.getToolCallId() != null && !event.getToolCallId().isBlank()) {
-            delta.put("call_id", event.getToolCallId());
-        }
+        delta.put("item_id", item.get("id"));
+        delta.put("call_id", item.get("call_id"));
         delta.put("delta", event.getArgumentsDelta() != null ? event.getArgumentsDelta() : "");
+        state.output.append(idx, event.getArgumentsDelta());
 
-        return List.of(EncodedEvent.named("response.function_call_arguments.delta", ctx.toJson(delta)));
+        return List.of(streamEvent("response.function_call_arguments.delta", delta, ctx));
     }
 
     /** done：关闭未关闭的 text/reasoning 块 + response.completed */
-    private List<EncodedEvent> encodeDoneEvent(StreamEncodeContext ctx) {
-        List<EncodedEvent> events = closeOpenBlocks(ctx);
+    private List<EncodedEvent> encodeDoneEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        List<EncodedEvent> events = closeOpenBlocks(ctx, isIncomplete(event.getFinishReason()));
+        ResponsesOutputItems output = ctx.responses().output;
+        for (int i = 0; i < output.items.size(); i++) {
+            Map<String, Object> item = output.items.get(i);
+            if (!"function_call".equals(item.get("type"))) continue;
+            String args = output.fragments.remove(i).toString();
+            boolean complete = !isIncomplete(event.getFinishReason()) && !"error".equals(event.getFinishReason());
+            if (complete) {
+                ToolArguments.read(objectMapper, args, ErrorCode.STREAM_PARSE_ERROR, "tool_call.arguments");
+            }
+            item.put("arguments", args);
+            item.put("status", complete ? "completed" : "incomplete");
+            if (complete) {
+                String name = "response.function_call_arguments.done";
+                events.add(streamEvent(name, Map.of("output_index", i, "item_id", item.get("id"),
+                        "name", item.get("name"), "arguments", args), ctx));
+            }
+            events.add(buildOutputItemDone(i, item, ctx));
+        }
 
         // response.completed 事件
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("id", ctx.getResponseId());
         response.put("object", "response");
-        response.put("status", "completed");
+        writeStatus(response, event.getFinishReason());
         response.put("model", ctx.getModel());
+        response.put("created_at", ctx.getCreated());
+        response.put("output", output.items);
+        if (event.getUsage() != null) response.put("usage", encodeUsage(event.getUsage()));
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("type", "response.completed");
+        String type = "response." + response.get("status");
+        payload.put("type", type);
         payload.put("response", response);
 
-        events.add(EncodedEvent.named("response.completed", ctx.toJson(payload)));
+        events.add(streamEvent(type, payload, ctx));
         return events;
     }
 
     /** 关闭未关闭的 text/reasoning 块 */
     private List<EncodedEvent> closeOpenBlocks(StreamEncodeContext ctx) {
+        return closeOpenBlocks(ctx, false);
+    }
+
+    /** Preserve incomplete status for content still being generated when the limit was reached. */
+    private List<EncodedEvent> closeOpenBlocks(StreamEncodeContext ctx, boolean incomplete) {
         List<EncodedEvent> events = new ArrayList<>();
         StreamEncodeContext.ResponsesStreamState state = ctx.responses();
 
         // 关闭 text 块
         if (state.isTextBlockOpen()) {
             int idx = state.getTextOutputItemIndex();
-            String itemId = state.getTextItemId();
             state.closeTextBlock();
-            events.add(buildOutputItemDone(idx, itemId, ctx));
+            Map<String, Object> item = state.output.items.get(idx);
+            String text = state.output.fragments.remove(idx).toString();
+            Map<String, Object> part = Map.of("type", "output_text", "text", text, "annotations", List.of());
+            item.put("content", List.of(part));
+            item.put("status", incomplete ? "incomplete" : "completed");
+            events.add(streamEvent("response.output_text.done", Map.of("item_id", item.get("id"), "output_index", idx,
+                    "content_index", 0, "text", text), ctx));
+            events.add(streamEvent("response.content_part.done", Map.of("item_id", item.get("id"), "output_index", idx,
+                    "content_index", 0, "part", part), ctx));
+            events.add(buildOutputItemDone(idx, item, ctx));
         }
 
         // 关闭 reasoning 块
         if (state.isReasoningBlockOpen()) {
             int idx = state.getReasoningOutputItemIndex();
-            String itemId = state.getReasoningItemId();
             state.closeReasoningBlock();
-            events.add(buildOutputItemDone(idx, itemId, ctx));
+            Map<String, Object> item = state.output.items.get(idx);
+            String summary = state.output.fragments.remove(idx).toString();
+            Map<String, Object> part = Map.of("type", "summary_text", "text", summary);
+            item.put("summary", List.of(part));
+            item.put("status", incomplete ? "incomplete" : "completed");
+            events.add(streamEvent("response.reasoning_summary_text.done", Map.of("item_id", item.get("id"), "output_index", idx,
+                    "summary_index", 0, "text", summary), ctx));
+            events.add(streamEvent("response.reasoning_summary_part.done", Map.of("item_id", item.get("id"), "output_index", idx,
+                    "summary_index", 0, "part", part), ctx));
+            events.add(buildOutputItemDone(idx, item, ctx));
         }
 
         return events;
     }
 
     /** 构建 response.output_item.done 事件 */
-    private EncodedEvent buildOutputItemDone(int index, String itemId, StreamEncodeContext ctx) {
+    private EncodedEvent buildOutputItemDone(int index, Map<String, Object> item, StreamEncodeContext ctx) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("type", "response.output_item.done");
         payload.put("output_index", index >= 0 ? index : 0);
-        return EncodedEvent.named("response.output_item.done", ctx.toJson(payload));
+        payload.put("item", item);
+        return streamEvent("response.output_item.done", payload, ctx);
     }
 
-    /** 构建 output_item.added 的嵌套 payload */
-    private Map<String, Object> buildItemAddedPayload(String type, Map<String, Object> item, int outputIndex) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("type", type);
-        payload.put("output_index", outputIndex);
-        payload.put("item", item);
-        return payload;
+    /** Map cross-protocol truncation and moderation to a Responses terminal status. */
+    private static void writeStatus(Map<String, Object> response, String reason) {
+        if (isIncomplete(reason)) {
+            response.put("status", "incomplete");
+            response.put("incomplete_details", Map.of("reason", "content_filter".equals(reason)
+                    ? "content_filter" : "max_output_tokens"));
+        } else if ("error".equals(reason)) {
+            response.put("status", "failed");
+            response.put("error", Map.of("code", "server_error", "message", "upstream failed"));
+        } else {
+            response.put("status", "completed");
+        }
+    }
+
+    /** Recognize terminal limits emitted by each supported upstream. */
+    private static boolean isIncomplete(String reason) {
+        return GenerationLimits.isTruncated(reason) || "content_filter".equals(reason);
     }
 
     /** 覆盖默认的 encodeStreamError，使用命名事件 "error" */
@@ -394,8 +507,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
                 ? "internal server error"
                 : throwable.getMessage();
         String param = throwable instanceof ProtocolException pe ? pe.getParam() : null;
-        Object errorBody = buildError(message, mapErrorType(errorCode), errorCode.name(), param);
-        return List.of(EncodedEvent.named("error", context.toJson(errorBody)));
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("code", errorCode.wireCode());
+        fields.put("message", message);
+        fields.put("param", param);
+        return List.of(streamEvent("error", fields, context));
     }
 
     // ===================== 请求解析内部方法 =====================
@@ -403,7 +519,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
     /** 解析 input 为消息列表 */
     @SuppressWarnings("unchecked")
     private List<UnifiedMessage> parseInput(Object input) {
-        if (input == null) return List.of();
+        if (input == null) throw new ProtocolException(ErrorCode.INVALID_REQUEST, "input is required", "input");
 
         // input 是字符串时作为单条 user 消息
         if (input instanceof String str) {
@@ -427,12 +543,14 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
                     result.add(msg);
                 } else if (item instanceof Map<?, ?> map) {
                     parseInputItem(toStringMap(map), result, paramPath);
+                } else {
+                    throw new ProtocolException(ErrorCode.INVALID_REQUEST, "invalid input item", paramPath);
                 }
             }
             return result;
         }
 
-        return List.of();
+        throw new ProtocolException(ErrorCode.INVALID_REQUEST, "input must be a string or array", "input");
     }
 
     /** 解析单个 input item */
@@ -441,9 +559,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         String type = (String) item.get("type");
 
         // message 类型：role + content
-        if ("message".equals(type)) {
+        if ("message".equals(type) || type == null && item.containsKey("role")) {
             String role = (String) item.get("role");
-            if (role == null) return;
+            if (role == null || !Set.of("assistant", "user", "developer", "system").contains(role)) {
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "invalid message role", paramPath + ".role");
+            }
 
             UnifiedMessage msg = new UnifiedMessage();
             msg.setRole(role);
@@ -458,28 +578,65 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         // function_call 类型：assistant 的工具调用
         else if ("function_call".equals(type)) {
             UnifiedToolCall call = new UnifiedToolCall();
-            call.setId((String) item.get("call_id"));
+            call.setId(ProtocolUtils.requireString(item, "call_id", paramPath + ".call_id is required"));
             call.setType("function");
-            call.setToolName((String) item.get("name"));
-            call.setArgumentsJson((String) item.get("arguments"));
+            call.setToolName(ProtocolUtils.requireString(item, "name", paramPath + ".name is required"));
+            call.setArgumentsJson(ToolArguments.text(objectMapper, item.get("arguments"), ErrorCode.INVALID_REQUEST, paramPath + ".arguments"));
 
-            UnifiedMessage msg = new UnifiedMessage();
-            msg.setRole("assistant");
-            msg.setToolCalls(List.of(call));
-            msg.setParts(List.of());
-            result.add(msg);
+            UnifiedMessage msg = assistantTurn(result);
+            List<UnifiedToolCall> calls = new ArrayList<>(msg.getToolCalls() == null ? List.of() : msg.getToolCalls());
+            calls.add(call);
+            msg.setToolCalls(calls);
         }
         // function_call_output 类型：工具返回结果
         else if ("function_call_output".equals(type)) {
             UnifiedMessage msg = new UnifiedMessage();
             msg.setRole("tool");
-            msg.setToolCallId((String) item.get("call_id"));
+            msg.setToolCallId(ProtocolUtils.requireString(item, "call_id", paramPath + ".call_id is required"));
             msg.setToolName(null);
 
-            String output = (String) item.get("output");
-            msg.setParts(List.of(textPart(output != null ? output : "")));
+            msg.setParts(parseMessageContent(item.get("output"), paramPath + ".output"));
             result.add(msg);
+        } else if ("reasoning".equals(type)) {
+            UnifiedPart part = new UnifiedPart();
+            part.setType("thinking");
+            part.setAttributes(Map.of("responses_reasoning", new LinkedHashMap<>(item)));
+            if (item.get("summary") instanceof List<?> summary) {
+                part.setText(summary.stream().filter(Map.class::isInstance).map(Map.class::cast)
+                        .map(block -> block.get("text")).filter(String.class::isInstance)
+                        .map(String.class::cast).collect(java.util.stream.Collectors.joining("\n")));
+            }
+            UnifiedMessage msg = assistantTurn(result);
+            List<UnifiedPart> parts = new ArrayList<>(msg.getParts());
+            parts.add(part);
+            msg.setParts(parts);
+        } else {
+            if (type == null || type.isBlank()) {
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "input item type is required", paramPath + ".type");
+            }
+            UnifiedMessage nativeMessage = new UnifiedMessage();
+            nativeMessage.setRole("assistant");
+            nativeMessage.setParts(List.of(nativePart(item)));
+            result.add(nativeMessage);
         }
+    }
+
+    /** Preserve a Responses-only item for native forwarding and candidate capability checks. */
+    private UnifiedPart nativePart(Map<String, Object> item) {
+        UnifiedPart part = new UnifiedPart();
+        part.setType("responses_native");
+        part.setAttributes(Map.of("responses_native", new LinkedHashMap<>(item)));
+        return part;
+    }
+
+    /** Collect adjacent assistant items into one turn for providers requiring parallel calls in one message. */
+    private UnifiedMessage assistantTurn(List<UnifiedMessage> result) {
+        if (!result.isEmpty() && "assistant".equals(result.getLast().getRole())) return result.getLast();
+        UnifiedMessage msg = new UnifiedMessage();
+        msg.setRole("assistant");
+        msg.setParts(List.of());
+        result.add(msg);
+        return msg;
     }
 
     /** 解析 message content */
@@ -507,7 +664,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         String type = (String) map.get("type");
 
         // 文本类型：input_text 或 text
-        if ("input_text".equals(type) || "text".equals(type)) {
+        if ("input_text".equals(type) || "text".equals(type) || "output_text".equals(type)) {
             return textPart((String) map.get("text"));
         }
 
@@ -515,17 +672,23 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         if ("input_image".equals(type) || "image_url".equals(type)) {
             String url = (String) map.get("image_url");
             if (url == null) url = (String) map.get("url");
-            return ProtocolUtils.parseDataUri(url);
+            UnifiedPart part = ProtocolUtils.parseDataUri(url);
+            if (map.get("detail") instanceof String detail) part.setAttributes(Map.of("detail", detail));
+            return part;
         }
 
-        return textPart("");
+        if (type == null || type.isBlank()) {
+            throw new ProtocolException(ErrorCode.INVALID_REQUEST, "content part type is required", paramPath + ".type");
+        }
+        return nativePart(map);
     }
 
     /** 解析 assistant 消息中的 tool_calls */
     @SuppressWarnings("unchecked")
     private List<UnifiedToolCall> parseAssistantToolCalls(List<?> tcList, String paramPath) {
         List<UnifiedToolCall> result = new ArrayList<>();
-        for (Object item : tcList) {
+        for (int i = 0; i < tcList.size(); i++) {
+            Object item = tcList.get(i);
             if (!(item instanceof Map<?, ?> raw)) continue;
             Map<String, Object> tc = toStringMap(raw);
             String tcType = (String) tc.get("type");
@@ -535,7 +698,8 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             call.setId((String) tc.get("id"));
             call.setType("function");
             call.setToolName((String) tc.get("name"));
-            call.setArgumentsJson((String) tc.get("arguments"));
+            call.setArgumentsJson(ToolArguments.text(objectMapper, tc.get("arguments"), ErrorCode.INVALID_REQUEST,
+                    paramPath + "[" + i + "].arguments"));
             result.add(call);
         }
         return result.isEmpty() ? null : result;
@@ -574,6 +738,13 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
                 t.setStrict((Boolean) tool.get("strict"));
                 t.setInputSchema((Map<String, Object>) tool.get("parameters"));
                 result.add(t);
+            } else if (toolType != null && !toolType.isBlank() && !"function".equals(toolType)) {
+                UnifiedTool nativeTool = new UnifiedTool();
+                nativeTool.setType(toolType);
+                nativeTool.setToolCategory("responses_native");
+                result.add(nativeTool);
+            } else {
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "invalid tool declaration", "tools");
             }
         }
         return result;
@@ -583,12 +754,27 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
     private UnifiedToolChoice parseToolChoice(Object toolChoiceObj) {
         if (toolChoiceObj == null) return null;
         if (toolChoiceObj instanceof String str) {
-            if (!Set.of("auto", "none", "required").contains(str)) return null;
+            if (!Set.of("auto", "none", "required").contains(str)) {
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "unsupported tool_choice", "tool_choice");
+            }
             UnifiedToolChoice choice = new UnifiedToolChoice();
             choice.setType(str);
             return choice;
         }
-        return null;
+        if (toolChoiceObj instanceof Map<?, ?> map && "function".equals(map.get("type"))
+                && map.get("name") instanceof String name && !name.isBlank()) {
+            UnifiedToolChoice choice = new UnifiedToolChoice();
+            choice.setType("specific");
+            choice.setToolName(name);
+            return choice;
+        }
+        if (toolChoiceObj instanceof Map<?, ?> map && map.get("type") instanceof String type
+                && !type.isBlank() && !"function".equals(type)) {
+            UnifiedToolChoice choice = new UnifiedToolChoice();
+            choice.setType("responses_native");
+            return choice;
+        }
+        throw new ProtocolException(ErrorCode.INVALID_REQUEST, "unsupported tool_choice", "tool_choice");
     }
 
     /** 解析生成配置（含 reasoning 配置映射） */
@@ -598,6 +784,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         config.setTemperature(req.get("temperature") instanceof Number n ? n.doubleValue() : null);
         config.setTopP(req.get("top_p") instanceof Number n ? n.doubleValue() : null);
         config.setMaxOutputTokens(req.get("max_output_tokens") instanceof Number n ? n.intValue() : null);
+        config.setParallelToolCalls(req.get("parallel_tool_calls") instanceof Boolean parallel ? parallel : null);
 
         // reasoning 配置
         Object reasoningObj = req.get("reasoning");

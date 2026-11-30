@@ -17,6 +17,8 @@ import com.code.aigateway.sdk.model.UnifiedTool;
 import com.code.aigateway.sdk.model.UnifiedToolCall;
 import com.code.aigateway.sdk.model.UnifiedToolChoice;
 import com.code.aigateway.sdk.model.UnifiedUsage;
+import com.code.aigateway.sdk.protocol.StreamRetentionBudget;
+import com.code.aigateway.sdk.protocol.ToolCallSlots;
 import com.code.aigateway.provider.AbstractProviderClient;
 import com.code.aigateway.provider.ProviderType;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -77,7 +79,6 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     @Override
     public Mono<UnifiedResponse> chat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, false);
-        logRequestBodySize(requestBody);
         return withKeyDegradedRetry(request, config -> {
             Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
                     .post()
@@ -103,7 +104,6 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     @Override
     public Flux<UnifiedStreamEvent> streamChat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, true);
-        logRequestBodySize(requestBody);
         AtomicBoolean firstTokenReceived = new AtomicBoolean(false);
 
         return withStreamKeyDegradedRetry(request, config -> {
@@ -128,7 +128,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
 
             return withCircuitBreakerFlux(config.providerName(), request.getModel(), sseFlux)
                     .onErrorMap(this::mapTransportError)
-                    .flatMap(event -> parseStreamEvent(event, state));
+                    .concatMap(event -> parseStreamEvent(event, state));
         }, firstTokenReceived);
     }
 
@@ -381,6 +381,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         if (request.getResponseFormat() != null) {
             body.put("response_format", buildResponseFormat(request.getResponseFormat()));
         }
+        preserveNativeHistory(request, body, "openai-chat", "messages");
         return body;
     }
 
@@ -536,7 +537,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         for (UnifiedToolCall tc : toolCalls) {
             Map<String, Object> function = new LinkedHashMap<>();
             function.put("name", tc.getToolName() != null ? tc.getToolName() : "");
-            function.put("arguments", tc.getArgumentsJson() != null ? tc.getArgumentsJson() : "{}");
+            function.put("arguments", tc.getArgumentsJson());
 
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("id", tc.getId() != null ? tc.getId() : "");
@@ -545,24 +546,6 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             result.add(map);
         }
         return result;
-    }
-
-    private void logRequestBodySize(Map<String, Object> requestBody) {
-        // 日志级别不够时跳过序列化，避免热路径额外开销
-        if (!log.isInfoEnabled()) return;
-        try {
-            byte[] bytes = objectMapper.writeValueAsBytes(requestBody);
-            String sizeStr = String.format("%.1fKB", bytes.length / 1024.0);
-            int toolsCount = 0;
-            Object tools = requestBody.get("tools");
-            if (tools instanceof List<?> list) toolsCount = list.size();
-            log.info("[OpenAI-Request] 请求体大小: {} bytes ({}), tools数量={}", bytes.length, sizeStr, toolsCount);
-            if (bytes.length > 1024 * 1024) {
-                log.warn("[OpenAI-Request] 请求体超过 1MB ({}), 可能超出上游限制", sizeStr);
-            }
-        } catch (JsonProcessingException e) {
-            log.warn("[OpenAI-Request] 序列化请求体失败: {}", e.getMessage());
-        }
     }
 
     private String resolveImageUrl(UnifiedPart part) {
@@ -580,11 +563,24 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     // ==================== 响应解析 ====================
 
     private UnifiedResponse parseChatResponse(JsonNode json) {
+        if (json.hasNonNull("error") && isContextLengthError(json.get("error"))) {
+            throw upstreamEventError(json.get("error"), "context length exceeded");
+        }
         JsonNode choices = json.get("choices");
         if (choices == null || !choices.isArray() || choices.isEmpty()) {
             throw new GatewayException(ErrorCode.PROVIDER_ERROR, "invalid upstream response: choices is empty");
         }
 
+        // Native Chat replay retains additional choices even when the unified response uses the first.
+        for (int choiceIndex = 1; choiceIndex < choices.size(); choiceIndex++) {
+            JsonNode choice = choices.get(choiceIndex);
+            JsonNode calls = choice.path("message").path("tool_calls");
+            for (int i = 0; calls.isArray() && i < calls.size(); i++) {
+                upstreamArguments(calls.get(i).path("function").get("arguments"), true,
+                        !com.code.aigateway.sdk.protocol.GenerationLimits.isIncomplete(choice.path("finish_reason").asText()),
+                        "choices[" + choiceIndex + "].message.tool_calls[" + i + "].function.arguments");
+            }
+        }
         JsonNode firstChoice = choices.get(0);
         JsonNode message = firstChoice.get("message");
         if (message == null || message.isNull() || !message.isObject()) {
@@ -600,7 +596,9 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 call.setId(textOrNull(tc.get("id")));
                 call.setType(textOrNull(tc.get("type")));
                 call.setToolName(tc.path("function").path("name").asText());
-                call.setArgumentsJson(tc.path("function").path("arguments").asText("{}"));
+                call.setArgumentsJson(upstreamArguments(tc.path("function").get("arguments"), true,
+                        !com.code.aigateway.sdk.protocol.GenerationLimits.isIncomplete(firstChoice.path("finish_reason").asText()),
+                        "choices[0].message.tool_calls[" + toolCalls.size() + "].function.arguments"));
                 toolCalls.add(call);
             }
         }
@@ -644,6 +642,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         response.setModel(textOrNull(json.get("model")));
         response.setProvider("openai");
         response.setCreated(longOrNull(json.get("created")));
+        response.setNativePayload(json);
         response.setFinishReason(textOrNull(firstChoice.get("finish_reason")));
         response.setServiceTier(textOrNull(json.get("service_tier")));
         response.setSystemFingerprint(textOrNull(json.get("system_fingerprint")));
@@ -684,7 +683,9 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         }
 
         if (chunk.has("error")) {
-            return Flux.error(new GatewayException(ErrorCode.PROVIDER_ERROR, "provider stream failed"));
+            JsonNode error = chunk.path("error");
+            return Flux.error(isContextLengthError(error) ? upstreamEventError(error, "context length exceeded")
+                    : new GatewayException(ErrorCode.PROVIDER_ERROR, "provider stream failed"));
         }
 
         JsonNode usageNode = chunk.get("usage");
@@ -729,7 +730,8 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             // 解析 tool_calls delta
             if (delta.has("tool_calls") && delta.get("tool_calls").isArray()) {
                 for (JsonNode tcDelta : delta.get("tool_calls")) {
-                    int toolIndex = tcDelta.has("index") ? tcDelta.get("index").asInt() : 0;
+                    Integer inputIndex = toolSlot(tcDelta.get("index"));
+                    String callId = textOrNull(tcDelta.get("id"));
                     JsonNode fn = tcDelta.path("function");
 
                     // tool_call 开始（含非空 name 和 id）
@@ -737,10 +739,12 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                     // 需检查 name 非空，避免将增量误判为新的 tool_call 开始
                     String toolName = fn.has("name") ? fn.path("name").asText() : "";
                     if (!toolName.isEmpty()) {
+                        int toolIndex = state.slots(index).open(null, callId, inputIndex);
                         log.info("[OpenAI-Stream] 检测到 tool_call 开始: toolIndex={}, id={}, name={}",
                                 toolIndex, textOrNull(tcDelta.get("id")), toolName);
                         UnifiedStreamEvent tcEvent = new UnifiedStreamEvent();
                         tcEvent.setType("tool_call");
+                        tcEvent.setChoiceIndex(index);
                         tcEvent.setOutputIndex(toolIndex);
                         tcEvent.setToolCallId(textOrNull(tcDelta.get("id")));
                         tcEvent.setToolName(toolName);
@@ -750,6 +754,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                         if (fn.has("arguments") && !fn.path("arguments").asText().isEmpty()) {
                             UnifiedStreamEvent argEvent = new UnifiedStreamEvent();
                             argEvent.setType("tool_call_delta");
+                            argEvent.setChoiceIndex(index);
                             argEvent.setOutputIndex(toolIndex);
                             argEvent.setToolCallId(textOrNull(tcDelta.get("id")));
                             argEvent.setArgumentsDelta(fn.path("arguments").asText());
@@ -760,8 +765,9 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                     else if (fn.has("arguments")) {
                         UnifiedStreamEvent tcEvent = new UnifiedStreamEvent();
                         tcEvent.setType("tool_call_delta");
-                        tcEvent.setOutputIndex(toolIndex);
-                        tcEvent.setToolCallId(textOrNull(tcDelta.get("id")));
+                        tcEvent.setChoiceIndex(index);
+                        tcEvent.setOutputIndex(state.slots(index).resolve(null, callId, inputIndex));
+                        tcEvent.setToolCallId(callId);
                         tcEvent.setArgumentsDelta(fn.path("arguments").asText());
                         events.add(tcEvent);
                     }
@@ -793,6 +799,16 @@ public class OpenAiProviderClient extends AbstractProviderClient {
      * 流式解析状态：捕获 usage-only chunk 的 usage 数据供后续使用
      */
     private static class StreamState {
+        private final StreamRetentionBudget budget = new StreamRetentionBudget();
+        private final Map<Integer, ToolCallSlots> choices = new java.util.HashMap<>();
+
+        /** Chat tool slots are relative to one choice. */
+        ToolCallSlots slots(int choice) {
+            return choices.computeIfAbsent(choice, ignored -> {
+                budget.reserveEntry();
+                return new ToolCallSlots(budget);
+            });
+        }
         /** 从 usage-only chunk（choices:[]）捕获的 usage */
         UnifiedUsage pendingUsage;
     }

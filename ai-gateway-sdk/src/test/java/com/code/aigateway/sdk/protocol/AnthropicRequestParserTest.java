@@ -141,6 +141,20 @@ class AnthropicRequestParserTest {
             UnifiedRequest result = parser.parse(req);
             assertThat(result.getMessages().get(0).getParts().get(0).getText()).isEqualTo("result text");
         }
+
+        @Test
+        void toolResultPrecedesUserTextAndKeepsMediaAndError() {
+            var resultBlock = Map.of("type", "tool_result", "tool_use_id", "a", "is_error", true, "content",
+                    List.of(Map.of("type", "text", "text", "partial"),
+                            Map.of("type", "image", "source", Map.of("type", "base64", "media_type", "image/png", "data", "YQ=="))));
+            var req = Map.of("model", "claude", "messages", List.of(Map.of("role", "user", "content",
+                    List.of(resultBlock, Map.of("type", "text", "text", "continue")))));
+            var messages = parser.parse(req).getMessages();
+            assertThat(messages).extracting(UnifiedMessage::getRole).containsExactly("tool", "user");
+            assertThat(messages.getFirst().getToolResultError()).isTrue();
+            assertThat(messages.getFirst().getParts()).hasSize(2);
+            assertThat(messages.getFirst().getParts().get(1).getBase64Data()).isEqualTo("YQ==");
+        }
     }
 
     @Nested

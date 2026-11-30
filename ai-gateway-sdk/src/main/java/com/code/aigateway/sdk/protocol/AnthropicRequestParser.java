@@ -37,6 +37,10 @@ class AnthropicRequestParser {
     UnifiedRequest parse(Object rawRequest) {
         Objects.requireNonNull(rawRequest, "rawRequest must not be null");
         Map<String, Object> req = ProtocolUtils.toMap(objectMapper, rawRequest, "rawRequest");
+        if (req.get("container") != null) {
+            throw new ProtocolException(ErrorCode.CAPABILITY_NOT_SUPPORTED,
+                    "This gateway cannot bind the execution container to its original upstream account", "container");
+        }
 
         UnifiedRequest unified = new UnifiedRequest();
         unified.setRequestProtocol("anthropic");
@@ -56,6 +60,16 @@ class AnthropicRequestParser {
         // 解析工具定义和工具选择
         unified.setTools(parseTools(req.get("tools")));
         unified.setToolChoice(parseToolChoice(req.get("tool_choice")));
+        // 缓存断点只交给原协议；其他上游读取统一的工具和完整提示内容。
+        Map<String, Object> nativeFields = new LinkedHashMap<>();
+        if (req.get("cache_control") instanceof Map<?, ?> control) {
+            nativeFields.put("cache_control", control);
+        }
+        if (req.get("tools") instanceof List<?> tools) {
+            nativeFields.put("tools", tools);
+        }
+        if (unified.anthropicServerToolParam() != null) nativeFields.put("messages", messages);
+        unified.setNativeHistory(nativeFields);
 
         // 解析 output_config.format（JSON Schema 输出）
         if (req.get("output_config") instanceof Map<?, ?> outputConfig) {
@@ -107,9 +121,18 @@ class AnthropicRequestParser {
         List<UnifiedToolCall> toolCalls = new ArrayList<>();
         List<UnifiedPart> parts = new ArrayList<>();
 
-        for (Map<String, Object> block : blocks) {
+        for (int blockIndex = 0; blockIndex < blocks.size(); blockIndex++) {
+            Map<String, Object> block = blocks.get(blockIndex);
             String type = (String) block.get("type");
-            if ("text".equals(type)) {
+            if ("server_tool_use".equals(type) || type != null && type.endsWith("_tool_result")
+                    || "text".equals(type) && block.get("citations") instanceof List<?> citations
+                    && citations.stream().anyMatch(c -> c instanceof Map<?, ?> entry
+                    && "web_search_result_location".equals(entry.get("type")))) {
+                UnifiedPart part = new UnifiedPart();
+                part.setType("anthropic_server_history");
+                part.setAttributes(block);
+                parts.add(part);
+            } else if ("text".equals(type)) {
                 if (block.get("text") instanceof String text) {
                     UnifiedPart part = ProtocolUtils.textPart(text);
                     attachCacheControl(block, part);
@@ -121,9 +144,10 @@ class AnthropicRequestParser {
                 part.setType("thinking");
                 part.setText(block.get("thinking") instanceof String thinking ? thinking : (String) block.get("text"));
                 // 保留 signature 和原始类型信息
-                if (block.containsKey("signature")) {
+                if (block.containsKey("signature") || "redacted_thinking".equals(type)) {
                     Map<String, Object> attributes = new LinkedHashMap<>();
-                    attributes.put("signature", block.get("signature"));
+                    if (block.containsKey("signature")) attributes.put("signature", block.get("signature"));
+                    if (block.containsKey("data")) attributes.put("data", block.get("data"));
                     attributes.put("anthropic_type", type);
                     part.setAttributes(attributes);
                 }
@@ -135,8 +159,8 @@ class AnthropicRequestParser {
                 toolCall.setType("function");
                 toolCall.setToolName((String) block.get("name"));
                 // input 是 Object，序列化为 JSON string
-                Object input = block.get("input");
-                toolCall.setArgumentsJson(input != null ? ProtocolUtils.stringify(objectMapper, input) : "{}");
+                toolCall.setArgumentsJson(ToolArguments.object(objectMapper, block.get("input"), ErrorCode.INVALID_REQUEST,
+                        paramPath + ".content[" + blockIndex + "].input"));
                 toolCalls.add(toolCall);
             }
         }
@@ -180,28 +204,14 @@ class AnthropicRequestParser {
                 UnifiedMessage toolMsg = new UnifiedMessage();
                 toolMsg.setRole("tool");
                 toolMsg.setToolCallId((String) block.get("tool_use_id"));
-
-                // content 可能是字符串或数组
-                Object content = block.get("content");
-                String text = "";
-                if (content instanceof String s) {
-                    text = s;
-                } else if (content instanceof List<?> contentParts) {
-                    StringBuilder sb = new StringBuilder();
-                    for (Object partObj : contentParts) {
-                        if (partObj instanceof Map<?, ?> pm && "text".equals(pm.get("type"))) {
-                            sb.append(pm.get("text"));
-                        }
-                    }
-                    text = sb.toString();
-                }
-
-                toolMsg.setParts(List.of(ProtocolUtils.textPart(text)));
+                if (block.get("is_error") instanceof Boolean error) toolMsg.setToolResultError(error);
+                toolMsg.setParts(parseToolResultParts(block.get("content"), paramPath));
                 toolResults.add(toolMsg);
             }
         }
 
-        // 先添加文本 user 消息
+        // A tool result must immediately follow the assistant's tool call.
+        result.addAll(toolResults);
         if (!parts.isEmpty()) {
             UnifiedMessage textMsg = new UnifiedMessage();
             textMsg.setRole("user");
@@ -209,8 +219,24 @@ class AnthropicRequestParser {
             result.add(textMsg);
         }
 
-        // tool_result 消息（role=tool）
-        result.addAll(toolResults);
+    }
+
+    /** Preserve the ordered text and image blocks returned by a tool. */
+    private List<UnifiedPart> parseToolResultParts(Object content, String paramPath) {
+        List<UnifiedPart> parts = new ArrayList<>();
+        for (Map<String, Object> block : parseContentBlocks(content, paramPath)) {
+            UnifiedPart part;
+            if ("text".equals(block.get("type")) && block.get("text") instanceof String text) {
+                part = ProtocolUtils.textPart(text);
+            } else if ("image".equals(block.get("type"))) {
+                part = parseAnthropicImage(block);
+            } else {
+                throw new ProtocolException(ErrorCode.CAPABILITY_NOT_SUPPORTED, "Unsupported tool_result content block", paramPath + ".content");
+            }
+            attachCacheControl(block, part);
+            parts.add(part);
+        }
+        return parts;
     }
 
     // ===================== 内容块与字段解析 =====================
@@ -344,6 +370,9 @@ class AnthropicRequestParser {
                 t.setToolCategory("server_web_search");
             } else if (toolType != null && toolType.startsWith("code_execution_")) {
                 t.setToolCategory("server_code_execution");
+            } else if (toolType != null && !"custom".equals(toolType)) {
+                // Preserve the native declaration, including options newer than the gateway.
+                t.setToolCategory("anthropic_native");
             } else {
                 t.setToolCategory("custom");
             }

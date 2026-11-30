@@ -68,6 +68,11 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         List<UnifiedPart> thinkingParts = response.collectThinkingParts();
         for (UnifiedPart thinkingPart : thinkingParts) {
             Map<String, Object> block = new LinkedHashMap<>();
+            if (thinkingPart.getAttributes() != null && "redacted_thinking".equals(thinkingPart.getAttributes().get("anthropic_type"))
+                    && thinkingPart.getAttributes().get("data") instanceof String data) {
+                contentBlocks.add(Map.of("type", "redacted_thinking", "data", data));
+                continue;
+            }
             block.put("type", "thinking");
             block.put("thinking", thinkingPart.getText() != null ? thinkingPart.getText() : "");
             // 保留 signature 属性（扩展思维功能需要）
@@ -87,7 +92,8 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         }
 
         // 工具调用：将 argumentsJson 解析为 Object
-        List<UnifiedToolCall> toolCalls = response.collectToolCalls();
+        List<UnifiedToolCall> toolCalls = GenerationLimits.isIncomplete(response.getFinishReason())
+                ? List.of() : response.collectToolCalls();
         for (UnifiedToolCall toolCall : toolCalls) {
             Map<String, Object> block = new LinkedHashMap<>();
             block.put("type", "tool_use");
@@ -149,6 +155,12 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
 
     @Override
     public List<EncodedEvent> encodeStreamEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        if (event.getMetadata() != null && event.getMetadata().get("anthropic_event") instanceof String name
+                && event.getMetadata().get("anthropic_data") instanceof String data) {
+            if ("message_start".equals(name)) ctx.setMessageStartSent(true);
+            if ("message_stop".equals(name)) ctx.setNativeAnthropicStopSent(true);
+            return List.of(EncodedEvent.named(name, data));
+        }
         // 首个事件到达时，先生成 message_start（若尚未发送）
         List<EncodedEvent> events = new ArrayList<>();
         if (!ctx.isMessageStartSent()) {
@@ -166,34 +178,50 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             return events;
         }
         if ("done".equals(event.getType())) {
+            boolean complete = !GenerationLimits.isIncomplete(event.getFinishReason());
+            for (UnifiedStreamEvent pending : ctx.anthropicTools.finish(objectMapper, complete)) {
+                encodeBlock(pending, ctx, events);
+            }
             events.addAll(encodeDoneEvent(event, ctx));
             return events;
         }
+        if (!ctx.anthropicTools.defer(event)) encodeBlock(event, ctx, events);
+        return events;
+    }
+
+    /** Encode a content event after parallel tool calls have been sequenced. */
+    private void encodeBlock(UnifiedStreamEvent event, StreamEncodeContext ctx, List<EncodedEvent> events) {
         if ("text_delta".equals(event.getType())) {
             events.addAll(encodeTextDeltaEvent(event, ctx));
-            return events;
+            return;
         }
         if ("thinking_delta".equals(event.getType())) {
             events.addAll(encodeThinkingDeltaEvent(event, ctx));
-            return events;
+            return;
         }
         if ("tool_call".equals(event.getType())) {
             events.addAll(encodeToolCallEvent(event, ctx));
-            return events;
+            return;
         }
         if ("tool_call_delta".equals(event.getType())) {
             events.addAll(encodeToolCallDeltaEvent(event, ctx));
-            return events;
+            return;
+        }
+        if ("signature_delta".equals(event.getType())) {
+            if (!"thinking".equals(ctx.getOpenBlockType())) {
+                events.addAll(encodeThinkingDeltaEvent(UnifiedStreamEvent.thinkingDelta(""), ctx));
+            }
+            events.add(EncodedEvent.named("content_block_delta", ctx.toJson(Map.of("type", "content_block_delta",
+                    "index", ctx.getOpenBlockIndex(), "delta", event.getContentBlock()))));
         }
         if (UnifiedStreamEvent.TYPE_CONTENT_BLOCK.equals(event.getType())) {
             events.addAll(encodeContentBlockEvent(event, ctx));
-            return events;
         }
-        return events;
     }
 
     @Override
     public List<EncodedEvent> terminalStreamEvents(StreamEncodeContext ctx) {
+        if (ctx.isNativeAnthropicStopSent()) return List.of();
         List<EncodedEvent> events = new ArrayList<>();
         // 兜底：done 已处理但 message_delta 尚未发出（usage 从未到达），补发 message_delta
         if (ctx.isDoneProcessed() && !ctx.isOutputTokensSent()) {
@@ -232,7 +260,7 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED -> "invalid_request_error";
             case AUTH_FAILED, PROVIDER_AUTH_ERROR -> "authentication_error";
             case RATE_LIMITED, PROVIDER_RATE_LIMIT -> "rate_limit_error";
-            case PROVIDER_BAD_REQUEST -> "invalid_request_error";
+            case PROVIDER_BAD_REQUEST, CONTEXT_LENGTH_EXCEEDED -> "invalid_request_error";
             case PROVIDER_RESOURCE_NOT_FOUND, PROVIDER_NOT_FOUND -> "not_found_error";
             case PROVIDER_TIMEOUT -> "api_error";
             case PROVIDER_CIRCUIT_OPEN, PROVIDER_DISABLED -> "api_error";
@@ -394,6 +422,7 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         contentBlock.put("type", "tool_use");
         contentBlock.put("id", event.getToolCallId());
         contentBlock.put("name", event.getToolName());
+        contentBlock.put("input", Map.of());
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("type", "content_block_start");

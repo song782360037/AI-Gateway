@@ -3,7 +3,10 @@ package com.code.aigateway.core.service;
 import com.code.aigateway.api.request.OpenAiChatCompletionRequest;
 import com.code.aigateway.core.capability.CapabilityChecker;
 import com.code.aigateway.sdk.model.UnifiedStreamEvent;
+import com.code.aigateway.sdk.model.UnifiedUsage;
 import com.code.aigateway.core.protocol.OpenAiChatProtocolAdapter;
+import com.code.aigateway.core.protocol.OpenAiResponsesProtocolAdapter;
+import com.code.aigateway.core.protocol.GeminiProtocolAdapter;
 import com.code.aigateway.core.resilience.FailoverStrategy;
 import com.code.aigateway.core.router.ModelRouter;
 import com.code.aigateway.core.router.RouteResult;
@@ -17,6 +20,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.http.codec.ServerSentEvent;
 import reactor.core.publisher.Flux;
@@ -24,9 +30,11 @@ import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -70,6 +78,21 @@ class ChatGatewayServiceStreamSseTest {
                 objectMapper);
 
         Mockito.when(providerClientFactory.getClient(ProviderType.OPENAI)).thenReturn(providerClient);
+    }
+
+    @Test
+    void cleanEofAfterPartialContentIsAnError() {
+        var request = buildRequest();
+        var context = buildStatsContext(request);
+        Mockito.when(modelRouter.routeAll(Mockito.any())).thenReturn(List.of(buildRouteResult()));
+        Mockito.when(providerClient.streamChat(Mockito.any())).thenReturn(Flux.just(UnifiedStreamEvent.textDelta("partial")));
+        StepVerifier.create(streamChat(request, context))
+                .assertNext(event -> assertTextChunk(event, "partial", "gpt-5.4"))
+                .assertNext(event -> assertTrue(parseJson(event.data()).has("error")))
+                .assertNext(event -> assertEquals("[DONE]", event.data()))
+                .verifyComplete();
+        Mockito.verify(requestStatsCollector).collectError(Mockito.eq(context), Mockito.any());
+        Mockito.verify(requestStatsCollector, Mockito.never()).collectStreamSuccess(Mockito.any(), Mockito.any());
     }
 
     @Test
@@ -228,7 +251,126 @@ class ChatGatewayServiceStreamSseTest {
                 .thenCancel()
                 .verify();
 
+        Mockito.verify(requestStatsCollector).collectStreamSuccess(Mockito.eq(context), Mockito.isNull());
         Mockito.verify(requestStatsCollector, Mockito.never()).collectStreamCancelled(Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    void retentionFailureCancelsUpstreamAndRecordsOneError() {
+        var context = buildStatsContext(buildRequest());
+        var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        var part = UnifiedStreamEvent.toolCallDelta(0, "x".repeat(64 * 1024));
+        var upstream = Flux.concat(Flux.just(UnifiedStreamEvent.toolCall("a", "lookup", 0)),
+                Flux.just(part).repeat(64), Flux.<UnifiedStreamEvent>never());
+        Mockito.when(modelRouter.routeAll(Mockito.any())).thenReturn(List.of(buildRouteResult()));
+        Mockito.when(providerClient.streamChat(Mockito.any())).thenReturn(upstream.doOnCancel(() -> cancelled.set(true)));
+        var adapter = new GeminiProtocolAdapter(objectMapper, new com.code.aigateway.sdk.protocol.GeminiProtocolAdapter(objectMapper));
+        var request = Map.of("model", "gpt-5", "contents", List.of(Map.of("role", "user", "parts", List.of(Map.of("text", "hi")))));
+        var stream = chatGatewayService.streamChat(request, adapter, context).cast(ServerSentEvent.class);
+        StepVerifier.create(stream)
+                .assertNext(frame -> assertTrue(((String) frame.data()).contains("retention limit")))
+                .verifyComplete();
+        assertTrue(cancelled.get());
+        Mockito.verify(requestStatsCollector).collectError(Mockito.eq(context), Mockito.any());
+        Mockito.verify(requestStatsCollector, Mockito.never()).collectStreamSuccess(Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    void responsesCancelWhileWaitingForTrailingUsageRecordsCancelled() {
+        Sinks.Many<UnifiedStreamEvent> sink = Sinks.many().unicast().onBackpressureBuffer();
+        UnifiedUsage usage = new UnifiedUsage();
+        RequestStatsContext context = buildStatsContext(buildRequest());
+        Mockito.when(modelRouter.routeAll(Mockito.any())).thenReturn(List.of(buildRouteResult()));
+        Mockito.when(providerClient.streamChat(Mockito.any())).thenReturn(sink.asFlux());
+        var adapter = new OpenAiResponsesProtocolAdapter(objectMapper,
+                new com.code.aigateway.sdk.protocol.OpenAiResponsesProtocolAdapter(objectMapper));
+        var flux = chatGatewayService.streamChat(Map.of("model", "gpt-5", "input", "hi", "stream", true), adapter, context);
+
+        StepVerifier.create(flux)
+                .then(() -> sink.emitNext(UnifiedStreamEvent.done("stop", usage), Sinks.EmitFailureHandler.FAIL_FAST))
+                .thenCancel()
+                .verify();
+
+        Mockito.verify(requestStatsCollector).collectStreamCancelled(context, usage);
+        Mockito.verify(requestStatsCollector, Mockito.never()).collectStreamSuccess(Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    void responsesCancelOnCompletedFrameRecordsSuccess() {
+        UnifiedUsage usage = new UnifiedUsage();
+        RequestStatsContext context = buildStatsContext(buildRequest());
+        Mockito.when(modelRouter.routeAll(Mockito.any())).thenReturn(List.of(buildRouteResult()));
+        Mockito.when(providerClient.streamChat(Mockito.any())).thenReturn(Flux.just(UnifiedStreamEvent.done("stop", usage)));
+        var adapter = new OpenAiResponsesProtocolAdapter(objectMapper,
+                new com.code.aigateway.sdk.protocol.OpenAiResponsesProtocolAdapter(objectMapper));
+        var flux = chatGatewayService.streamChat(Map.of("model", "gpt-5", "input", "hi", "stream", true), adapter, context)
+                .cast(ServerSentEvent.class)
+                .takeUntil(frame -> "response.completed".equals(frame.event()));
+
+        StepVerifier.create(flux)
+                .assertNext(frame -> assertEquals("response.created", frame.event()))
+                .assertNext(frame -> assertEquals("response.in_progress", frame.event()))
+                .assertNext(frame -> assertEquals("response.completed", frame.event()))
+                .verifyComplete();
+
+        Mockito.verify(requestStatsCollector).collectStreamSuccess(context, usage);
+        Mockito.verify(requestStatsCollector, Mockito.never()).collectStreamCancelled(Mockito.any(), Mockito.any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(booleans = {false, true})
+    void chatEmitsOneOptionalUsageChunkBeforeDone(Boolean includeUsage) {
+        var request = buildRequest();
+        if (includeUsage != null) request.setStreamOptions(Map.of("include_usage", includeUsage));
+        var context = buildStatsContext(request);
+        UnifiedUsage usage = new UnifiedUsage();
+        usage.setTotalTokens(37);
+        Mockito.when(modelRouter.routeAll(Mockito.any())).thenReturn(List.of(buildRouteResult()));
+        Mockito.when(providerClient.streamChat(Mockito.any())).thenReturn(streamWithTrailingUsage(usage));
+
+        var steps = StepVerifier.create(streamChat(request, context))
+                .assertNext(frame -> {
+                    assertDoneChunk(frame);
+                    JsonNode chunk = parseJson(frame.data());
+                    if (Boolean.TRUE.equals(includeUsage)) assertTrue(chunk.path("usage").isNull());
+                    else assertFalse(chunk.has("usage"));
+                });
+        if (Boolean.TRUE.equals(includeUsage)) {
+            steps.assertNext(frame -> {
+                JsonNode chunk = parseJson(frame.data());
+                assertTrue(chunk.path("choices").isArray() && chunk.path("choices").isEmpty());
+                assertEquals(37, chunk.at("/usage/total_tokens").asInt());
+            });
+        }
+        steps.assertNext(frame -> assertEquals("[DONE]", frame.data())).verifyComplete();
+        Mockito.verify(requestStatsCollector).collectStreamSuccess(context, usage);
+    }
+
+    @Test
+    void geminiReportsTrailingUsageInFinishChunk() {
+        UnifiedUsage usage = new UnifiedUsage();
+        usage.setTotalTokens(37);
+        Mockito.when(modelRouter.routeAll(Mockito.any())).thenReturn(List.of(buildRouteResult()));
+        Mockito.when(providerClient.streamChat(Mockito.any())).thenReturn(streamWithTrailingUsage(usage));
+        var adapter = new GeminiProtocolAdapter(objectMapper, new com.code.aigateway.sdk.protocol.GeminiProtocolAdapter(objectMapper));
+        var request = Map.of("model", "gpt-5", "contents", List.of(Map.of("role", "user", "parts", List.of(Map.of("text", "hi")))));
+        var flux = chatGatewayService.streamChat(request, adapter, buildStatsContext(buildRequest())).cast(ServerSentEvent.class);
+
+        StepVerifier.create(flux)
+                .assertNext(frame -> {
+                    JsonNode chunk = parseJson((String) frame.data());
+                    assertEquals("STOP", chunk.at("/candidates/0/finishReason").asText());
+                    assertEquals(37, chunk.at("/usageMetadata/totalTokenCount").asInt());
+                }).verifyComplete();
+    }
+
+    /** Supplies provisional usage on finish, then the upstream's final accounting. */
+    private Flux<UnifiedStreamEvent> streamWithTrailingUsage(UnifiedUsage finalUsage) {
+        var trailer = new UnifiedStreamEvent();
+        trailer.setType(UnifiedStreamEvent.TYPE_USAGE_ONLY);
+        trailer.setUsage(finalUsage);
+        return Flux.just(UnifiedStreamEvent.done("stop", new UnifiedUsage()), trailer);
     }
 
     @Test

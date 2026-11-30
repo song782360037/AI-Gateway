@@ -77,8 +77,11 @@ public class GeminiController {
             context.setRequestInfo(request);
         }
 
-        // Gemini 流式不是 SSE，取 ServerSentEvent 的 data 部分作为 NDJSON 行
-        Flux<String> flux = chatGatewayService.streamChat(request, protocolAdapter, context)
+        Flux<?> events = chatGatewayService.streamChat(request, protocolAdapter, context);
+        if ("sse".equalsIgnoreCase(exchange.getRequest().getQueryParams().getFirst("alt"))) {
+            return Mono.just(ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(events));
+        }
+        Flux<String> flux = events
                 .map(e -> {
                     if (e instanceof org.springframework.http.codec.ServerSentEvent<?> sse) {
                         Object d = sse.data();
@@ -86,7 +89,8 @@ public class GeminiController {
                     }
                     return e != null ? e.toString() : null;
                 })
-                .filter(data -> data != null && !data.isEmpty());
+                .filter(data -> data != null && !data.isEmpty())
+                .map(data -> data + "\n");
 
         return Mono.just(ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_NDJSON)

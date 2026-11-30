@@ -11,6 +11,9 @@ import lombok.Data;
 @Data
 public class UnifiedToolCall {
 
+    /** Opaque Gemini signature belonging to this exact function-call part. */
+    private String thoughtSignature;
+
     /** 工具调用 ID */
     private String id;
 

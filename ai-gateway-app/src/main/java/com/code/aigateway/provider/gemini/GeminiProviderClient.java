@@ -18,6 +18,7 @@ import com.code.aigateway.sdk.model.UnifiedToolChoice;
 import com.code.aigateway.sdk.model.UnifiedUsage;
 import com.code.aigateway.provider.AbstractProviderClient;
 import com.code.aigateway.provider.ProviderType;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -84,9 +86,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
      */
     @Override
     protected WebClient buildWebClient(ProviderRuntimeConfig config, String correlationId) {
-        WebClient.Builder builder = WebClient.builder()
-                .clientConnector(httpConnector)
-                .baseUrl(config.baseUrl());
+        WebClient.Builder builder = providerWebClientBuilder(config);
         // 先设置自定义请求头（优先级最低）
         com.code.aigateway.common.util.CustomHeaderUtils.applyCustomHeaders(builder, config.customHeaders(), "Provider客户端");
         // 再设置认证头（优先级最高，不可被自定义头覆盖）
@@ -129,6 +129,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
         AtomicBoolean firstTokenReceived = new AtomicBoolean(false);
 
         return withStreamKeyDegradedRetry(request, config -> {
+            AtomicInteger nextToolIndex = new AtomicInteger();
             // Gemini 流式通过 ?alt=sse 返回 SSE 格式数据
             Flux<ServerSentEvent<String>> sseFlux = buildWebClient(config, extractCorrelationId(request))
                     .post()
@@ -149,7 +150,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
             return withCircuitBreakerFlux(config.providerName(), request.getModel(), sseFlux)
                     .onErrorMap(this::mapTransportError)
                     .filter(event -> event.data() != null && !event.data().isBlank())
-                    .flatMap(event -> parseStreamChunks(event.data()));
+                    .concatMap(event -> parseStreamChunks(event.data(), nextToolIndex));
         }, firstTokenReceived);
     }
 
@@ -186,7 +187,8 @@ public class GeminiProviderClient extends AbstractProviderClient {
         if (request.getTools() != null && !request.getTools().isEmpty()) {
             Map<String, Object> toolsMap = buildTools(request.getTools());
             if (!toolsMap.isEmpty()) {
-                body.put("tools", toolsMap);
+                body.put("tools", toolsMap.entrySet().stream()
+                        .map(entry -> Map.of(entry.getKey(), entry.getValue())).toList());
             }
         }
         if (request.getToolChoice() != null) {
@@ -199,10 +201,8 @@ public class GeminiProviderClient extends AbstractProviderClient {
             if (request.getMetadata().get("safetySettings") instanceof List<?> safetyList && !safetyList.isEmpty()) {
                 body.put("safetySettings", safetyList);
             }
-            if (request.getMetadata().get("cachedContent") instanceof String cached && !cached.isBlank()) {
-                body.put("cachedContent", cached);
-            }
         }
+        preserveNativeHistory(request, body, "gemini", "contents", "systemInstruction");
         return body;
     }
 
@@ -216,11 +216,27 @@ public class GeminiProviderClient extends AbstractProviderClient {
         }
 
         List<Map<String, Object>> contents = new ArrayList<>();
+        Map<String, String> callNames = new LinkedHashMap<>();
+        List<Map<String, Object>> results = null;
         for (UnifiedMessage msg : request.getMessages()) {
+            if (!"tool".equals(msg.getRole())) results = null;
             switch (msg.getRole()) {
                 case "user" -> contents.add(buildContentBlock("user", msg));
-                case "assistant" -> contents.add(buildContentBlock("model", msg));
-                case "tool" -> contents.add(buildFunctionResponse(msg));
+                case "assistant" -> {
+                    contents.add(buildContentBlock("model", msg));
+                    if (msg.getToolCalls() != null) {
+                        for (UnifiedToolCall call : msg.getToolCalls()) {
+                            if (call.getId() != null) callNames.put(call.getId(), call.getToolName());
+                        }
+                    }
+                }
+                case "tool" -> {
+                    if (results == null) {
+                        results = new ArrayList<>();
+                        contents.add(Map.of("role", "user", "parts", results));
+                    }
+                    results.add(buildFunctionResponse(msg, callNames, "gemini".equals(request.getRequestProtocol())));
+                }
                 default -> log.warn("[Gemini] 忽略不支持的角色: {}", msg.getRole());
             }
         }
@@ -239,6 +255,15 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 if ("text".equals(part.getType()) && part.getText() != null && !part.getText().isEmpty()) {
                     parts.add(Map.of("text", part.getText()));
                 }
+                if ("thinking".equals(part.getType())) {
+                    Map<String, Object> thought = new LinkedHashMap<>();
+                    thought.put("thought", true);
+                    thought.put("text", part.getText() == null ? "" : part.getText());
+                    if (part.getAttributes() != null && part.getAttributes().get("thoughtSignature") != null) {
+                        thought.put("thoughtSignature", part.getAttributes().get("thoughtSignature"));
+                    }
+                    parts.add(thought);
+                }
                 if ("image".equals(part.getType())) {
                     parts.add(buildImagePart(part));
                 }
@@ -251,7 +276,11 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 Map<String, Object> functionCall = new LinkedHashMap<>();
                 functionCall.put("name", tc.getToolName());
                 functionCall.put("args", parseJsonArgs(tc.getArgumentsJson()));
-                parts.add(Map.of("functionCall", functionCall));
+                if (tc.getId() != null) functionCall.put("id", tc.getId());
+                Map<String, Object> part = new LinkedHashMap<>();
+                part.put("functionCall", functionCall);
+                if (tc.getThoughtSignature() != null) part.put("thoughtSignature", tc.getThoughtSignature());
+                parts.add(part);
             }
         }
 
@@ -265,25 +294,23 @@ public class GeminiProviderClient extends AbstractProviderClient {
     /**
      * 构建 functionResponse 块（tool 角色映射）
      */
-    private Map<String, Object> buildFunctionResponse(UnifiedMessage msg) {
+    private Map<String, Object> buildFunctionResponse(UnifiedMessage msg, Map<String, String> callNames, boolean nativeInput) {
         String text = extractTextContent(msg);
-        // Gemini functionResponse 需要 name 和 response 对象
-        Map<String, Object> response = new LinkedHashMap<>();
-        if (text != null && !text.isEmpty()) {
-            response.put("result", text);
-        } else {
-            response.put("result", "");
+        String name = msg.getToolName() != null ? msg.getToolName() : callNames.get(msg.getToolCallId());
+        if (name == null || name.isBlank()) {
+            throw new GatewayException(ErrorCode.INVALID_REQUEST, "missing function name for tool result");
         }
-
-        return Map.of(
-                "role", "user",
-                "parts", List.of(Map.of(
-                        "functionResponse", Map.of(
-                                "name", msg.getToolName() != null ? msg.getToolName() : "",
-                                "response", response
-                        )
-                ))
-        );
+        Map<String, Object> function = new LinkedHashMap<>();
+        function.put("name", name);
+        if (msg.getToolCallId() != null) function.put("id", msg.getToolCallId());
+        String resultKey = Boolean.TRUE.equals(msg.getToolResultError()) ? "error" : "result";
+        function.put("response", nativeInput ? parseJsonArgs(text) : Map.of(resultKey, text == null ? "" : text));
+        if (msg.getParts() != null) {
+            List<Map<String, Object>> media = msg.getParts().stream().filter(part -> "image".equals(part.getType()))
+                    .map(this::buildImagePart).toList();
+            if (!media.isEmpty()) function.put("parts", media);
+        }
+        return Map.of("functionResponse", function);
     }
 
     private Map<String, Object> buildImagePart(UnifiedPart part) {
@@ -318,6 +345,9 @@ public class GeminiProviderClient extends AbstractProviderClient {
             }
             if (request.getGenerationConfig().getTopP() != null) {
                 config.put("topP", request.getGenerationConfig().getTopP());
+            }
+            if (request.getGenerationConfig().getTopK() != null) {
+                config.put("topK", request.getGenerationConfig().getTopK());
             }
             if (request.getGenerationConfig().getMaxOutputTokens() != null) {
                 config.put("maxOutputTokens", request.getGenerationConfig().getMaxOutputTokens());
@@ -435,6 +465,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
     private UnifiedResponse parseResponse(JsonNode json, String requestModel) {
         JsonNode error = json.get("error");
         if (error != null && !error.isNull()) {
+            if (isContextLengthError(error)) throw upstreamEventError(error, "context length exceeded");
             throw new GatewayException(ErrorCode.PROVIDER_ERROR,
                     "Gemini error: " + error.path("message").asText("unknown"));
         }
@@ -450,7 +481,19 @@ public class GeminiProviderClient extends AbstractProviderClient {
             throw new GatewayException(ErrorCode.PROVIDER_ERROR, "Gemini response: no candidates");
         }
 
-        return parseCandidate(candidates.get(0), json, requestModel);
+        // Validate further candidates as well because native replay retains their tool calls.
+        for (int candidateIndex = 1; candidateIndex < candidates.size(); candidateIndex++) {
+            JsonNode candidate = candidates.get(candidateIndex);
+            JsonNode parts = candidate.path("content").path("parts");
+            for (int i = 0; parts.isArray() && i < parts.size(); i++) {
+                JsonNode fc = parts.get(i).get("functionCall");
+                if (fc != null) functionArguments(fc, candidate,
+                        "candidates[" + candidateIndex + "].content.parts[" + i + "].functionCall.args");
+            }
+        }
+        UnifiedResponse result = parseCandidate(candidates.get(0), json, requestModel);
+        result.setNativePayload(json);
+        return result;
     }
 
     /**
@@ -463,16 +506,17 @@ public class GeminiProviderClient extends AbstractProviderClient {
 
         JsonNode parts = candidate.path("content").path("parts");
         if (parts.isArray()) {
-            for (JsonNode part : parts) {
+            for (int i = 0; i < parts.size(); i++) {
+                JsonNode part = parts.get(i);
                 // 跳过 thought 标记的思考内容（单独处理）
                 boolean isThought = part.path("thought").asBoolean(false);
                 if (isThought) {
                     UnifiedPart thinkingPart = new UnifiedPart();
                     thinkingPart.setType("thinking");
                     thinkingPart.setText(part.has("text") ? part.get("text").asText() : "");
-                    if (part.has("thought_signature")) {
-                        thinkingPart.setAttributes(Map.of("thought_signature",
-                                part.get("thought_signature").asText()));
+                    JsonNode signature = part.has("thoughtSignature") ? part.get("thoughtSignature") : part.get("thought_signature");
+                    if (signature != null && signature.isTextual()) {
+                        thinkingPart.setAttributes(Map.of("thoughtSignature", signature.asText()));
                     }
                     thinkingParts.add(thinkingPart);
                     continue;
@@ -483,10 +527,12 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 if (part.has("functionCall")) {
                     JsonNode fc = part.get("functionCall");
                     UnifiedToolCall call = new UnifiedToolCall();
-                    call.setId("call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8));
+                    call.setId(fc.path("id").asText("call_" + UUID.randomUUID()));
+                    call.setThoughtSignature(textOrNull(part.get("thoughtSignature")));
                     call.setType("function");
                     call.setToolName(fc.path("name").asText());
-                    call.setArgumentsJson(objectToString(fc.get("args")));
+                    call.setArgumentsJson(functionArguments(fc, candidate,
+                            "candidates[0].content.parts[" + i + "].functionCall.args"));
                     toolCalls.add(call);
                 }
             }
@@ -522,7 +568,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 ? fullJson.get("modelVersion").asText() : requestModel);
         response.setProvider("gemini");
         response.setCreated(null);
-        response.setFinishReason(finishReason);
+        response.setFinishReason("stop".equals(finishReason) && !toolCalls.isEmpty() ? "tool_calls" : finishReason);
         response.setUsage(parseGeminiUsage(fullJson.get("usageMetadata")));
         response.setOutputs(List.of(output));
 
@@ -535,11 +581,18 @@ public class GeminiProviderClient extends AbstractProviderClient {
         return response;
     }
 
+    /** Gemini permits an omitted Struct for a zero-argument function. */
+    private String functionArguments(JsonNode call, JsonNode candidate, String path) {
+        JsonNode args = call.isObject() && !call.has("args") ? objectMapper.createObjectNode() : call.get("args");
+        return upstreamArguments(args, false,
+                !com.code.aigateway.sdk.protocol.GenerationLimits.isIncomplete(candidate.path("finishReason").asText()), path);
+    }
+
     /**
      * 解析流式 JSON chunk。
      * Gemini 流式可能返回多个 JSON 对象拼接，或 JSON 数组。
      */
-    private Flux<UnifiedStreamEvent> parseStreamChunks(String chunk) {
+    private Flux<UnifiedStreamEvent> parseStreamChunks(String chunk, AtomicInteger nextToolIndex) {
         if (chunk == null || chunk.isBlank()) {
             return Flux.empty();
         }
@@ -548,33 +601,33 @@ public class GeminiProviderClient extends AbstractProviderClient {
         String trimmed = chunk.trim();
         if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
             // 去掉数组外层括号，拆分内部对象
-            return parseJsonArray(trimmed);
+            return parseJsonArray(trimmed, nextToolIndex);
         }
 
         // 单个 JSON 对象
-        return parseSingleChunk(trimmed);
+        return parseSingleChunk(trimmed, nextToolIndex);
     }
 
-    private Flux<UnifiedStreamEvent> parseJsonArray(String jsonArray) {
+    private Flux<UnifiedStreamEvent> parseJsonArray(String jsonArray, AtomicInteger nextToolIndex) {
         try {
             JsonNode array = objectMapper.readTree(jsonArray);
             List<UnifiedStreamEvent> events = new ArrayList<>();
             if (array.isArray()) {
                 for (JsonNode item : array) {
-                    events.addAll(extractStreamEvents(item));
+                    events.addAll(extractStreamEvents(item, nextToolIndex));
                 }
             }
             return Flux.fromIterable(events);
-        } catch (Exception e) {
-            return Flux.empty();
+        } catch (JsonProcessingException e) {
+            return Flux.error(new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "invalid Gemini stream array"));
         }
     }
 
-    private Flux<UnifiedStreamEvent> parseSingleChunk(String json) {
+    private Flux<UnifiedStreamEvent> parseSingleChunk(String json, AtomicInteger nextToolIndex) {
         try {
             JsonNode node = objectMapper.readTree(json);
-            return Flux.fromIterable(extractStreamEvents(node));
-        } catch (Exception e) {
+            return Flux.fromIterable(extractStreamEvents(node, nextToolIndex));
+        } catch (JsonProcessingException e) {
             return Flux.error(new GatewayException(ErrorCode.STREAM_PARSE_ERROR,
                     "failed to parse Gemini stream chunk"));
         }
@@ -583,7 +636,8 @@ public class GeminiProviderClient extends AbstractProviderClient {
     /**
      * 从单个 Gemini 流式 chunk 中提取事件
      */
-    private List<UnifiedStreamEvent> extractStreamEvents(JsonNode chunk) {
+    private List<UnifiedStreamEvent> extractStreamEvents(JsonNode chunk, AtomicInteger nextToolIndex) {
+        if (chunk.hasNonNull("error")) throw upstreamEventError(chunk.path("error"), "Gemini stream error");
         List<UnifiedStreamEvent> events = new ArrayList<>();
 
         JsonNode candidates = chunk.path("candidates");
@@ -620,12 +674,16 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 // 函数调用
                 if (part.has("functionCall")) {
                     JsonNode fc = part.get("functionCall");
-                    String callId = "call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+                    String callId = fc.path("id").asText("call_" + UUID.randomUUID());
+                    int slot = nextToolIndex.getAndIncrement();
 
                     // tool_call 开始
                     UnifiedStreamEvent begin = new UnifiedStreamEvent();
                     begin.setType("tool_call");
-                    begin.setOutputIndex(partIndex);
+                    begin.setOutputIndex(slot);
+                    if (part.hasNonNull("thoughtSignature")) {
+                        begin.setMetadata(Map.of("thoughtSignature", part.get("thoughtSignature").asText()));
+                    }
                     begin.setToolCallId(callId);
                     begin.setToolName(fc.path("name").asText());
                     events.add(begin);
@@ -633,9 +691,9 @@ public class GeminiProviderClient extends AbstractProviderClient {
                     // 参数（Gemini 一次性发送完整参数）
                     UnifiedStreamEvent args = new UnifiedStreamEvent();
                     args.setType("tool_call_delta");
-                    args.setOutputIndex(partIndex);
+                    args.setOutputIndex(slot);
                     args.setToolCallId(callId);
-                    args.setArgumentsDelta(objectToString(fc.get("args")));
+                    args.setArgumentsDelta(functionArguments(fc, candidate, "functionCall.args"));
                     events.add(args);
                 }
                 partIndex++;
@@ -647,7 +705,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
             JsonNode usageNode = chunk.get("usageMetadata");
             UnifiedStreamEvent done = new UnifiedStreamEvent();
             done.setType("done");
-            done.setFinishReason(finishReason);
+            done.setFinishReason("stop".equals(finishReason) && nextToolIndex.get() > 0 ? "tool_calls" : finishReason);
             done.setUsage(parseGeminiUsage(usageNode));
             // 透传 candidate 级别 metadata（safetyRatings/citationMetadata 等），
             // 由 Adapter 在最终 chunk 输出，避免流式场景丢失安全/引用信号
@@ -659,46 +717,6 @@ public class GeminiProviderClient extends AbstractProviderClient {
         }
 
         return events;
-    }
-
-    // ==================== 错误处理 ====================
-
-    /**
-     * Gemini 错误格式：{"error":{"code":400,"message":"...","status":"INVALID_ARGUMENT"}}
-     */
-    @Override
-    protected String extractErrorMessage(String body) {
-        if (body == null || body.isBlank()) {
-            return "";
-        }
-        try {
-            JsonNode json = objectMapper.readTree(body);
-            JsonNode msgNode = json.path("error").path("message");
-            if (!msgNode.isMissingNode() && !msgNode.isNull()) {
-                return msgNode.asText();
-            }
-        } catch (Exception ignored) {
-        }
-        return "";
-    }
-
-    /**
-     * 提取 Gemini 错误状态：error.status（如 INVALID_ARGUMENT、RESOURCE_EXHAUSTED）
-     */
-    @Override
-    protected String extractErrorType(String body) {
-        if (body == null || body.isBlank()) {
-            return "";
-        }
-        try {
-            JsonNode json = objectMapper.readTree(body);
-            JsonNode statusNode = json.path("error").path("status");
-            if (!statusNode.isMissingNode() && !statusNode.isNull()) {
-                return statusNode.asText();
-            }
-        } catch (Exception ignored) {
-        }
-        return "";
     }
 
     // ==================== 工具方法 ====================
@@ -723,12 +741,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
                  "PROHIBITED_CONTENT", "SPII",
                  "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT",
                  "NO_IMAGE", "IMAGE_RECITATION" -> "content_filter";
-            // 工具调用异常类：映射为 tool_calls 以保留"工具调用相关"语义。
-            // 注意：这会让 Anthropic 端编码为 tool_use，客户端可能尝试执行不存在的工具。
-            // 权衡：改为 error 会完全丢失工具调用上下文；保持 tool_calls 让客户端可通过校验
-            // tool_use 内容（arguments 可能缺失/畸形）感知异常。Provider 层应在异常场景
-            // 同时返回错误信息，客户端应校验 tool_use 完整性。
-            case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL" -> "tool_calls";
+            case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL" -> "error";
             // 工具调用次数超限（类似长度限制）
             case "TOO_MANY_TOOL_CALLS" -> "length";
             // 响应异常类

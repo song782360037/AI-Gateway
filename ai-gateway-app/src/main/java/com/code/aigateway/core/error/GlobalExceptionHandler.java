@@ -3,6 +3,7 @@ package com.code.aigateway.core.error;
 import com.code.aigateway.core.protocol.ProtocolResolver;
 import com.code.aigateway.sdk.AiGatewaySdk;
 import com.code.aigateway.sdk.error.ErrorCode;
+import com.code.aigateway.sdk.error.ProtocolException;
 import com.code.aigateway.sdk.protocol.ProtocolAdapter;
 import com.code.aigateway.core.stats.RequestStatsCollector;
 import com.code.aigateway.core.stats.RequestStatsContext;
@@ -35,6 +36,12 @@ public class GlobalExceptionHandler {
     private final RequestStatsCollector requestStatsCollector;
     private final AiGatewaySdk sdk;
 
+    /** 将 SDK 参数错误映射回调用方的协议和 HTTP 状态。 */
+    @ExceptionHandler(ProtocolException.class)
+    public Mono<ResponseEntity<?>> handleProtocolException(ProtocolException ex, ServerWebExchange exchange) {
+        return handleGatewayException(new GatewayException(ex.getErrorCode(), ex.getMessage(), ex.getParam()), exchange);
+    }
+
     public GlobalExceptionHandler(RequestStatsCollector requestStatsCollector, AiGatewaySdk sdk) {
         this.requestStatsCollector = requestStatsCollector;
         this.sdk = sdk;
@@ -60,7 +67,7 @@ public class GlobalExceptionHandler {
                 .body(adapter.buildError(
                         ex.getMessage(),
                         adapter.mapErrorType(ex.getErrorCode()),
-                        ex.getErrorCode().name(),
+                        ex.getErrorCode().wireCode(),
                         ex.getParam()
                 )));
     }
@@ -174,14 +181,14 @@ public class GlobalExceptionHandler {
 
     private HttpStatus mapStatus(ErrorCode errorCode) {
         return switch (errorCode) {
-            case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED -> HttpStatus.BAD_REQUEST;
+            case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED, CONTEXT_LENGTH_EXCEEDED -> HttpStatus.BAD_REQUEST;
             case AUTH_FAILED -> HttpStatus.UNAUTHORIZED;
             case RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
             case PROVIDER_RATE_LIMIT -> HttpStatus.TOO_MANY_REQUESTS;
             case PROVIDER_CIRCUIT_OPEN -> HttpStatus.SERVICE_UNAVAILABLE;
             case PROVIDER_AUTH_ERROR, PROVIDER_BAD_REQUEST, PROVIDER_RESOURCE_NOT_FOUND -> HttpStatus.BAD_GATEWAY;
             case PROVIDER_NOT_FOUND, PROVIDER_DISABLED, PROVIDER_ERROR, STREAM_PARSE_ERROR -> HttpStatus.BAD_GATEWAY;
-            case PROVIDER_SERVER_ERROR -> HttpStatus.BAD_GATEWAY;
+            case PROVIDER_SERVER_ERROR, PROVIDER_RESPONSE_TOO_LARGE -> HttpStatus.BAD_GATEWAY;
             case PROVIDER_TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
             case CONFIG_NOT_FOUND, CONFIG_CONFLICT -> HttpStatus.BAD_REQUEST;
             case CONFIG_CONCURRENT_MODIFIED -> HttpStatus.CONFLICT;

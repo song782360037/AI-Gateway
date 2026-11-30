@@ -36,6 +36,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -88,10 +89,8 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         Map<String, Object> requestBody = buildRequestBody(request, false);
         return withKeyDegradedRetry(request, config -> {
             // 诊断：记录发送到上游的请求体摘要
-            List<?> inputItems = (List<?>) requestBody.get("input");
-            log.debug("[OpenAI Responses] 发送非流式请求, provider={}, model={}, inputSize={}, bodyKeys={}",
+            log.debug("[OpenAI Responses] 发送非流式请求, provider={}, model={}, bodyKeys={}",
                     config.providerName(), request.getModel(),
-                    inputItems != null ? inputItems.size() : "null",
                     requestBody.keySet());
 
             Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
@@ -124,10 +123,8 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
             // 每次 Key 重试使用全新的解析器，避免残留脏数据
             OpenAiResponsesStreamParser state = new OpenAiResponsesStreamParser();
             // 诊断：记录发送到上游的请求体摘要
-            List<?> inputItems = (List<?>) requestBody.get("input");
-            log.debug("[OpenAI Responses] 发送流式请求, provider={}, model={}, inputSize={}, bodyKeys={}",
+            log.debug("[OpenAI Responses] 发送流式请求, provider={}, model={}, bodyKeys={}",
                     config.providerName(), request.getModel(),
-                    inputItems != null ? inputItems.size() : "null",
                     requestBody.keySet());
 
             Flux<ServerSentEvent<String>> sseFlux = buildWebClient(config, extractCorrelationId(request))
@@ -149,7 +146,9 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
 
             return withCircuitBreakerFlux(config.providerName(), request.getModel(), sseFlux)
                     .onErrorMap(this::mapTransportError)
-                    .flatMap(event -> parseStreamEvent(event, state));
+                    .concatMap(event -> parseStreamEvent(event, state,
+                            "openai-responses".equals(request.getRequestProtocol()) && request.getNativeHistory() != null
+                                    && request.getNativeHistory().containsKey("input")));
         }, firstTokenReceived);
     }
 
@@ -161,12 +160,16 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         body.put("stream", stream);
 
         // system prompt → instructions
-        if (request.getSystemPrompt() != null && !request.getSystemPrompt().isBlank()) {
+        boolean chatSystemPrefix = "openai-chat".equals(request.getRequestProtocol());
+        if (!chatSystemPrefix && request.getSystemPrompt() != null && !request.getSystemPrompt().isBlank()) {
             body.put("instructions", request.getSystemPrompt());
         }
 
         // messages → input
         List<Object> inputItems = buildInput(request);
+        if (chatSystemPrefix && request.getSystemPrompt() != null && !request.getSystemPrompt().isBlank()) {
+            inputItems.addFirst(Map.of("role", "system", "content", request.getSystemPrompt()));
+        }
         body.put("input", inputItems);
 
         // 调试日志：记录发送到上游的 input 大小和 messages 状态
@@ -183,6 +186,9 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
             }
             if (request.getGenerationConfig().getTopP() != null) {
                 body.put("top_p", request.getGenerationConfig().getTopP());
+            }
+            if (request.getGenerationConfig().getParallelToolCalls() != null) {
+                body.put("parallel_tool_calls", request.getGenerationConfig().getParallelToolCalls());
             }
             if (request.getGenerationConfig().getMaxOutputTokens() != null) {
                 body.put("max_output_tokens", request.getGenerationConfig().getMaxOutputTokens());
@@ -206,6 +212,24 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         if (request.getToolChoice() != null) {
             body.put("tool_choice", buildToolChoice(request.getToolChoice()));
         }
+        preserveNativeHistory(request, body, "openai-responses", "input", "instructions", "tool_choice");
+        if ("openai-responses".equals(request.getRequestProtocol()) && request.getNativeHistory() != null
+                && request.getNativeHistory().get("tools") instanceof List<?> tools) {
+            // Preserve native tool options; normalize the legacy nested function shorthand.
+            body.put("tools", tools.stream().map(tool -> {
+                if (tool instanceof Map<?, ?> map && "function".equals(map.get("type"))
+                        && map.get("function") instanceof Map<?, ?> function) {
+                    Map<Object, Object> flat = new LinkedHashMap<>(function);
+                    flat.put("type", "function");
+                    return flat;
+                }
+                return tool;
+            }).toList());
+        }
+        if ("openai-responses".equals(request.getRequestProtocol()) && request.getNativeHistory() != null
+                && request.getNativeHistory().containsKey("input") && !request.getNativeHistory().containsKey("instructions")) {
+            body.remove("instructions");
+        }
         return body;
     }
 
@@ -220,30 +244,35 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
      * </p>
      */
     private List<Object> buildInput(UnifiedRequest request) {
-        if (request.getMessages() == null) {
-            return List.of();
-        }
-
         Map<String, String> toolCallIdMappings = new HashMap<>();
         List<Object> input = new ArrayList<>();
+        if (request.getMessages() == null) return input;
         for (UnifiedMessage msg : request.getMessages()) {
             switch (msg.getRole()) {
-                case "user" -> input.add(buildMessageInputItem("user", msg));
+                case "user", "developer", "system" -> input.add(buildMessageInputItem(msg.getRole(), msg));
                 case "assistant" -> {
                     // 如果有 toolCalls，先输出 assistant 内容
                     if (msg.getParts() != null && !msg.getParts().isEmpty()) {
-                        input.add(buildMessageInputItem("assistant", msg));
+                        for (UnifiedPart part : msg.getParts()) {
+                            if (part.getAttributes() != null && part.getAttributes().get("responses_reasoning") instanceof Map<?, ?> reasoning) {
+                                input.add(reasoning);
+                            }
+                        }
+                        if (msg.getParts().stream().anyMatch(p -> !"thinking".equals(p.getType()))) {
+                            input.add(buildMessageInputItem("assistant", msg));
+                        }
                     }
                     // tool_calls → function_call 条目
                     if (msg.getToolCalls() != null) {
                         for (UnifiedToolCall tc : msg.getToolCalls()) {
-                            String responsesCallId = mapToolCallIdForResponses(tc.getId(), toolCallIdMappings);
+                            String responsesCallId = "openai-responses".equals(request.getRequestProtocol()) ? tc.getId()
+                                    : mapToolCallIdForResponses(tc.getId(), toolCallIdMappings);
                             Map<String, Object> fc = new LinkedHashMap<>();
                             fc.put("type", "function_call");
-                            fc.put("id", responsesCallId);
+                            if (!"openai-responses".equals(request.getRequestProtocol())) fc.put("id", responsesCallId);
                             fc.put("call_id", responsesCallId);
                             fc.put("name", tc.getToolName());
-                            fc.put("arguments", tc.getArgumentsJson() != null ? tc.getArgumentsJson() : "{}");
+                            fc.put("arguments", tc.getArgumentsJson());
                             input.add(fc);
                         }
                     }
@@ -251,8 +280,10 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                 case "tool" -> {
                     Map<String, Object> output = new LinkedHashMap<>();
                     output.put("type", "function_call_output");
-                    output.put("call_id", mapToolCallIdForResponses(msg.getToolCallId(), toolCallIdMappings));
-                    output.put("output", extractTextContent(msg));
+                    output.put("call_id", "openai-responses".equals(request.getRequestProtocol()) ? msg.getToolCallId()
+                            : mapToolCallIdForResponses(msg.getToolCallId(), toolCallIdMappings));
+                    boolean hasMedia = msg.getParts() != null && msg.getParts().stream().anyMatch(p -> "image".equals(p.getType()));
+                    output.put("output", hasMedia ? buildMessageInputItem("user", msg).get("content") : extractTextContent(msg));
                     input.add(output);
                 }
                 default -> log.warn("[OpenAI Responses] 忽略不支持的角色: {}", msg.getRole());
@@ -411,6 +442,9 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         // 若用 has() 会把正常响应误判为错误
         if (json.hasNonNull("error")) {
             JsonNode errorNode = json.get("error");
+            if (isContextLengthError(errorNode)) {
+                throw upstreamEventError(errorNode, "context length exceeded");
+            }
             String msg = errorNode.path("message").asText(null);
             String type = errorNode.path("type").asText(null);
             String code = errorNode.path("code").asText(null);
@@ -443,7 +477,8 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
 
         JsonNode outputArray = json.path("output");
         if (outputArray.isArray()) {
-            for (JsonNode item : outputArray) {
+            for (int i = 0; i < outputArray.size(); i++) {
+                JsonNode item = outputArray.get(i);
                 String type = item.path("type").asText();
                 if ("message".equals(type)) {
                     // 提取 message content
@@ -488,7 +523,9 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                     call.setId(callId != null ? callId : textOrNull(item.get("id")));
                     call.setType("function");
                     call.setToolName(item.path("name").asText());
-                    call.setArgumentsJson(item.path("arguments").asText("{}"));
+                    call.setArgumentsJson(upstreamArguments(item.get("arguments"), true,
+                            !"incomplete".equals(json.path("status").asText()) && !"failed".equals(json.path("status").asText()),
+                            "output[" + i + "].arguments"));
                     toolCalls.add(call);
                 }
             }
@@ -508,7 +545,7 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         output.setToolCalls(toolCalls.isEmpty() ? null : toolCalls);
 
         String status = textOrNull(json.get("status"));
-        String finishReason = mapStatus(status);
+        String finishReason = finishReason(json, status, !toolCalls.isEmpty());
 
         UnifiedResponse response = new UnifiedResponse();
         response.setId(textOrNull(json.get("id")));
@@ -518,6 +555,7 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         response.setFinishReason(finishReason);
         response.setUsage(parseResponseUsage(json.get("usage")));
         response.setOutputs(List.of(output));
+        response.setNativePayload(json);
         return response;
     }
 
@@ -531,7 +569,8 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
      * - response.completed → DONE
      * </p>
      */
-    private Flux<UnifiedStreamEvent> parseStreamEvent(ServerSentEvent<String> event, OpenAiResponsesStreamParser state) {
+    private Flux<UnifiedStreamEvent> parseStreamEvent(ServerSentEvent<String> event, OpenAiResponsesStreamParser state,
+                                                       boolean nativeStream) {
         String data = event.data();
         if (data == null || data.isBlank()) {
             return Flux.empty();
@@ -549,6 +588,19 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         if (eventType == null) {
             return Flux.empty();
         }
+        if (nativeStream && !Set.of("error", "response.failed", "response.cancelled").contains(eventType)) {
+            Flux<UnifiedStreamEvent> events;
+            if (Set.of("response.completed", "response.done", "response.incomplete").contains(eventType)) {
+                events = handleCompleted(json, state, eventType, true);
+            } else {
+                validateNativeToolIdentity(eventType, json, state);
+                UnifiedStreamEvent raw = new UnifiedStreamEvent();
+                raw.setType("responses_native");
+                events = Flux.just(raw);
+            }
+            return events.doOnNext(raw -> raw.setMetadata(Map.of("responses_event", eventType, "responses_data", data,
+                    "responses_sequence", json.path("sequence_number").asLong(-1))));
+        }
 
         return switch (eventType) {
             case "response.output_item.added" -> handleOutputItemAdded(json, state);
@@ -556,13 +608,33 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
             case "response.output_text.delta" -> handleTextDelta(json);
             case "response.reasoning.delta", "response.reasoning_summary_text.delta" -> handleReasoningDelta(json);
             case "response.function_call_arguments.delta" -> handleFunctionCallDelta(json, state);
+            case "response.function_call_arguments.done" -> reconcileCompletedArguments(
+                    json.get("arguments"), resolveArgumentIdentity(json, state), state);
             case "response.output_item.done" -> handleOutputItemDone(json, state);
-            case "response.completed" -> handleCompleted(json);
-            case "response.done" -> handleCompleted(json);
-            case "error" -> Flux.error(new GatewayException(ErrorCode.PROVIDER_ERROR,
-                    json.path("error").path("message").asText("stream error")));
+            case "response.completed", "response.done", "response.incomplete" -> handleCompleted(json, state, eventType, false);
+            case "response.failed", "response.cancelled" -> Flux.error(upstreamEventError(
+                    json.path("response").path("error"), "upstream response failed"));
+            case "error" -> Flux.error(upstreamEventError(json.has("error") ? json.path("error") : json, "stream error"));
             default -> Flux.empty();
         };
+    }
+
+    /** Validate native function call identities while preserving the exact original wire event. */
+    private void validateNativeToolIdentity(String type, JsonNode json, OpenAiResponsesStreamParser state) {
+        if ("response.output_item.added".equals(type)) {
+            handleOutputItemAdded(json, state);
+        } else if ("response.function_call_arguments.delta".equals(type)) {
+            handleFunctionCallDelta(json, state);
+        } else if ("response.function_call_arguments.done".equals(type)) {
+            reconcileCompletedArguments(json.get("arguments"), resolveArgumentIdentity(json, state), state);
+        } else if ("response.output_item.done".equals(type) && "function_call".equals(json.path("item").path("type").asText())) {
+            handleOutputItemDone(json, state);
+        }
+    }
+
+    /** Resolve all identifiers supplied by a function argument event. */
+    private OpenAiResponsesStreamParser.StreamToolCallState resolveArgumentIdentity(JsonNode json, OpenAiResponsesStreamParser state) {
+        return state.resolveToolCall(textOrNull(json.get("item_id")), textOrNull(json.get("call_id")), toolSlot(json.get("output_index")));
     }
 
     /** tool_call 条目添加 */
@@ -572,9 +644,9 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
             return Flux.empty();
         }
         String type = item.path("type").asText();
-        Integer outputIndex = intOrNull(json.get("output_index"));
         String itemId = textOrNull(item.get("id"));
         if ("function_call".equals(type)) {
+            Integer outputIndex = toolSlot(json.get("output_index"));
             String callId = textOrNull(item.get("call_id"));
             if (callId == null) {
                 callId = itemId;
@@ -629,53 +701,114 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
     /** 工具参数增量 */
     private Flux<UnifiedStreamEvent> handleFunctionCallDelta(JsonNode json, OpenAiResponsesStreamParser state) {
         String delta = json.path("delta").asText();
-        String callId = textOrNull(json.get("call_id"));
-        String itemId = textOrNull(json.get("item_id"));
-        Integer outputIndex = intOrNull(json.get("output_index"));
-
-        OpenAiResponsesStreamParser.StreamToolCallState toolState = state.resolveToolCall(itemId, callId);
-        if (toolState != null) {
-            if (toolState.arguments != null) {
-                toolState.arguments.append(delta);
-            }
-            if (callId == null) {
-                callId = toolState.callId;
-            }
-            if (itemId == null) {
-                itemId = toolState.itemId;
-            }
-            if (outputIndex == null) {
-                outputIndex = toolState.outputIndex;
-            }
-        }
-
-        UnifiedStreamEvent e = new UnifiedStreamEvent();
-        e.setType("tool_call_delta");
-        e.setOutputIndex(outputIndex);
-        e.setItemId(itemId);
-        e.setToolCallId(callId);
-        e.setArgumentsDelta(delta);
+        var tool = resolveArgumentIdentity(json, state);
+        state.append(tool, delta);
+        UnifiedStreamEvent e = UnifiedStreamEvent.toolCallDelta(tool.outputIndex, delta);
+        e.setItemId(tool.itemId);
+        e.setToolCallId(tool.callId);
         return Flux.just(e);
     }
 
     /** 输出条目完成 */
     private Flux<UnifiedStreamEvent> handleOutputItemDone(JsonNode json, OpenAiResponsesStreamParser state) {
-        String itemId = textOrNull(json.get("item_id"));
-        String callId = textOrNull(json.get("call_id"));
-        state.forgetToolCall(itemId, callId);
-        return Flux.empty();
+        JsonNode item = json.path("item");
+        if (!"function_call".equals(item.path("type").asText())) return Flux.empty();
+        String itemId = textOrNull(item.get("id"));
+        String callId = textOrNull(item.get("call_id"));
+        OpenAiResponsesStreamParser.StreamToolCallState tool = state.resolveToolCall(itemId, callId, toolSlot(json.get("output_index")));
+        boolean incomplete = "incomplete".equals(item.path("status").asText());
+        Flux<UnifiedStreamEvent> remainder = incomplete ? Flux.empty() : reconcileCompletedArguments(item.get("arguments"), tool, state);
+        state.forgetToolCall(tool, incomplete);
+        return remainder;
+    }
+
+    /** Accept missing fragments supplied by a final snapshot only if they extend the exact emitted prefix. */
+    private Flux<UnifiedStreamEvent> reconcileCompletedArguments(JsonNode node, OpenAiResponsesStreamParser.StreamToolCallState tool,
+                                                                OpenAiResponsesStreamParser state) {
+        String full = node == null ? null : node.textValue();
+        String path = "output[" + tool.outputIndex + "].arguments";
+        if (full == null || !full.startsWith(tool.arguments.toString())) {
+            throw new GatewayException(ErrorCode.STREAM_PARSE_ERROR, path + " conflicts with the streamed arguments", path);
+        }
+        com.code.aigateway.sdk.protocol.ToolArguments.read(objectMapper, full, ErrorCode.STREAM_PARSE_ERROR, path);
+        String suffix = full.substring(tool.arguments.length());
+        if (suffix.isEmpty()) return Flux.empty();
+        state.append(tool, suffix);
+        UnifiedStreamEvent delta = UnifiedStreamEvent.toolCallDelta(tool.outputIndex, suffix);
+        delta.setItemId(tool.itemId);
+        delta.setToolCallId(tool.callId);
+        return Flux.just(delta);
     }
 
     /** 响应完成 */
-    private Flux<UnifiedStreamEvent> handleCompleted(JsonNode json) {
+    private Flux<UnifiedStreamEvent> handleCompleted(JsonNode json, OpenAiResponsesStreamParser state, String eventType, boolean nativeStream) {
         JsonNode response = json.has("response") ? json.get("response") : json;
         String status = textOrNull(response.get("status"));
 
         UnifiedStreamEvent e = new UnifiedStreamEvent();
         e.setType("done");
-        e.setFinishReason(mapStatus(status));
+        List<Flux<UnifiedStreamEvent>> remaining = new ArrayList<>();
+        if (status == null) status = "response.incomplete".equals(eventType) ? "incomplete" : "completed";
+        if ("completed".equals(status)) {
+            reconcileFinalOutput(response.get("output"), state, nativeStream, remaining);
+        }
+        e.setFinishReason(finishReason(response, status, state.hasToolCall()));
         e.setUsage(parseResponseUsage(response.get("usage")));
-        return Flux.just(e);
+        state.clear();
+        remaining.add(Flux.just(e));
+        return Flux.concat(remaining);
+    }
+
+    /** Reconcile completed snapshots with every streamed call, preserving absence of optional output. */
+    private void reconcileFinalOutput(JsonNode output, OpenAiResponsesStreamParser state, boolean nativeStream,
+                                      List<Flux<UnifiedStreamEvent>> remaining) {
+        if (output == null || output.isNull()) {
+            for (var tool : state.toolCalls()) {
+                if (tool.closedIncomplete) throw new GatewayException(ErrorCode.STREAM_PARSE_ERROR,
+                        "A completed response contains an incomplete streamed tool call", "output[" + tool.outputIndex + "]");
+                if (tool.arguments != null) com.code.aigateway.sdk.protocol.ToolArguments.read(objectMapper,
+                        tool.arguments.toString(), ErrorCode.STREAM_PARSE_ERROR, "output[" + tool.outputIndex + "].arguments");
+            }
+            return;
+        }
+        int matched = 0;
+        if (!output.isArray()) throw new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "response.output must be an array", "output");
+        for (int i = 0; i < output.size(); i++) {
+            JsonNode item = output.get(i);
+            if (!"function_call".equals(item.path("type").asText())) continue;
+            if ("incomplete".equals(item.path("status").asText())) {
+                throw new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "A completed response contains an incomplete tool call", "output[" + i + "]");
+            }
+            var tool = state.snapshotCall(textOrNull(item.get("id")), textOrNull(item.get("call_id")), i,
+                    textOrNull(item.get("name")), nativeStream);
+            JsonNode args = item.path("arguments");
+            if (tool == null) {
+                com.code.aigateway.sdk.protocol.ToolArguments.read(objectMapper, args.textValue(), ErrorCode.STREAM_PARSE_ERROR,
+                        "output[" + i + "].arguments");
+                continue;
+            }
+            matched++;
+            if (tool.arguments == null) {
+                state.checkClosed(tool, args.textValue());
+            } else {
+                var suffix = reconcileCompletedArguments(args, tool, state);
+                if (!nativeStream) remaining.add(suffix);
+            }
+        }
+        if (matched != state.toolCalls().size()) {
+            throw new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "response.output is missing a streamed tool call", "output");
+        }
+    }
+    /** Derive a client finish reason from response status, truncation details and emitted items. */
+    private String finishReason(JsonNode response, String status, boolean tools) {
+        if ("completed".equals(status) && tools) return "tool_calls";
+        if ("incomplete".equals(status) && "content_filter".equals(response.path("incomplete_details").path("reason").asText())) {
+            return "content_filter";
+        }
+        if ("failed".equals(status) || "cancelled".equals(status)) {
+            throw upstreamEventError(response.path("error"), "upstream response " + status);
+        }
+        return mapStatus(status);
     }
 
     // ==================== 工具方法 ====================
@@ -719,6 +852,7 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                 ? null : usageNode.path("output_tokens").asInt());
         usage.setTotalTokens(usageNode.path("total_tokens").isMissingNode()
                 ? null : usageNode.path("total_tokens").asInt());
+        usage.setReasoningTokens(intOrNull(usageNode.path("output_tokens_details").get("reasoning_tokens")));
         return usage;
     }
 

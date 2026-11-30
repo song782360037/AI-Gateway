@@ -2,6 +2,8 @@ package com.code.aigateway.core.router;
 
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.error.GatewayException;
+import com.code.aigateway.core.capability.DefaultCapabilityChecker;
+import com.code.aigateway.sdk.model.UnifiedToolCall;
 import com.code.aigateway.sdk.model.UnifiedGenerationConfig;
 import com.code.aigateway.sdk.model.UnifiedMessage;
 import com.code.aigateway.sdk.model.UnifiedPart;
@@ -39,7 +41,7 @@ class AutoRouteSelectorTest {
         selector = new AutoRouteSelector(
                 new AutoRouteRequestClassifier(),
                 new AutoRouteScorer(),
-                providerKeySelector);
+                providerKeySelector, new DefaultCapabilityChecker());
     }
 
     // ==================== isAutoModel ====================
@@ -222,6 +224,104 @@ class AutoRouteSelectorTest {
 
         assertEquals(1, results.size());
         assertEquals("large", results.get(0).getProviderName());
+    }
+
+    @Test
+    void selectAll_countsCallHistoryResultsAndToolSchemasAgainstCapacity() {
+        var request = buildRequest("auto", "openai-chat");
+        UnifiedToolCall call = new UnifiedToolCall();
+        call.setId("A".repeat(4000));
+        call.setToolName("lookup");
+        call.setArgumentsJson("x".repeat(200_000));
+        UnifiedMessage assistant = new UnifiedMessage();
+        assistant.setRole("assistant");
+        assistant.setToolCalls(List.of(call));
+        UnifiedMessage result = new UnifiedMessage();
+        result.setRole("tool");
+        result.setToolCallId(call.getId());
+        result.setParts(buildTextRequest("auto", "r".repeat(4000)).getMessages().getFirst().getParts());
+        request.setMessages(List.of(assistant, result));
+        UnifiedTool tool = new UnifiedTool();
+        tool.setName("lookup");
+        tool.setInputSchema(Map.of("description", "s".repeat(4000)));
+        request.setTools(List.of(tool));
+        var small = baseCandidate("small").supportsTools(true).maxInputTokens(53_000).build();
+        var large = baseCandidate("large").supportsTools(true).maxInputTokens(60_000).build();
+        assertEquals(List.of("large"), selector.selectAll(buildSnapshot("default", small, large), request)
+                .stream().map(RouteResult::getProviderName).toList());
+        assertEquals(ErrorCode.CONTEXT_LENGTH_EXCEEDED, assertThrows(GatewayException.class,
+                () -> selector.selectAll(buildSnapshot("default", small), request)).getErrorCode());
+    }
+
+    @Test
+    void selectAll_countsOpaqueResponsesHistoryAndNativeToolsOnce() {
+        var request = buildTextRequest("auto", "x".repeat(200_000));
+        request.setRequestProtocol("openai-responses");
+        request.setNativeHistory(Map.of("input", List.of(Map.of("type", "reasoning", "encrypted_content", "x".repeat(200_000))),
+                "tools", List.of(Map.of("type", "custom", "definition", "t".repeat(8000)))));
+        var profile = new AutoRouteRequestClassifier().classify(request);
+        assertTrue(profile.estimatedInputTokens() > 52_000 && profile.estimatedInputTokens() < 53_000);
+        var candidate = baseCandidate("small").maxOutputTokens(4).supportsTools(true).build();
+        request.setGenerationConfig(new UnifiedGenerationConfig());
+        request.getGenerationConfig().setMaxOutputTokens(5);
+        assertEquals(ErrorCode.CONTEXT_LENGTH_EXCEEDED, assertThrows(GatewayException.class,
+                () -> selector.selectAll(buildSnapshot("default", candidate), request)).getErrorCode());
+    }
+
+    @Test
+    void visionBudgetIndependentOfBase64PayloadSize() {
+        UnifiedRequest request = buildVisionRequest();
+        var classifier = new AutoRouteRequestClassifier();
+        int cost = classifier.classify(request).estimatedInputTokens();
+        request.getMessages().getFirst().getParts().getFirst().setBase64Data("x".repeat(200_000));
+        assertEquals(cost, classifier.classify(request).estimatedInputTokens());
+        assertTrue(cost >= 1024);
+        var textOnly = baseCandidate("text").supportsVision(false).maxInputTokens(1).build();
+        assertEquals(ErrorCode.PROVIDER_NOT_FOUND, assertThrows(GatewayException.class,
+                () -> selector.selectAll(buildSnapshot("default", textOnly), request)).getErrorCode());
+    }
+
+    @Test
+    void countsImageShapedBusinessJsonInToolPayloadsSchemasAndOpaqueItems() {
+        var business = Map.of("type", "image", "payload", "x".repeat(200_000));
+        var classifier = new AutoRouteRequestClassifier();
+        var request = buildRequest("auto", "gemini");
+        request.setNativeHistory(Map.of("contents", List.of(Map.of("role", "model", "parts", List.of(
+                Map.of("functionCall", Map.of("args", business)),
+                Map.of("functionResponse", Map.of("response", business))))),
+                "tools", List.of(Map.of("parameters", business))));
+        assertTrue(classifier.classify(request).estimatedInputTokens() >= 150_000);
+
+        request.setRequestProtocol("openai-responses");
+        request.setNativeHistory(Map.of("input", List.of(Map.of("type", "opaque", "content", List.of(business)))));
+        assertTrue(classifier.classify(request).estimatedInputTokens() >= 50_000);
+    }
+
+    @Test
+    void nativeInputImageCostIndependentOfBase64PayloadSize() {
+        var request = buildRequest("auto", "openai-responses");
+        var classifier = new AutoRouteRequestClassifier();
+        int expected = 0;
+        for (int size : List.of(4, 200_000)) {
+            var image = Map.of("type", "input_image", "image_url", "data:image/png;base64," + "x".repeat(size));
+            request.setNativeHistory(Map.of("input", List.of(Map.of("role", "user", "content", List.of(image)),
+                    Map.of("type", "function_call_output", "call_id", "lookup", "output", List.of(image)))));
+            int cost = classifier.classify(request).estimatedInputTokens();
+            if (size == 4) expected = cost;
+            assertEquals(expected, cost);
+            assertTrue(cost >= 2048 && cost < 2200);
+        }
+    }
+
+    @Test
+    void capacityErrorIgnoresLargeCandidateUnableToReplayTheHistory() {
+        var request = buildTextRequest("auto", "x".repeat(3000));
+        request.setRequestProtocol("openai-responses");
+        request.getMessages().getFirst().getParts().getFirst().setType("responses_native");
+        var small = baseCandidate("small").providerType("OPENAI_RESPONSES").maxInputTokens(100).build();
+        var large = baseCandidate("large").providerType("OPENAI").maxInputTokens(3000).build();
+        assertEquals(ErrorCode.CONTEXT_LENGTH_EXCEEDED, assertThrows(GatewayException.class,
+                () -> selector.selectAll(buildSnapshot("default", small, large), request)).getErrorCode());
     }
 
     @Test

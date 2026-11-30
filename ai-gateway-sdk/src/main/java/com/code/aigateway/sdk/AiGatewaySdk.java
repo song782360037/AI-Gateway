@@ -141,7 +141,7 @@ public class AiGatewaySdk {
         Object errorBody = adapter.buildError(
                 message,
                 adapter.mapErrorType(errorCode),
-                errorCode.name(),
+                errorCode.wireCode(),
                 null
         );
         try {

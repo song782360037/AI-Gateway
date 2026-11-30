@@ -36,6 +36,30 @@ class FailoverStrategyTest {
     }
 
     @Test
+    void capacityFailuresAllowAnotherCandidateAndSurviveExhaustion() {
+        var routes = List.of(routeResult("first", "small"), routeResult("second", "large"));
+        var limit = new GatewayException(ErrorCode.CONTEXT_LENGTH_EXCEEDED, "shorten input");
+        StepVerifier.create(failoverStrategy.executeWithFailover(routes,
+                route -> route == routes.getFirst() ? Mono.error(limit) : Mono.just("ok"), "id"))
+                .expectNext("ok").verifyComplete();
+        StepVerifier.create(failoverStrategy.executeStreamWithFailover(routes, route -> Flux.error(limit), "id"))
+                .expectErrorMatches(error -> error == limit).verify();
+        StepVerifier.create(failoverStrategy.executeWithFailover(routes, route -> Mono.error(limit), "id"))
+                .expectErrorMatches(error -> error == limit).verify();
+    }
+
+    @Test
+    void malformedArgumentsAllowAnAlternativeAndSurviveCandidateExhaustion() {
+        var routes = List.of(routeResult("first", "m"), routeResult("second", "m"));
+        var error = new GatewayException(ErrorCode.PROVIDER_ERROR, "invalid completed arguments", "args", null, "invalid_tool_arguments");
+        StepVerifier.create(failoverStrategy.executeWithFailover(routes,
+                route -> route == routes.getFirst() ? Mono.error(error) : Mono.just("ok"), "id"))
+                .expectNext("ok").verifyComplete();
+        StepVerifier.create(failoverStrategy.executeWithFailover(routes, route -> Mono.error(error), "id"))
+                .expectErrorMatches(failure -> failure == error).verify();
+    }
+
+    @Test
     void executeWithFailover_authError_skipsRemaining() {
         List<RouteResult> candidates = List.of(
                 routeResult("provider-a", "model-x"),

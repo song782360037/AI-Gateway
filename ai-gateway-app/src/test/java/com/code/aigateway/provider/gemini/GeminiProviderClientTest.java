@@ -1,6 +1,8 @@
 package com.code.aigateway.provider.gemini;
 
 import com.code.aigateway.config.GatewayProperties;
+import com.code.aigateway.api.request.GeminiGenerateContentRequest;
+import com.code.aigateway.sdk.protocol.GeminiProtocolAdapter;
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.sdk.model.UnifiedGenerationConfig;
@@ -83,6 +85,47 @@ class GeminiProviderClientTest {
     }
 
     // ==================== 1. 非流式文本响应解析 ====================
+
+    @Test
+    void parallelHistoryWithReverseResultsSurvivesHttpDtoAndOutboundWire() throws Exception {
+        GeminiProtocolAdapter codec = new GeminiProtocolAdapter(objectMapper);
+        GeminiGenerateContentRequest dto = objectMapper.readValue("""
+                {"model":"demo","tools":[{"functionDeclarations":[{"name":"lookup"}]}],
+                 "toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}},
+                 "generationConfig":{"temperature":0.3},
+                 "contents":[{"role":"user","parts":[{"text":"lookup"}]},
+                 {"role":"model","parts":[{"functionCall":{"id":"A","name":"lookup","args":{"x":1}},"thoughtSignature":"sig"},
+                                         {"functionCall":{"id":"B","name":"lookup","args":{"x":2}}}]},
+                 {"role":"user","parts":[{"functionResponse":{"id":"B","name":"lookup","response":{"value":2}}},
+                                        {"functionResponse":{"id":"A","name":"lookup","response":{"value":1}}}]}]}
+                """, GeminiGenerateContentRequest.class);
+        var parsed = codec.parse(dto);
+        assertEquals(List.of("B", "A"), parsed.getMessages().stream().filter(m -> "tool".equals(m.getRole()))
+                .map(UnifiedMessage::getToolCallId).toList());
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+                     {"functionCall":{"id":"C","name":"lookup","args":{"x":3}},"thoughtSignature":"sigC"}]}}]}
+                    """);
+        });
+        var runtime = buildTextRequest(false);
+        parsed.setExecutionContext(runtime.getExecutionContext());
+        parsed.setMetadata(runtime.getMetadata());
+        providerClient = newProviderClient(5);
+        var reply = providerClient.chat(parsed).block(Duration.ofSeconds(5));
+        assertNotNull(reply);
+        assertEquals("tool_calls", reply.getFinishReason());
+        assertEquals("sigC", reply.collectToolCalls().getFirst().getThoughtSignature());
+        var outbound = objectMapper.readTree(requestBody.get());
+        assertEquals("lookup", outbound.at("/tools/0/functionDeclarations/0/name").asText());
+        assertEquals("sig", outbound.at("/contents/1/parts/0/thoughtSignature").asText());
+        assertEquals("B", outbound.at("/contents/2/parts/0/functionResponse/id").asText());
+        assertEquals(2, outbound.at("/contents/2/parts/0/functionResponse/response/value").intValue());
+        assertEquals("A", outbound.at("/contents/2/parts/1/functionResponse/id").asText());
+        assertEquals(0.3, outbound.at("/generationConfig/temperature").doubleValue());
+        assertEquals("lookup", outbound.at("/toolConfig/functionCallingConfig/allowedFunctionNames/0").asText());
+    }
 
     @Test
     void chat_textResponse_parsesSuccessfully() {
@@ -562,6 +605,8 @@ class GeminiProviderClientTest {
 
         UnifiedRequest request = buildTextRequest(false);
         request.setMessages(List.of(userMsg, assistantMsg, userMsg));
+        request.setRequestProtocol("openai-chat");
+        request.setMetadata(Map.of("cachedContent", "cachedContents/untrusted"));
 
         StepVerifier.create(providerClient.chat(request))
                 .assertNext(response -> assertEquals("stop", response.getFinishReason()))
@@ -571,6 +616,7 @@ class GeminiProviderClientTest {
         assertTrue(requestBody.get().contains("\"role\":\"model\""));
         assertTrue(requestBody.get().contains("\"role\":\"user\""));
         assertFalse(requestBody.get().contains("\"role\":\"assistant\""));
+        assertFalse(requestBody.get().contains("cachedContent"));
     }
 
     @Test

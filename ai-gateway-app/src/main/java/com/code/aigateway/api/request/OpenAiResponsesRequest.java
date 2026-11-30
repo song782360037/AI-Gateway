@@ -33,9 +33,15 @@ public class OpenAiResponsesRequest implements StatsRequestInfo {
     /** 系统指令 */
     private String instructions;
 
-    /** 输入数组（消息、函数调用、函数调用输出等） */
+    /** Responses 支持字符串与多种结构的 input item 数组。 */
     @Valid
-    private List<InputItem> input;
+    private Object input;
+
+    @JsonProperty("previous_response_id")
+    private String previousResponseId;
+
+    @JsonProperty("top_p")
+    private Double topP;
 
     /** 温度参数 */
     private Double temperature;
@@ -55,7 +61,7 @@ public class OpenAiResponsesRequest implements StatsRequestInfo {
 
     /** 工具定义列表 */
     @Valid
-    private List<ToolDef> tools;
+    private List<Map<String, Object>> tools;
 
     /** 工具选择策略 */
     @JsonProperty("tool_choice")

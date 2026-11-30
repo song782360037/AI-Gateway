@@ -41,6 +41,12 @@ public class AutoRouteScorer {
     }
 
     public String rejectReason(RouteCandidate candidate, AutoRequestProfile profile, String requestProtocol) {
+        String incompatible = capabilityRejection(candidate, profile, requestProtocol);
+        return incompatible == null ? capacityRejection(candidate, profile) : incompatible;
+    }
+
+    /** 检查除上下文容量外的必要能力。 */
+    public String capabilityRejection(RouteCandidate candidate, AutoRequestProfile profile, String requestProtocol) {
         if (!candidate.supportsProtocol(requestProtocol)) {
             return "请求协议不匹配";
         }
@@ -62,6 +68,11 @@ public class AutoRouteScorer {
         if (profile.streamRequired() && Boolean.FALSE.equals(candidate.getSupportsStream())) {
             return "候选模型不支持流式输出";
         }
+        return null;
+    }
+
+    /** 检查候选配置的输入和输出上限。 */
+    private String capacityRejection(RouteCandidate candidate, AutoRequestProfile profile) {
         if (candidate.getMaxInputTokens() != null && candidate.getMaxInputTokens() > 0
                 && profile.estimatedInputTokens() > candidate.getMaxInputTokens()) {
             return "输入 Token 超过候选模型上限";

@@ -2,12 +2,15 @@ package com.code.aigateway.api.request;
 
 import com.code.aigateway.core.stats.StatsRequestInfo;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -39,6 +42,13 @@ public class AnthropicMessagesRequest implements StatsRequestInfo {
      * </p>
      */
     private Object system;
+
+    /** 顶层自动提示缓存配置，含可选 TTL。 */
+    @JsonProperty("cache_control")
+    private Map<String, Object> cacheControl;
+
+    @JsonProperty("container")
+    private Object container;
 
     /** 最大输出 token 数（必填） */
     @JsonProperty("max_tokens")
@@ -74,6 +84,9 @@ public class AnthropicMessagesRequest implements StatsRequestInfo {
     @Valid
     private Thinking thinking;
 
+    @JsonProperty("output_config")
+    private Map<String, Object> outputConfig;
+
     /** 扩展元数据 */
     private Map<String, Object> metadata;
 
@@ -108,8 +121,21 @@ public class AnthropicMessagesRequest implements StatsRequestInfo {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class Tool {
+        /** 原生版本化工具的选项随工具类型变化，保留在该工具的作用域内。 */
+        @JsonAnyGetter
+        @JsonAnySetter
+        @lombok.Getter(lombok.AccessLevel.NONE)
+        private final Map<String, Object> nativeOptions = new LinkedHashMap<>();
+        private String type;
         private String name;
         private String description;
+        private Boolean strict;
+        @JsonProperty("cache_control")
+        private Map<String, Object> cacheControl;
+        @JsonProperty("allowed_callers")
+        private List<String> allowedCallers;
+        @JsonProperty("defer_loading")
+        private Boolean deferLoading;
         /** Anthropic 使用 input_schema 而非 parameters */
         @JsonProperty("input_schema")
         private Map<String, Object> inputSchema;

@@ -297,7 +297,7 @@ class OpenAiResponsesProtocolAdapterTest {
         }
 
         @Test
-        @DisplayName("不支持的 content 类型回退为空文本")
+        @DisplayName("Responses 专属 content 保留原始结构")
         void parse_unsupportedContentType_fallback() {
             Map<String, Object> request = Map.of(
                     "model", "gpt-4o",
@@ -314,9 +314,10 @@ class OpenAiResponsesProtocolAdapterTest {
 
             UnifiedRequest result = adapter.parse(request);
 
-            // SDK 对不支持的类型回退为空文本，不抛异常
             assertThat(result.getMessages()).hasSize(1);
-            assertThat(result.getMessages().get(0).getParts()).hasSize(1);
+            assertThat(result.getMessages().getFirst().getParts().getFirst().getType()).isEqualTo("responses_native");
+            assertThat(result.getMessages().getFirst().getParts().getFirst().getAttributes())
+                    .containsEntry("responses_native", Map.of("type", "input_file", "file_data", "dGVzdA=="));
         }
     }
 
@@ -427,11 +428,9 @@ class OpenAiResponsesProtocolAdapterTest {
 
             List<EncodedEvent> events = adapter.encodeStreamEvent(event, ctx);
 
-            // 首次应生成 output_item.added + output_text.delta
-            assertThat(events).hasSize(2);
-            assertThat(events.get(0).eventName()).isEqualTo("response.output_item.added");
-            assertThat(events.get(1).eventName()).isEqualTo("response.output_text.delta");
-            assertThat(events.get(1).data()).contains("Hello");
+            assertThat(events).extracting(EncodedEvent::eventName).containsExactly("response.created", "response.in_progress",
+                    "response.output_item.added", "response.content_part.added", "response.output_text.delta");
+            assertThat(events.getLast().data()).contains("Hello");
         }
 
         @Test
@@ -453,9 +452,8 @@ class OpenAiResponsesProtocolAdapterTest {
 
             List<EncodedEvent> events = adapter.encodeStreamEvent(event, ctx);
 
-            assertThat(events).hasSize(2);
-            assertThat(events.get(0).eventName()).isEqualTo("response.output_item.added");
-            assertThat(events.get(1).eventName()).isEqualTo("response.reasoning_summary_text.delta");
+            assertThat(events).extracting(EncodedEvent::eventName).containsExactly("response.created", "response.in_progress",
+                    "response.output_item.added", "response.reasoning_summary_part.added", "response.reasoning_summary_text.delta");
         }
 
         @Test
@@ -539,6 +537,54 @@ class OpenAiResponsesProtocolAdapterTest {
     }
 
     // ===================== 辅助方法 =====================
+
+    @Test
+    void parallelArgumentsStayWithTheirCallAndTruncationKeepsOutput() throws Exception {
+        StreamEncodeContext ctx = new StreamEncodeContext("resp", 1, "test");
+        adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("A", "lookup", 3), ctx);
+        adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("B", "lookup", 7), ctx);
+        var firstDelta = adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(3, "{\"a\":1}"), ctx);
+        assertThat(objectMapper.readTree(firstDelta.getFirst().data()).path("output_index").asInt()).isZero();
+        adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(7, "{\"b\":2}"), ctx);
+        UnifiedUsage usage = new UnifiedUsage();
+        usage.setOutputTokens(6);
+        var end = adapter.encodeStreamEvent(UnifiedStreamEvent.done("length", usage), ctx);
+        assertThat(end.stream().map(EncodedEvent::eventName)).containsExactly(
+                "response.output_item.done", "response.output_item.done", "response.incomplete");
+        var response = objectMapper.readTree(end.getLast().data()).path("response");
+        assertThat(response.at("/incomplete_details/reason").asText()).isEqualTo("max_output_tokens");
+        assertThat(response.at("/output/0/call_id").asText()).isEqualTo("A");
+        assertThat(response.at("/output/0/arguments").asText()).isEqualTo("{\"a\":1}");
+        assertThat(response.at("/output/1/arguments").asText()).isEqualTo("{\"b\":2}");
+        assertThat(response.at("/output/1/status").asText()).isEqualTo("incomplete");
+        assertThat(response.at("/usage/output_tokens").asInt()).isEqualTo(6);
+    }
+
+    @Test
+    void incompleteJsonCannotBeAdvertisedAsAnExecutableCall() {
+        StreamEncodeContext ctx = new StreamEncodeContext("resp", 1, "test");
+        adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("A", "lookup", 0), ctx);
+        adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(0, "{\"x\":"), ctx);
+        assertThatThrownBy(() -> adapter.encodeStreamEvent(UnifiedStreamEvent.done("tool_calls"), ctx))
+                .hasMessageContaining("complete JSON object");
+    }
+
+    @Test
+    void replayPreservesParallelCallsOutputTextAndImageResults() {
+        var request = adapter.parse(Map.of("model", "test", "input", List.of(
+                Map.of("role", "user", "content", "start"),
+                Map.of("type", "message", "role", "assistant", "content", List.of(Map.of("type", "output_text", "text", "checking"))),
+                Map.of("type", "function_call", "call_id", "A", "name", "read", "arguments", "{}"),
+                Map.of("type", "function_call", "call_id", "B", "name", "read", "arguments", "{}"),
+                Map.of("type", "function_call_output", "call_id", "B", "output", List.of(
+                        Map.of("type", "input_image", "image_url", "data:image/png;base64,AA=="))))));
+        assertThat(request.getMessages()).extracting(UnifiedMessage::getRole).containsExactly("user", "assistant", "tool");
+        assertThat(request.getMessages().get(1).getToolCalls()).extracting(UnifiedToolCall::getId).containsExactly("A", "B");
+        assertThat(request.getMessages().get(1).getParts().getFirst().getText()).isEqualTo("checking");
+        assertThat(request.getMessages().getLast().getParts().getFirst().getMimeType()).isEqualTo("image/png");
+        assertThatThrownBy(() -> adapter.parse(Map.of("model", "test", "input", "continue", "previous_response_id", "resp")))
+                .hasMessageContaining("full input history");
+    }
 
     /** 构建文本响应 */
     private UnifiedResponse buildTextResponse(String text, String id, String model) {

@@ -4,14 +4,20 @@ import com.code.aigateway.sdk.protocol.EncodedEvent;
 import com.code.aigateway.sdk.protocol.StreamEncodeContext;
 import com.code.aigateway.core.model.StreamContext;
 import com.code.aigateway.sdk.error.ErrorCode;
+import com.code.aigateway.sdk.error.ProtocolException;
+import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedResponse;
 import com.code.aigateway.sdk.model.UnifiedStreamEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.type.TypeReference;
 import org.springframework.http.codec.ServerSentEvent;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * SDK 协议适配器抽象基类
@@ -26,9 +32,12 @@ import java.util.List;
 public abstract class AbstractSdkProtocolAdapter implements ProtocolAdapter {
 
     protected final ObjectMapper objectMapper;
+    private final ObjectMapper requestMapper;
 
     protected AbstractSdkProtocolAdapter(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
+        this.requestMapper = objectMapper.copy().setDefaultPropertyInclusion(
+                JsonInclude.Value.construct(JsonInclude.Include.NON_NULL, JsonInclude.Include.ALWAYS));
     }
 
     /** 获取底层 SDK 适配器实例 */
@@ -38,7 +47,17 @@ public abstract class AbstractSdkProtocolAdapter implements ProtocolAdapter {
 
     @Override
     public UnifiedRequest parse(Object rawRequest) {
-        return sdkAdapter().parse(rawRequest);
+        Map<String, Object> input = requestMapper.convertValue(rawRequest, new TypeReference<>() {});
+        UnifiedRequest parsed = sdkAdapter().parse(input);
+        Map<String, Object> history = parsed.getNativeHistory() == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(parsed.getNativeHistory());
+        for (String key : List.of("messages", "system", "input", "instructions", "contents", "systemInstruction")) {
+            if (input.containsKey(key)) {
+                history.put(key, input.get(key));
+            }
+        }
+        parsed.setNativeHistory(history);
+        return parsed;
     }
 
     @Override
@@ -70,7 +89,7 @@ public abstract class AbstractSdkProtocolAdapter implements ProtocolAdapter {
 
     @Override
     public Flux<ServerSentEvent<String>> encodeStreamError(Throwable throwable, StreamContext ctx) {
-        return toSseFlux(sdkAdapter().encodeStreamError(throwable, ctx.sdkContext()));
+        return toSseFlux(encodeStreamError(throwable, ctx.sdkContext()));
     }
 
     @Override
@@ -118,6 +137,9 @@ public abstract class AbstractSdkProtocolAdapter implements ProtocolAdapter {
      */
     @Override
     public final List<EncodedEvent> encodeStreamError(Throwable throwable, StreamEncodeContext context) {
+        if (throwable instanceof GatewayException error) {
+            throwable = new ProtocolException(error.getErrorCode(), error.getMessage(), error.getParam());
+        }
         return sdkAdapter().encodeStreamError(throwable, context);
     }
 

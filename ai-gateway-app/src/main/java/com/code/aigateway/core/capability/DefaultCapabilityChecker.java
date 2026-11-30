@@ -2,6 +2,12 @@ package com.code.aigateway.core.capability;
 
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.core.router.RouteResult;
+import com.code.aigateway.core.error.GatewayException;
+import com.code.aigateway.provider.ProviderType;
+import com.code.aigateway.sdk.error.ErrorCode;
+import com.code.aigateway.sdk.model.UnifiedMessage;
+import com.code.aigateway.sdk.model.UnifiedPart;
+import java.util.Map;
 import org.springframework.stereotype.Component;
 
 /**
@@ -29,6 +35,71 @@ public class DefaultCapabilityChecker implements CapabilityChecker {
      */
     @Override
     public void validate(UnifiedRequest request, RouteResult routeResult) {
-        // 当前不对 reasoning / thinking 做前置拦截，避免误伤可转换链路。
+        ProviderType provider = routeResult.getProviderType();
+        validateResponsesTools(request, provider);
+        if (provider != ProviderType.ANTHROPIC) {
+            String param = request.anthropicServerToolParam();
+            if (param != null) {
+                throw unsupported(param, "Anthropic server tool execution and its history require an Anthropic upstream");
+            }
+        }
+        if (("rerank".equals(request.getRequestProtocol()) || "openai-embedding".equals(request.getRequestProtocol()))
+                && provider != ProviderType.OPENAI) {
+            throw unsupported("model", "This provider does not implement " + request.getRequestProtocol());
+        }
+        if (provider != ProviderType.GEMINI && "gemini".equals(request.getRequestProtocol())
+                && request.getTools() != null && request.getTools().stream().anyMatch(tool ->
+                "google_search".equals(tool.getType()) || "code_execution".equals(tool.getType()))) {
+            throw unsupported("tools", "Gemini built-in tools require a Gemini upstream");
+        }
+        if (request.getMessages() == null) {
+            return;
+        }
+        for (UnifiedMessage message : request.getMessages()) {
+            if ((provider == ProviderType.ANTHROPIC || provider == ProviderType.GEMINI)
+                    && ("developer".equals(message.getRole()) || "system".equals(message.getRole()))) {
+                throw unsupported("openai-responses".equals(request.getRequestProtocol()) ? "input" : "messages",
+                        "This upstream cannot preserve the role and position of the " + message.getRole() + " instruction");
+            }
+            if (provider != ProviderType.GEMINI && message.getToolCalls() != null
+                    && message.getToolCalls().stream().anyMatch(call -> call.getThoughtSignature() != null)) {
+                throw unsupported("contents", "Signed Gemini tool calls require a Gemini upstream");
+            }
+            if (Boolean.TRUE.equals(message.getToolResultError())
+                    && provider != ProviderType.ANTHROPIC && provider != ProviderType.GEMINI) {
+                throw unsupported("messages", "This upstream cannot preserve the tool result error flag");
+            }
+            if (message.getParts() == null) {
+                continue;
+            }
+            for (UnifiedPart part : message.getParts()) {
+                if (provider != ProviderType.OPENAI_RESPONSES && ("responses_native".equals(part.getType())
+                        || (part.getAttributes() != null && part.getAttributes().get("responses_reasoning")
+                                instanceof Map<?, ?> reasoning && reasoning.get("encrypted_content") != null))) {
+                    throw unsupported("input", "This history item requires a Responses upstream");
+                }
+                if ("tool".equals(message.getRole()) && "image".equals(part.getType())
+                        && provider == ProviderType.OPENAI) {
+                    throw unsupported("messages", "This upstream cannot replay image tool results");
+                }
+            }
+        }
+    }
+
+    /** Responses 服务端工具与原生选择策略需要由 Responses 上游解释。 */
+    private void validateResponsesTools(UnifiedRequest request, ProviderType provider) {
+        if (provider == ProviderType.OPENAI_RESPONSES || !"openai-responses".equals(request.getRequestProtocol())) return;
+        if (request.getTools() != null && request.getTools().stream()
+                .anyMatch(tool -> "responses_native".equals(tool.getToolCategory()))) {
+            throw unsupported("tools", "This tool declaration requires a Responses upstream");
+        }
+        if (request.getToolChoice() != null && "responses_native".equals(request.getToolChoice().getType())) {
+            throw unsupported("tool_choice", "This tool choice requires a Responses upstream");
+        }
+    }
+
+    /** 标明候选无法保留的协议字段，供路由选择下一个候选。 */
+    private GatewayException unsupported(String param, String message) {
+        return new GatewayException(ErrorCode.CAPABILITY_NOT_SUPPORTED, message, param);
     }
 }

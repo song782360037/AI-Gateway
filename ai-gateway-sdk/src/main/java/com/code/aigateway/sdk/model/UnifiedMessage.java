@@ -22,6 +22,9 @@ public class UnifiedMessage {
     /** 工具调用 ID（role 为 tool 时使用） */
     private String toolCallId;
 
+    /** Explicit tool result failure, when supported by the source protocol. */
+    private Boolean toolResultError;
+
     /** 工具名称 */
     private String toolName;
 

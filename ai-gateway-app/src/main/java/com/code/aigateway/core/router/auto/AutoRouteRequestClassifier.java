@@ -1,11 +1,11 @@
 package com.code.aigateway.core.router.auto;
 
 import com.code.aigateway.sdk.model.UnifiedGenerationConfig;
-import com.code.aigateway.sdk.model.UnifiedMessage;
 import com.code.aigateway.sdk.model.UnifiedPart;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedResponseFormat;
 import com.code.aigateway.sdk.model.UnifiedToolChoice;
+import com.code.aigateway.core.token.RequestTokenEstimate;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -19,12 +19,16 @@ import java.util.Map;
 public class AutoRouteRequestClassifier {
 
     public AutoRequestProfile classify(UnifiedRequest request) {
-        int estimatedInputTokens = estimateInputTokens(request);
+        int estimatedInputTokens = RequestTokenEstimate.forRouting(request);
         boolean visionRequired = hasImage(request);
-        boolean toolsRequired = request.getTools() != null && !request.getTools().isEmpty();
+        boolean toolsRequired = request.getTools() != null && !request.getTools().isEmpty()
+                || request.getNativeHistory() != null && request.getNativeHistory().get("tools") instanceof List<?> tools && !tools.isEmpty()
+                || request.getMessages() != null && request.getMessages().stream().anyMatch(message ->
+                "tool".equals(message.getRole()) || message.getToolCalls() != null && !message.getToolCalls().isEmpty());
         boolean toolChoiceRequired = isToolChoiceRequired(request.getToolChoice());
         boolean reasoningRequired = isReasoningRequired(request.getGenerationConfig());
-        boolean jsonRequired = isJsonRequired(request.getResponseFormat());
+        boolean jsonRequired = isJsonRequired(request.getResponseFormat()) || request.getGenerationConfig() != null
+                && isJsonRequired(request.getGenerationConfig().getResponseFormat());
         boolean streamRequired = Boolean.TRUE.equals(request.getStream());
         Integer requestedOutputTokens = request.getGenerationConfig() == null
                 ? null : request.getGenerationConfig().getMaxOutputTokens();
@@ -43,28 +47,6 @@ public class AutoRouteRequestClassifier {
                 requestedOutputTokens,
                 complexity,
                 intent);
-    }
-
-    private int estimateInputTokens(UnifiedRequest request) {
-        int characters = length(request.getSystemPrompt());
-        List<UnifiedMessage> messages = request.getMessages();
-        if (messages != null) {
-            for (UnifiedMessage message : messages) {
-                characters += estimateMessageCharacters(message);
-            }
-        }
-        return Math.max(1, (int) Math.ceil(characters / 4.0));
-    }
-
-    private int estimateMessageCharacters(UnifiedMessage message) {
-        int characters = length(message.getRole()) + length(message.getToolName()) + length(message.getToolCallId());
-        if (message.getParts() == null) {
-            return characters;
-        }
-        for (UnifiedPart part : message.getParts()) {
-            characters += length(part.getText()) + length(part.getUrl()) + length(part.getBase64Data());
-        }
-        return characters;
     }
 
     private boolean hasImage(UnifiedRequest request) {
@@ -139,7 +121,4 @@ public class AutoRouteRequestClassifier {
         return AutoRequestProfile.Complexity.SIMPLE;
     }
 
-    private int length(String value) {
-        return value == null ? 0 : value.length();
-    }
 }

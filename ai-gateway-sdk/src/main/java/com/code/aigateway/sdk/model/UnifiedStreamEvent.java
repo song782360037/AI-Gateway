@@ -30,6 +30,9 @@ public class UnifiedStreamEvent {
     /** 输出索引（多输出场景） */
     private Integer outputIndex;
 
+    /** Chat choice index is separate from the tool slot within that choice. */
+    private Integer choiceIndex;
+
     /** 输出项 ID（OpenAI Responses 使用） */
     private String itemId;
 

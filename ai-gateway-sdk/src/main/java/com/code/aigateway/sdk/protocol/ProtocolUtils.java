@@ -42,7 +42,7 @@ final class ProtocolUtils {
                 ? "internal server error"
                 : throwable.getMessage();
         String param = throwable instanceof ProtocolException pe ? pe.getParam() : null;
-        return adapter.buildError(message, adapter.mapErrorType(errorCode), errorCode.name(), param);
+        return adapter.buildError(message, adapter.mapErrorType(errorCode), errorCode.wireCode(), param);
     }
 
     /** 安全地将 Map<?, ?> 转为 Map<String, Object> */

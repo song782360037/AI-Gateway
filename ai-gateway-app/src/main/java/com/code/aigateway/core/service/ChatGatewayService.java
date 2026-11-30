@@ -1,11 +1,14 @@
 package com.code.aigateway.core.service;
 
 import com.code.aigateway.core.capability.CapabilityChecker;
+import com.code.aigateway.core.error.GatewayException;
+import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.model.StreamContext;
 import com.code.aigateway.sdk.model.UnifiedReasoningConfig;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedStreamEvent;
 import com.code.aigateway.sdk.model.UnifiedUsage;
+import com.code.aigateway.sdk.model.ProtocolType;
 import com.code.aigateway.core.protocol.ProtocolAdapter;
 import com.code.aigateway.core.resilience.FailoverStrategy;
 import com.code.aigateway.core.router.ModelRouter;
@@ -76,12 +79,14 @@ public class ChatGatewayService extends AbstractGatewayService {
         String responseId = "chatcmpl-" + UUID.randomUUID();
         long created = Instant.now().getEpochSecond();
         AtomicReference<UnifiedUsage> finalUsageRef = new AtomicReference<>();
-        AtomicBoolean terminalEventSeen = new AtomicBoolean(false);
+        AtomicReference<UnifiedStreamEvent> deferredEnd = new AtomicReference<>();
+        AtomicBoolean downstreamFinished = new AtomicBoolean(false);
 
         // StreamContext 必须在流链外创建，确保首 token 延迟统计标志跨事件共享
         String streamModel = context != null && context.getRouteResult() != null
                 ? context.getRouteResult().getTargetModel() : "";
         StreamContext streamCtx = new StreamContext(responseId, created, streamModel, objectMapper);
+        streamCtx.sdkContext().setIncludeChatUsage(unifiedRequest.isIncludeStreamUsage());
 
         AtomicReference<Throwable> streamErrorRef = new AtomicReference<>();
 
@@ -97,13 +102,18 @@ public class ChatGatewayService extends AbstractGatewayService {
                         // failover 后同步更新 StreamContext 中的实际模型名
                         streamCtx.setModel(routeResult.getTargetModel());
                         ProviderClient client = providerClientFactory.getClient(routeResult.getProviderType());
-                        return client.streamChat(unifiedRequest);
+                        AtomicBoolean terminalEventSeen = new AtomicBoolean(false);
+                        return client.streamChat(unifiedRequest)
+                                .doOnNext(event -> {
+                                    if (isTerminalStreamEvent(event)) {
+                                        terminalEventSeen.set(true);
+                                    }
+                                })
+                                .concatWith(Flux.defer(() -> terminalEventSeen.get() ? Flux.empty()
+                                        : Flux.error(new GatewayException(ErrorCode.PROVIDER_ERROR,
+                                                "Upstream stream closed before its terminal event"))));
                     }, correlationId, context)
                             .doOnNext(event -> {
-                                // 记录 provider 已输出终止事件，避免正常结束后因连接关闭被误判为取消。
-                                if (isTerminalStreamEvent(event)) {
-                                    terminalEventSeen.set(true);
-                                }
                                 // "done" 事件携带 finish_reason 和可能的 usage。
                                 // "usage_only" 事件来自 OpenAI 的 usage-only chunk（choices:[]）。
                                 if ((isTerminalStreamEvent(event) || "usage_only".equals(event.getType()))
@@ -111,23 +121,54 @@ public class ChatGatewayService extends AbstractGatewayService {
                                     finalUsageRef.set(event.getUsage());
                                 }
                             })
-                            .concatMap(event -> adapter.encodeStreamEvent(event, streamCtx)),
+                            .concatMap(event -> {
+                                if ((adapter.getProtocolType() == ProtocolType.OPENAI_RESPONSES || adapter.getProtocolType() == ProtocolType.GEMINI)
+                                        && isTerminalStreamEvent(event)) {
+                                    deferredEnd.set(event);
+                                    return Flux.empty();
+                                }
+                                var encoded = adapter.encodeStreamEvent(event, streamCtx);
+                                if (isTerminalStreamEvent(event) && adapter.getProtocolType() == ProtocolType.OPENAI_CHAT) {
+                                    // These protocols expose finish_reason in their unnamed final chunk.
+                                    return encoded.doOnNext(frame -> downstreamFinished.set(true));
+                                }
+                                return encoded;
+                            }),
+                    Flux.defer(() -> {
+                        UnifiedStreamEvent end = deferredEnd.get();
+                        if (end == null) {
+                            return Flux.empty();
+                        }
+                        end.setUsage(finalUsageRef.get());
+                        var encoded = adapter.encodeStreamEvent(end, streamCtx);
+                        if (adapter.getProtocolType() == ProtocolType.GEMINI) {
+                            return encoded.doOnNext(frame -> downstreamFinished.set(true));
+                        }
+                        return encoded;
+                    }),
                     // 流终止事件（如 OpenAI 的 [DONE]、Anthropic 的 message_stop）
-                    adapter.terminalStreamEvents(streamCtx)
+                    Flux.defer(() -> adapter.terminalStreamEvents(streamCtx))
                 )
+                .doOnNext(frame -> {
+                    String name = frame.event();
+                    if ("message_stop".equals(name) || "response.completed".equals(name)
+                            || "response.incomplete".equals(name)) {
+                        downstreamFinished.set(true);
+                    }
+                })
                 .doOnError(ex -> requestStatsCollector.collectError(context, ex))
                 .onErrorResume(ex -> {
                     streamErrorRef.set(ex);
-                    return Flux.concat(
-                            adapter.encodeStreamError(ex, streamCtx),
-                            adapter.terminalStreamEvents(streamCtx)
-                    );
+                    streamCtx.sdkContext().setIncludeChatUsage(false);
+                    var errorEvents = adapter.encodeStreamError(ex, streamCtx);
+                    return adapter.getProtocolType() == ProtocolType.OPENAI_CHAT
+                            ? errorEvents.concatWith(Flux.defer(() -> adapter.terminalStreamEvents(streamCtx)))
+                            : errorEvents;
                 })
                 .doOnComplete(() -> {
-                // 记录首token响应时间（仅流式请求支持，非流式不经过 StreamContext）
-                if (context != null && streamCtx.getFirstTokenLatencyMs() >= 0) {
-                    context.setFirstTokenLatencyMs(streamCtx.getFirstTokenLatencyMs());
-                }
+                    if (context != null && streamCtx.getFirstTokenLatencyMs() >= 0) {
+                        context.setFirstTokenLatencyMs(streamCtx.getFirstTokenLatencyMs());
+                    }
                     if (streamErrorRef.get() == null) {
                         requestStatsCollector.collectStreamSuccess(context, finalUsageRef.get());
                     }
@@ -137,8 +178,12 @@ public class ChatGatewayService extends AbstractGatewayService {
                     if (context != null && streamCtx.getFirstTokenLatencyMs() >= 0) {
                         context.setFirstTokenLatencyMs(streamCtx.getFirstTokenLatencyMs());
                     }
-                    if (streamErrorRef.get() == null && !terminalEventSeen.get()) {
-                        requestStatsCollector.collectStreamCancelled(context, finalUsageRef.get());
+                    if (streamErrorRef.get() == null) {
+                        if (downstreamFinished.get()) {
+                            requestStatsCollector.collectStreamSuccess(context, finalUsageRef.get());
+                        } else {
+                            requestStatsCollector.collectStreamCancelled(context, finalUsageRef.get());
+                        }
                     }
                 });
     }

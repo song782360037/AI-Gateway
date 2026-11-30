@@ -8,6 +8,8 @@ import com.code.aigateway.sdk.model.UnifiedPart;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedTool;
 import com.code.aigateway.sdk.model.UnifiedToolCall;
+import com.code.aigateway.sdk.protocol.OpenAiResponsesProtocolAdapter;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.code.aigateway.core.router.RouteResult;
 import com.code.aigateway.provider.ProviderType;
 import org.junit.jupiter.api.Test;
@@ -133,6 +135,20 @@ class DefaultCapabilityCheckerTest {
                 .providerName("openai")
                 .targetModel("gpt-5.4")
                 .build();
+    }
+
+    @Test
+    void responsesNativeToolsChoicesAndItemsRequireMatchingUpstream() {
+        var adapter = new OpenAiResponsesProtocolAdapter(new ObjectMapper());
+        for (var request : List.of(
+                adapter.parse(Map.of("model", "m", "input", "query",
+                        "tools", List.of(Map.of("type", "file_search", "vector_store_ids", List.of("vs_1"))))),
+                adapter.parse(Map.of("model", "m", "input", "query", "tool_choice", Map.of("type", "file_search"))),
+                adapter.parse(Map.of("model", "m", "input", List.of(Map.of("type", "file_search_call",
+                        "id", "fs_1", "queries", List.of("query"))))))) {
+            assertDoesNotThrow(() -> capabilityChecker.validate(request, openAiResponsesRoute()));
+            assertThrows(GatewayException.class, () -> capabilityChecker.validate(request, anthropicRoute()));
+        }
     }
 
     private RouteResult anthropicRoute() {

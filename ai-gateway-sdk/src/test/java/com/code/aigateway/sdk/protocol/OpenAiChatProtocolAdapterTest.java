@@ -349,6 +349,7 @@ class OpenAiChatProtocolAdapterTest {
         @Test
         @DisplayName("tool_call_delta 事件编码")
         void encodeStreamEvent_toolCallDelta() {
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("call", "search", 0), ctx);
             UnifiedStreamEvent event = UnifiedStreamEvent.toolCallDelta(0, "{\"query\":");
 
             List<EncodedEvent> events = adapter.encodeStreamEvent(event, ctx);

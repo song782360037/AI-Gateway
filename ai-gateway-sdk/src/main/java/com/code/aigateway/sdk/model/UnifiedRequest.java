@@ -1,6 +1,8 @@
 package com.code.aigateway.sdk.model;
 
 import lombok.Data;
+import lombok.ToString;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import java.util.List;
 import java.util.Map;
@@ -13,6 +15,11 @@ import java.util.Map;
  */
 @Data
 public class UnifiedRequest {
+
+    /** 入站消息的原始结构，仅供匹配协议的上游回放。 */
+    @JsonIgnore
+    @ToString.Exclude
+    private Map<String, Object> nativeHistory;
 
     /** 请求协议类型（如 openai-chat） */
     private String requestProtocol;
@@ -35,6 +42,18 @@ public class UnifiedRequest {
     /** 工具定义列表 */
     private List<UnifiedTool> tools;
 
+    /** 返回要求 Anthropic 服务端执行或回放的原始参数位置。 */
+    public String anthropicServerToolParam() {
+        if (!"anthropic".equals(requestProtocol)) return null;
+        if (tools != null && tools.stream().anyMatch(tool -> "server_web_search".equals(tool.getToolCategory())
+                || "server_code_execution".equals(tool.getToolCategory())
+                || "anthropic_native".equals(tool.getToolCategory()))) return "tools";
+        if (messages != null && messages.stream().filter(message -> message.getParts() != null)
+                .flatMap(message -> message.getParts().stream())
+                .anyMatch(part -> "anthropic_server_history".equals(part.getType()))) return "messages";
+        return null;
+    }
+
     /** 工具选择配置 */
     private UnifiedToolChoice toolChoice;
 
@@ -46,6 +65,9 @@ public class UnifiedRequest {
 
     /** 是否流式输出 */
     private Boolean stream;
+
+    /** Emit the optional Chat Completions usage chunk. */
+    private boolean includeStreamUsage;
 
     /** 元数据（扩展字段，如 statsContext 等 App 层特有对象） */
     private Map<String, Object> metadata;

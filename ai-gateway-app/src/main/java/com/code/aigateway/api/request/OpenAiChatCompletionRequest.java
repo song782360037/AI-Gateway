@@ -90,6 +90,9 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
      */
     private Boolean stream = false;
 
+    @JsonProperty("stream_options")
+    private Map<String, Object> streamOptions;
+
     /**
      * 工具定义列表
      */
@@ -163,6 +166,10 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
          */
         private Object content;
 
+        /** 推理模型在工具续轮中回传的助手思考内容。 */
+        @JsonProperty("reasoning_content")
+        private String reasoningContent;
+
         /**
          * 工具调用 ID（当 role 为 tool 时使用）
          */
@@ -216,7 +223,7 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
         /**
          * 函数参数 JSON 字符串
          */
-        private String arguments;
+        private Object arguments;
     }
 
     /**

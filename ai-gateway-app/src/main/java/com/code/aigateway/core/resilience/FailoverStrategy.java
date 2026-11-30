@@ -64,7 +64,7 @@ public class FailoverStrategy {
                 if (circuitBreakerManager.isCircuitOpen(candidate.getProviderName(), candidate.getTargetModel())) {
                     log.warn("[故障转移] provider={}, model={} 熔断已打开, correlationId={}",
                             candidate.getProviderName(), candidate.getTargetModel(), correlationId);
-                    candidateErrors.add(new CandidateError(candidate.getProviderName(), candidate.getTargetModel(), "circuit-open"));
+                    candidateErrors.add(new CandidateError(candidate.getProviderName(), candidate.getTargetModel(), "circuit-open", null));
                     recorder.record(index, candidate, "CIRCUIT_OPEN", "circuit-open", null, null, 0, null);
                     if (context != null) {
                         context.incrementCircuitOpenSkippedCount();
@@ -99,7 +99,7 @@ public class FailoverStrategy {
                             }
                             log.warn("[故障转移] 候选 #{} 失败: provider={}, error={}, correlationId={}",
                                     index, candidate.getProviderName(), ex.getMessage(), correlationId);
-                            candidateErrors.add(new CandidateError(candidate.getProviderName(), candidate.getTargetModel(), extractErrorMessage(ex)));
+                            candidateErrors.add(candidateError(candidate, ex));
                             recorder.upsert(index, candidate, "FAILED",
                                     extractErrorMessage(ex), extractHttpStatus(ex), extractErrorType(ex),
                                     recorder.retryDelta(retryStart), attemptStart);
@@ -171,7 +171,7 @@ public class FailoverStrategy {
         if (circuitBreakerManager.isCircuitOpen(candidate.getProviderName(), candidate.getTargetModel())) {
             log.warn("[故障转移-流式] provider={}, model={} 熔断已打开, correlationId={}",
                     candidate.getProviderName(), candidate.getTargetModel(), correlationId);
-            candidateErrors.add(new CandidateError(candidate.getProviderName(), candidate.getTargetModel(), "circuit-open"));
+            candidateErrors.add(new CandidateError(candidate.getProviderName(), candidate.getTargetModel(), "circuit-open", null));
             recorder.record(index, candidate, "CIRCUIT_OPEN", "circuit-open", null, null, 0, null);
             if (context != null) {
                 context.incrementCircuitOpenSkippedCount();
@@ -217,7 +217,7 @@ public class FailoverStrategy {
                     }
                     log.warn("[故障转移-流式] 候选 #{} 失败: provider={}, model={}, error={}, correlationId={}",
                             index, candidate.getProviderName(), candidate.getTargetModel(), ex.getMessage(), correlationId);
-                    candidateErrors.add(new CandidateError(candidate.getProviderName(), candidate.getTargetModel(), extractErrorMessage(ex)));
+                    candidateErrors.add(candidateError(candidate, ex));
                     recorder.upsert(index, candidate, "FAILED",
                             extractErrorMessage(ex), extractHttpStatus(ex), extractErrorType(ex),
                             recorder.retryDelta(retryStart), attemptStart);
@@ -257,7 +257,9 @@ public class FailoverStrategy {
         if (ex instanceof GatewayException gwEx) {
             ErrorCode code = gwEx.getErrorCode();
             return code == ErrorCode.PROVIDER_AUTH_ERROR
+                    || code == ErrorCode.INVALID_REQUEST
                     || code == ErrorCode.PROVIDER_BAD_REQUEST
+                    || code == ErrorCode.PROVIDER_RESPONSE_TOO_LARGE
                     || code == ErrorCode.PROVIDER_RESOURCE_NOT_FOUND;
         }
         return false;
@@ -292,6 +294,10 @@ public class FailoverStrategy {
         if (candidateErrors.isEmpty()) {
             return new GatewayException(ErrorCode.PROVIDER_CIRCUIT_OPEN, "all providers are circuit-open or unavailable");
         }
+        if (candidateErrors.stream().allMatch(error -> error.actionableFailure() != null)
+                && candidateErrors.stream().map(error -> error.actionableFailure().getErrorCode()).distinct().count() == 1) {
+            return candidateErrors.get(0).actionableFailure();
+        }
         String details = candidateErrors.stream()
                 .map(e -> e.provider() + "/" + e.model() + ": " + e.error())
                 .collect(Collectors.joining("; "));
@@ -303,5 +309,12 @@ public class FailoverStrategy {
         if (context != null) context.setTerminalStage(terminalStage);
     }
 
-    private record CandidateError(String provider, String model, String error) {}
+    /** Preserve a shared actionable cause once every eligible route has failed. */
+    private CandidateError candidateError(RouteResult route, Throwable error) {
+        GatewayException actionable = error instanceof GatewayException ge
+                && (ge.getErrorCode() == ErrorCode.CONTEXT_LENGTH_EXCEEDED || "invalid_tool_arguments".equals(ge.getUpstreamErrorType())) ? ge : null;
+        return new CandidateError(route.getProviderName(), route.getTargetModel(), extractErrorMessage(error), actionable);
+    }
+
+    private record CandidateError(String provider, String model, String error, GatewayException actionableFailure) {}
 }

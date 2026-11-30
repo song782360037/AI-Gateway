@@ -45,6 +45,12 @@ public enum ErrorCode {
     /** 提供商请求格式错误 */
     PROVIDER_BAD_REQUEST,
 
+    /** 当前模型的上下文窗口不足。 */
+    CONTEXT_LENGTH_EXCEEDED,
+
+    /** 上游 JSON 响应或单个 SSE 事件超过网关解码预算。 */
+    PROVIDER_RESPONSE_TOO_LARGE,
+
     /** 提供商资源未找到 */
     PROVIDER_RESOURCE_NOT_FOUND,
 
@@ -70,5 +76,10 @@ public enum ErrorCode {
     CONFIG_REFRESH_FAILED,
 
     /** 内部错误 */
-    INTERNAL_ERROR
+    INTERNAL_ERROR;
+
+    /** Keep the native context-length code recognizable by OpenAI-compatible clients. */
+    public String wireCode() {
+        return this == CONTEXT_LENGTH_EXCEEDED ? "context_length_exceeded" : name();
+    }
 }

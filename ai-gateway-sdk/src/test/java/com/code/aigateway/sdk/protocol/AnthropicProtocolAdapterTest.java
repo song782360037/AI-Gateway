@@ -30,6 +30,37 @@ class AnthropicProtocolAdapterTest {
         adapter = new AnthropicProtocolAdapter(objectMapper);
     }
 
+    @Test
+    void parallelToolArgumentDeltasRemainInTheirOwnSequentialBlocks() throws Exception {
+        var ctx = new StreamEncodeContext("msg_1", 0, "test");
+        var upstream = List.of(UnifiedStreamEvent.toolCall("a", "lookup", 0),
+                UnifiedStreamEvent.toolCall("b", "lookup", 1),
+                UnifiedStreamEvent.toolCallDelta(1, "{\"b\":"),
+                UnifiedStreamEvent.toolCallDelta(0, "{\"a\":1}"),
+                UnifiedStreamEvent.toolCallDelta(1, "2}"),
+                UnifiedStreamEvent.done("tool_calls"));
+        var frames = upstream.stream().flatMap(event -> adapter.encodeStreamEvent(event, ctx).stream()).toList();
+        var actual = new java.util.ArrayList<String>();
+        for (var frame : frames) {
+            var json = objectMapper.readTree(frame.data());
+            if ("content_block_start".equals(frame.eventName())) actual.add(json.at("/content_block/id").asText());
+            if ("content_block_delta".equals(frame.eventName())) actual.add(json.get("index") + ":" + json.at("/delta/partial_json").asText());
+            if ("content_block_stop".equals(frame.eventName())) actual.add("stop:" + json.get("index"));
+        }
+        assertThat(actual).containsExactly("a", "0:{\"a\":1}", "stop:0", "b", "1:{\"b\":2}", "stop:1");
+    }
+
+    @Test
+    void malformedArgumentsCannotFinishACompleteToolCall() {
+        for (String args : List.of("{\"x\":", "[]", "{} true", " ")) {
+            var ctx = new StreamEncodeContext("msg_1", 0, "test");
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("a", "lookup", 0), ctx);
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(0, args), ctx);
+            assertThatThrownBy(() -> adapter.encodeStreamEvent(UnifiedStreamEvent.done("tool_calls"), ctx))
+                    .isInstanceOf(ProtocolException.class);
+        }
+    }
+
     // ===================== 基本属性 =====================
 
     @Test
@@ -594,17 +625,18 @@ class AnthropicProtocolAdapterTest {
         }
 
         @Test
-        @DisplayName("tool_call 编码生成 message_start + content_block_start(tool_use)")
+        @DisplayName("tool_call 在终态确认后输出完整的 tool_use")
         void encodeStreamEvent_toolCall() {
             UnifiedStreamEvent event = UnifiedStreamEvent.toolCall("tu_001", "search", null);
 
             List<EncodedEvent> events = adapter.encodeStreamEvent(event, ctx);
 
-            assertThat(events).hasSize(2);
+            assertThat(events).hasSize(1);
             assertThat(events.get(0).eventName()).isEqualTo("message_start");
-            assertThat(events.get(1).eventName()).isEqualTo("content_block_start");
-            assertThat(events.get(1).data()).contains("tool_use");
-            assertThat(events.get(1).data()).contains("search");
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(0, "{}"), ctx);
+            List<EncodedEvent> end = adapter.encodeStreamEvent(UnifiedStreamEvent.done("tool_calls"), ctx);
+            assertThat(end.getFirst().eventName()).isEqualTo("content_block_start");
+            assertThat(end.getFirst().data()).contains("tool_use", "search");
         }
 
         @Test
@@ -616,10 +648,11 @@ class AnthropicProtocolAdapterTest {
             UnifiedStreamEvent delta = UnifiedStreamEvent.toolCallDelta(0, "{\"q\":");
             List<EncodedEvent> events = adapter.encodeStreamEvent(delta, ctx);
 
-            // message_start 已发送，后续事件只产生 content_block_delta
-            assertThat(events).hasSize(1);
-            assertThat(events.get(0).eventName()).isEqualTo("content_block_delta");
-            assertThat(events.get(0).data()).contains("input_json_delta");
+            assertThat(events).isEmpty();
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(0, "1}"), ctx);
+            List<EncodedEvent> end = adapter.encodeStreamEvent(UnifiedStreamEvent.done("tool_calls"), ctx);
+            assertThat(end.get(1).eventName()).isEqualTo("content_block_delta");
+            assertThat(end.get(1).data()).contains("input_json_delta");
         }
 
         @Test

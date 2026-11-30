@@ -19,6 +19,7 @@ import com.code.aigateway.sdk.model.UnifiedResponse;
 import reactor.core.publisher.Mono;
 
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiFunction;
 
@@ -68,9 +69,16 @@ public abstract class AbstractGatewayService {
             ProviderClient client = providerClientFactory.getClient(routeResult.getProviderType());
             return providerCall.apply(client, unifiedRequest);
         }, correlationId, context)
-                .doOnNext(response -> requestStatsCollector.collectSuccess(context, response.getUsage()))
-                .doOnError(ex -> requestStatsCollector.collectError(context, ex))
-                .map(adapter::encodeResponse);
+                .map(response -> {
+                    Object encoded = response.getNativePayload() != null
+                            && (unifiedRequest.getRequestProtocol().equals(response.getProvider())
+                                || ("openai-chat".equals(unifiedRequest.getRequestProtocol())
+                                    && "openai".equals(response.getProvider())))
+                            ? response.getNativePayload() : adapter.encodeResponse(response);
+                    requestStatsCollector.collectSuccess(context, response.getUsage());
+                    return encoded;
+                })
+                .doOnError(ex -> requestStatsCollector.collectError(context, ex));
     }
 
     /**
@@ -101,12 +109,29 @@ public abstract class AbstractGatewayService {
             throw new GatewayException(ErrorCode.MODEL_NOT_FOUND,
                     "No available provider for model: " + unifiedRequest.getModel());
         }
-        capabilityChecker.validate(unifiedRequest, candidates.get(0));
-        if (context != null) {
-            context.setRouteResult(candidates.get(0));
-            applyFinalRouteContext(context, candidates.get(0));
+        List<RouteResult> compatible = new ArrayList<>(candidates.size());
+        GatewayException firstRejection = null;
+        for (RouteResult candidate : candidates) {
+            try {
+                capabilityChecker.validate(unifiedRequest, candidate);
+                compatible.add(candidate);
+            } catch (GatewayException ex) {
+                if (ex.getErrorCode() != ErrorCode.CAPABILITY_NOT_SUPPORTED) {
+                    throw ex;
+                }
+                if (firstRejection == null) {
+                    firstRejection = ex;
+                }
+            }
         }
-        return candidates;
+        if (compatible.isEmpty()) {
+            throw firstRejection;
+        }
+        if (context != null) {
+            context.setRouteResult(compatible.get(0));
+            applyFinalRouteContext(context, compatible.get(0));
+        }
+        return compatible;
     }
 
     protected void applyRouteContext(UnifiedRequest unifiedRequest, RouteResult routeResult,

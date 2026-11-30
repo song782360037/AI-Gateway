@@ -192,6 +192,13 @@ class GeminiProtocolAdapterTest {
         }
 
         @Test
+        void missingArgumentsRepresentAZeroArgumentGeminiCall() {
+            var request = adapter.parse(Map.of("model", "m", "contents", List.of(Map.of("role", "model",
+                    "parts", List.of(Map.of("functionCall", Map.of("name", "f")))))));
+            assertThat(request.getMessages().getFirst().getToolCalls().getFirst().getArgumentsJson()).isEqualTo("{}");
+        }
+
+        @Test
         @DisplayName("function 角色映射为 tool")
         void parse_functionRoleMapsToTool() {
             Map<String, Object> request = Map.of(
@@ -310,13 +317,13 @@ class GeminiProtocolAdapterTest {
                 // 基础映射
                 "stop, STOP",
                 "length, MAX_TOKENS",
-                "tool_calls, FUNCTION_CALL",
+                "tool_calls, STOP",
                 // 修复的语义丢失：content_filter→SAFETY（原为 STOP），error→OTHER
                 "content_filter, SAFETY",
                 "error, OTHER",
                 // Anthropic/OpenAI 原生 finishReason 归一
                 "end_turn, STOP",
-                "tool_use, FUNCTION_CALL",
+                "tool_use, STOP",
                 "max_tokens, MAX_TOKENS",
                 "refusal_stop, SAFETY"
         })
@@ -406,20 +413,24 @@ class GeminiProtocolAdapterTest {
 
             List<EncodedEvent> events = adapter.encodeStreamEvent(event, ctx);
 
-            assertThat(events).hasSize(1);
-            assertThat(events.get(0).data()).contains("functionCall");
-            assertThat(events.get(0).data()).contains("search");
+            assertThat(events).isEmpty();
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(0, "{}"), ctx);
+            assertThat(adapter.encodeStreamEvent(UnifiedStreamEvent.done("tool_calls"), ctx).getFirst().data())
+                    .contains("functionCall", "search", "fc_001");
         }
 
         @Test
         @DisplayName("tool_call_delta 事件编码")
         void encodeStreamEvent_toolCallDelta() {
-            UnifiedStreamEvent event = UnifiedStreamEvent.toolCallDelta(0, "{\"q\":\"test\"}");
-
-            List<EncodedEvent> events = adapter.encodeStreamEvent(event, ctx);
-
-            assertThat(events).hasSize(1);
-            assertThat(events.get(0).data()).contains("functionCall");
+            var first = UnifiedStreamEvent.toolCall("A", "lookup", 0);
+            first.setMetadata(Map.of("thoughtSignature", "signatureA"));
+            adapter.encodeStreamEvent(first, ctx);
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("B", "lookup", 1), ctx);
+            assertThat(adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(0, "{\"q\":"), ctx)).isEmpty();
+            assertThat(adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(1, "{\"q\":2}"), ctx)).isEmpty();
+            assertThat(adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(0, "1}"), ctx)).isEmpty();
+            String json = adapter.encodeStreamEvent(UnifiedStreamEvent.done("tool_calls"), ctx).getFirst().data();
+            assertThat(json).contains("\"id\":\"A\",\"args\":{\"q\":1}", "\"id\":\"B\",\"args\":{\"q\":2}", "signatureA");
         }
 
         @Test

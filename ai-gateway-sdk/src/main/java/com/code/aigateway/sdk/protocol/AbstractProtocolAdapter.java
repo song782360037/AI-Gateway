@@ -3,10 +3,7 @@ package com.code.aigateway.sdk.protocol;
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.sdk.error.ProtocolException;
 import com.code.aigateway.sdk.model.UnifiedPart;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,8 +16,6 @@ import java.util.Map;
  * </p>
  */
 public abstract class AbstractProtocolAdapter implements ProtocolAdapter {
-
-    private static final Logger log = LoggerFactory.getLogger(AbstractProtocolAdapter.class);
 
     protected final ObjectMapper objectMapper;
 
@@ -58,17 +53,9 @@ public abstract class AbstractProtocolAdapter implements ProtocolAdapter {
         return ProtocolUtils.stringify(objectMapper, obj);
     }
 
-    /** 将 JSON 字符串参数解析为 Map，失败时返回空 Map */
+    /** Verify complete arguments before exposing an executable tool call. */
     protected Object parseArguments(String argumentsJson) {
-        if (argumentsJson == null || argumentsJson.isBlank()) {
-            return Map.of();
-        }
-        try {
-            return objectMapper.readValue(argumentsJson, new TypeReference<Map<String, Object>>() {});
-        } catch (Exception e) {
-            log.debug("[ProtocolSDK] parseArguments failed, returning empty map", e);
-            return Map.of();
-        }
+        return ToolArguments.read(objectMapper, argumentsJson, ErrorCode.PROVIDER_ERROR, "tool_call.arguments");
     }
 
     /**
@@ -97,7 +84,7 @@ public abstract class AbstractProtocolAdapter implements ProtocolAdapter {
             case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED -> "invalid_request_error";
             case AUTH_FAILED, PROVIDER_AUTH_ERROR -> "authentication_error";
             case RATE_LIMITED, PROVIDER_RATE_LIMIT -> "rate_limit_error";
-            case PROVIDER_BAD_REQUEST -> "invalid_request_error";
+            case PROVIDER_BAD_REQUEST, CONTEXT_LENGTH_EXCEEDED -> "invalid_request_error";
             case PROVIDER_RESOURCE_NOT_FOUND, PROVIDER_NOT_FOUND -> "invalid_request_error";
             case PROVIDER_TIMEOUT -> "server_error";
             case PROVIDER_CIRCUIT_OPEN, PROVIDER_DISABLED -> "server_error";

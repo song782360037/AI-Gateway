@@ -1,6 +1,9 @@
 package com.code.aigateway.sdk.model;
 
 import lombok.Data;
+import lombok.ToString;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,6 +17,11 @@ import java.util.Map;
  */
 @Data
 public class UnifiedResponse {
+
+    /** 同协议响应保留上游输出项和签名，跨协议使用统一字段编码。 */
+    @JsonIgnore
+    @ToString.Exclude
+    private JsonNode nativePayload;
 
     /** 响应唯一标识 */
     private String id;

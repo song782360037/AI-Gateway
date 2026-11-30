@@ -3,6 +3,8 @@ package com.code.aigateway.provider;
 import com.code.aigateway.common.util.CustomHeaderUtils;
 import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.sdk.error.ErrorCode;
+import com.code.aigateway.sdk.error.ProtocolException;
+import com.code.aigateway.sdk.protocol.ToolArguments;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.core.GatewayMetadataKeys;
 import com.code.aigateway.core.resilience.CircuitBreakerManager;
@@ -17,6 +19,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
@@ -34,6 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 /**
  * Provider 抽象基类
@@ -49,6 +53,12 @@ public abstract class AbstractProviderClient implements ProviderClient {
 
     /** metadata key：thinking 参数兼容模式（full / simplified），由路由层写入 */
     public static final String META_THINKING_COMPAT_MODE = "thinkingCompatMode";
+    private static final String CONTEXT_LIMIT_MESSAGE =
+            "The model's context window was exceeded. Shorten the conversation and retry.";
+    private static final Pattern ANTHROPIC_INPUT_LIMIT =
+            Pattern.compile("prompt is too long: [0-9]+ tokens > [0-9]+ maximum");
+    private static final Pattern GEMINI_INPUT_LIMIT = Pattern.compile(
+            "The input token count \\([0-9]+\\) exceeds the maximum number of tokens allowed \\([0-9]+\\)\\.");
 
     protected final ReactorClientHttpConnector httpConnector;
     protected final ObjectMapper objectMapper;
@@ -66,6 +76,19 @@ public abstract class AbstractProviderClient implements ProviderClient {
     }
 
     // ==================== 运行时配置 ====================
+
+    /** 仅在协议匹配时恢复入站历史；路由、鉴权和生成参数由网关构造。 */
+    protected static void preserveNativeHistory(UnifiedRequest request, Map<String, Object> body,
+                                               String protocol, String... fields) {
+        if (!protocol.equals(request.getRequestProtocol()) || request.getNativeHistory() == null) {
+            return;
+        }
+        for (String field : fields) {
+            if (request.getNativeHistory().containsKey(field)) {
+                body.put(field, request.getNativeHistory().get(field));
+            }
+        }
+    }
 
     /**
      * 解析 provider 运行时配置。
@@ -150,6 +173,15 @@ public abstract class AbstractProviderClient implements ProviderClient {
 
     // ==================== WebClient 构建 ====================
 
+    /** Apply the same per-response/per-event budget with each provider's own authentication. */
+    protected WebClient.Builder providerWebClientBuilder(ProviderRuntimeConfig config) {
+        return WebClient.builder()
+                .clientConnector(httpConnector)
+                .baseUrl(config.baseUrl())
+                .codecs(codecs -> codecs.defaultCodecs()
+                        .maxInMemorySize(gatewayProperties.getHttpClient().getMaxResponseBytes()));
+    }
+
     /**
      * 构建 WebClient，默认使用 Bearer Token 认证。
      * 子类可覆盖以自定义认证方式（如 Anthropic 的 x-api-key header）。
@@ -163,9 +195,7 @@ public abstract class AbstractProviderClient implements ProviderClient {
      * @param correlationId 请求链路追踪 ID，透传至下游 Provider
      */
     protected WebClient buildWebClient(ProviderRuntimeConfig config, String correlationId) {
-        WebClient.Builder builder = WebClient.builder()
-                .clientConnector(httpConnector)
-                .baseUrl(config.baseUrl());
+        WebClient.Builder builder = providerWebClientBuilder(config);
         // 先设置自定义请求头（优先级最低）
         CustomHeaderUtils.applyCustomHeaders(builder, config.customHeaders(), "Provider客户端");
         // 再设置认证头（优先级最高，不可被自定义头覆盖）
@@ -474,45 +504,44 @@ public abstract class AbstractProviderClient implements ProviderClient {
     protected Throwable mapTransportError(Throwable throwable) {
         Throwable cause = throwable;
         int depth = 0;
-        while (cause.getCause() != null && depth < 10) {
-            if (cause.getCause() instanceof GatewayException) {
-                return cause.getCause();
+        while (cause != null && depth < 10) {
+            if (cause instanceof DataBufferLimitException) {
+                return new GatewayException(ErrorCode.PROVIDER_RESPONSE_TOO_LARGE,
+                        "upstream response exceeds the configured decode limit of "
+                                + gatewayProperties.getHttpClient().getMaxResponseBytes() + " bytes");
             }
-            if (cause.getCause() instanceof java.util.concurrent.TimeoutException) {
+            if (cause instanceof GatewayException) {
+                return cause;
+            }
+            if (cause instanceof TimeoutException) {
                 return new GatewayException(ErrorCode.PROVIDER_TIMEOUT, "provider request timeout");
             }
             cause = cause.getCause();
             depth++;
-        }
-        if (throwable instanceof GatewayException) {
-            return throwable;
-        }
-        if (throwable instanceof java.util.concurrent.TimeoutException) {
-            return new GatewayException(ErrorCode.PROVIDER_TIMEOUT, "provider request timeout");
         }
         return new GatewayException(ErrorCode.PROVIDER_ERROR, "provider request failed");
     }
 
     /**
      * 将上游错误 HTTP 响应映射为统一异常。
-     * 提取完整错误上下文（HTTP 状态码、错误类型、错误描述）并记录日志。
-     * 子类可覆盖 extractErrorType / extractErrorMessage 以适配不同的错误响应格式。
+     * 上游错误可能回显请求正文，只记录状态码和结构化错误类型。
      */
     protected Mono<? extends Throwable> mapErrorResponse(ClientResponse response, ProviderRuntimeConfig config) {
         HttpStatusCode statusCode = response.statusCode();
         return response.bodyToMono(String.class)
                 .defaultIfEmpty("")
                 .map(body -> {
-                    String errorMessage = extractErrorMessage(body);
-                    String errorType = extractErrorType(body);
-
-                    // 记录上游完整错误上下文，便于排查
-                    String rawBody = body != null && !body.isBlank() ? truncateForLog(body, 500) : "N/A";
-                    String safeErrorType = errorType.isBlank() ? "N/A" : errorType;
-                    String safeErrorMsg = errorMessage.isBlank() ? "N/A" : truncateForLog(errorMessage, 200);
-                    log.warn("[上游错误] 提供商: {}, HTTP状态: {}, 错误类型: {}, 错误描述: {}, rawBody: {}",
-                            config.providerName(), statusCode.value(),
-                            safeErrorType, safeErrorMsg, rawBody);
+                    JsonNode error = readErrorDetail(body);
+                    String errorMessage = error.path("message").asText("");
+                    String errorType = error.path("type").asText(error.path("status").asText(""));
+                    if ((statusCode.value() == 400 || statusCode.value() == 422) && isContextLengthError(error)) {
+                        log.warn("[上游错误] 提供商: {}, HTTP状态: {}, 错误类型: context_length_exceeded",
+                                config.providerName(), statusCode.value());
+                        return new GatewayException(ErrorCode.CONTEXT_LENGTH_EXCEEDED, CONTEXT_LIMIT_MESSAGE,
+                                null, statusCode.value(), ErrorCode.CONTEXT_LENGTH_EXCEEDED.wireCode());
+                    }
+                    log.warn("[上游错误] 提供商: {}, HTTP状态: {}, 错误类型: {}",
+                            config.providerName(), statusCode.value(), truncateForLog(errorType, 100));
 
                     // 细粒度错误映射：区分认证、参数、资源、限流、服务端等错误
                     ErrorCode errorCode;
@@ -539,42 +568,40 @@ public abstract class AbstractProviderClient implements ProviderClient {
                 });
     }
 
-    /**
-     * 从上游错误响应体中提取错误消息。
-     * 默认解析 OpenAI 格式 {"error":{"message":"..."}}，子类可覆盖。
-     */
-    protected String extractErrorMessage(String body) {
-        if (body == null || body.isBlank()) {
-            return "";
-        }
+    /** Read the provider's error envelope once, including for non-JSON proxy errors. */
+    private JsonNode readErrorDetail(String body) {
         try {
-            JsonNode jsonNode = objectMapper.readTree(body);
-            JsonNode messageNode = jsonNode.path("error").path("message");
-            if (!messageNode.isMissingNode() && !messageNode.isNull()) {
-                return messageNode.asText();
-            }
+            JsonNode root = objectMapper.readTree(body);
+            return root == null ? objectMapper.missingNode() : root.path("error");
         } catch (JsonProcessingException ignored) {
+            return objectMapper.missingNode();
         }
-        return "";
     }
 
-    /**
-     * 从上游错误响应体中提取错误类型。
-     * 默认解析 OpenAI 格式 {"error":{"type":"..."}}，子类可覆盖。
-     */
-    protected String extractErrorType(String body) {
-        if (body == null || body.isBlank()) {
-            return "";
+    /** 识别明确的错误码，以及特定上游以通用参数错误返回的输入超限格式。 */
+    protected boolean isContextLengthError(JsonNode error) {
+        String type = error.path("type").asText();
+        if (isContextCode(error.path("code").asText()) || isContextCode(type)) return true;
+        String message = error.path("message").asText("");
+        return switch (getProviderType()) {
+            case ANTHROPIC -> "invalid_request_error".equals(type) && ANTHROPIC_INPUT_LIMIT.matcher(message).matches();
+            case GEMINI -> "INVALID_ARGUMENT".equals(error.path("status").asText())
+                    && GEMINI_INPUT_LIMIT.matcher(message).matches();
+            default -> false;
+        };
+    }
+
+    /** Recognize input-window exhaustion independently of the provider's generic error category. */
+    private static boolean isContextCode(String value) {
+        return "context_length_exceeded".equals(value) || "model_context_window_exceeded".equals(value);
+    }
+
+    /** Map in-band provider errors using the same capacity semantics as HTTP failures. */
+    protected GatewayException upstreamEventError(JsonNode error, String fallback) {
+        if (isContextLengthError(error)) {
+            return new GatewayException(ErrorCode.CONTEXT_LENGTH_EXCEEDED, CONTEXT_LIMIT_MESSAGE);
         }
-        try {
-            JsonNode jsonNode = objectMapper.readTree(body);
-            JsonNode typeNode = jsonNode.path("error").path("type");
-            if (!typeNode.isMissingNode() && !typeNode.isNull()) {
-                return typeNode.asText();
-            }
-        } catch (JsonProcessingException ignored) {
-        }
-        return "";
+        return new GatewayException(ErrorCode.PROVIDER_ERROR, error.path("message").asText(fallback));
     }
 
     /**
@@ -607,27 +634,23 @@ public abstract class AbstractProviderClient implements ProviderClient {
         return sb.toString();
     }
 
-    /**
-     * 安全解析 JSON 参数字符串，失败时返回空 Map。
-     */
+    /** Decode object-valued function arguments or Gemini native results for upstream replay. */
     protected Object parseJsonArgs(String json) {
-        if (json == null || json.isEmpty() || "{}".equals(json)) return Map.of();
         try {
-            return objectMapper.readValue(json, Object.class);
-        } catch (Exception e) {
-            return Map.of();
+            return ToolArguments.read(objectMapper, json, ErrorCode.INVALID_REQUEST, "tool_call.arguments");
+        } catch (ProtocolException invalid) {
+            throw new GatewayException(invalid.getErrorCode(), invalid.getMessage(), invalid.getParam());
         }
     }
 
-    /**
-     * 将 JsonNode 序列化为 JSON 字符串，null/missing 返回 "{}"。
-     */
-    protected String objectToString(JsonNode node) {
-        if (node == null || node.isNull() || node.isMissingNode()) return "{}";
+    /** Keep explicit partial arguments on interrupted turns and reject malformed completed calls. */
+    protected String upstreamArguments(JsonNode node, boolean encoded, boolean complete, String path) {
+        if (!complete) return node == null || node.isNull() ? "" : encoded ? node.textValue() : node.toString();
         try {
-            return objectMapper.writeValueAsString(node);
-        } catch (Exception e) {
-            return "{}";
+            return encoded ? ToolArguments.text(objectMapper, node == null ? null : node.textValue(), ErrorCode.PROVIDER_ERROR, path)
+                    : ToolArguments.object(objectMapper, node, ErrorCode.PROVIDER_ERROR, path);
+        } catch (ProtocolException invalid) {
+            throw new GatewayException(invalid.getErrorCode(), invalid.getMessage(), invalid.getParam(), null, "invalid_tool_arguments");
         }
     }
 
@@ -755,6 +778,15 @@ public abstract class AbstractProviderClient implements ProviderClient {
             return null;
         }
         return node.asText();
+    }
+
+    /** Tool slots must be nonnegative integers when explicitly supplied. */
+    protected Integer toolSlot(JsonNode node) {
+        if (node == null || node.isNull()) return null;
+        if (!node.isIntegralNumber() || !node.canConvertToInt() || node.intValue() < 0) {
+            throw new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "Invalid tool call index");
+        }
+        return node.intValue();
     }
 
     /**
