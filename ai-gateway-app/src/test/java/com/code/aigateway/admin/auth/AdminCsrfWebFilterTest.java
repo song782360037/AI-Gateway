@@ -140,6 +140,27 @@ class AdminCsrfWebFilterTest {
     }
 
     @Test
+    void loginWithExplicitHostHeaderAcceptsOnlyTheSamePort() {
+        String base = "http://localhost:5174";
+        var issue = MockServerWebExchange.from(MockServerHttpRequest.get(base + "/admin/csrf"));
+        String token = csrfTokenManager.issueToken(issue.getRequest(), issue.getResponse());
+        for (String origin : new String[]{base, "http://localhost:5175"}) {
+            var exchange = MockServerWebExchange.from(MockServerHttpRequest.post(base + "/admin/login")
+                    .header(HttpHeaders.HOST, "localhost:5174")
+                    .header(HttpHeaders.ORIGIN, origin)
+                    .header(AdminCsrfTokenManager.HEADER_NAME, token)
+                    .cookie(new org.springframework.http.HttpCookie(AdminCsrfTokenManager.COOKIE_NAME, token)));
+            StepVerifier.create(filter.filter(exchange, filterChain)).verifyComplete();
+            if (base.equals(origin)) {
+                verify(filterChain).filter(exchange);
+            } else {
+                assertEquals(HttpStatus.FORBIDDEN, exchange.getResponse().getStatusCode());
+                verify(filterChain, never()).filter(exchange);
+            }
+        }
+    }
+
+    @Test
     void filter_adminPostWithCrossOrigin_returns403() {
         MockServerWebExchange tokenExchange = MockServerWebExchange.from(
                 MockServerHttpRequest.get("http://localhost/admin/csrf").build()

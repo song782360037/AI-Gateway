@@ -156,12 +156,17 @@ public class AdminCsrfWebFilter implements WebFilter {
     private boolean isSameOrigin(ServerHttpRequest request, String value) {
         try {
             URI uri = URI.create(value);
-            String requestScheme = resolveScheme(request);
-            String requestHost = resolveHost(request);
-            int requestPort = resolvePort(requestScheme, requestHost, request.getURI().getPort());
-            return requestScheme.equalsIgnoreCase(uri.getScheme())
-                    && stripPort(requestHost).equalsIgnoreCase(uri.getHost())
-                    && requestPort == resolvePort(uri.getScheme(), uri.getHost(), uri.getPort());
+            URI requestOrigin = request.getURI();
+            String scheme = resolveScheme(request);
+            if (isTrustForwardedHeaders()) {
+                String forwardedHost = request.getHeaders().getFirst("X-Forwarded-Host");
+                if (StringUtils.hasText(forwardedHost)) {
+                    requestOrigin = URI.create(scheme + "://" + forwardedHost.split(",")[0].trim());
+                }
+            }
+            return scheme.equalsIgnoreCase(uri.getScheme())
+                    && requestOrigin.getHost().equalsIgnoreCase(uri.getHost())
+                    && effectivePort(scheme, requestOrigin.getPort()) == effectivePort(uri.getScheme(), uri.getPort());
         } catch (Exception ex) {
             log.debug("[管理端 CSRF] 来源校验失败: {}", value);
             return false;
@@ -178,56 +183,17 @@ public class AdminCsrfWebFilter implements WebFilter {
         return request.getURI().getScheme();
     }
 
-    private String resolveHost(ServerHttpRequest request) {
-        if (isTrustForwardedHeaders()) {
-            String forwardedHost = request.getHeaders().getFirst("X-Forwarded-Host");
-            if (StringUtils.hasText(forwardedHost)) {
-                return forwardedHost.split(",")[0].trim();
-            }
-        }
-        if (request.getHeaders().getHost() != null) {
-            return request.getHeaders().getHost().toString();
-        }
-        return request.getURI().getHost();
-    }
-
     private boolean isTrustForwardedHeaders() {
         GatewayProperties.AdminAuthProperties adminAuth = gatewayProperties.getAdminAuth();
         return adminAuth != null && adminAuth.isTrustForwardedHeaders();
     }
 
-    private int resolvePort(String scheme, String host, int explicitPort) {
+    /** Normalize omitted ports for origin comparisons. */
+    private int effectivePort(String scheme, int explicitPort) {
         if (explicitPort > 0) {
             return explicitPort;
         }
-        int hostPort = portFromHost(host);
-        if (hostPort > 0) {
-            return hostPort;
-        }
         return "https".equalsIgnoreCase(scheme) ? 443 : 80;
-    }
-
-    private int portFromHost(String host) {
-        if (!StringUtils.hasText(host)) {
-            return -1;
-        }
-        int delimiter = host.lastIndexOf(':');
-        if (delimiter < 0 || delimiter == host.length() - 1) {
-            return -1;
-        }
-        try {
-            return Integer.parseInt(host.substring(delimiter + 1));
-        } catch (NumberFormatException ex) {
-            return -1;
-        }
-    }
-
-    private String stripPort(String host) {
-        if (!StringUtils.hasText(host)) {
-            return "";
-        }
-        int delimiter = host.lastIndexOf(':');
-        return delimiter > 0 ? host.substring(0, delimiter) : host;
     }
 
     private Mono<Void> writeForbidden(ServerWebExchange exchange, String message) {
