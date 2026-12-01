@@ -1,0 +1,20 @@
+{
+  "name": "ai-gateway-promo-video",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "remotion studio",
+    "audio": "node scripts/generate-audio.mjs",
+    "render": "remotion render src/index.ts AiGatewayPromo out/ai-gateway-promo.mp4 --codec=h264 --crf=18 --pixel-format=yuv420p --gl=angle --browser-executable=\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --chrome-mode=chrome-for-testing"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.286",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.286"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.12",
+    "typescript": "5.7.3"
+  }
+}

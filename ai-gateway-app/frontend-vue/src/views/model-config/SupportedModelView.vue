@@ -1,64 +1,89 @@
 <template>
   <div>
-    <div class="card-header" style="margin-bottom: 16px">
-      <div class="card-header__actions">
-        <el-button type="primary" size="small" @click="openCreate">新增模型</el-button>
-        <el-button size="small" :loading="syncing" @click="handleSync">从路由别名同步</el-button>
-        <el-button size="small" @click="loadData">刷新</el-button>
-      </div>
+    <div class="syntax-note">
+      <span>
+        启用后的模型将通过 <code>GET /v1/models</code> 返回给客户端，点击“从路由别名同步”可一键导入精确路由别名。
+      </span>
     </div>
 
-    <el-alert class="model-hint" type="info" :closable="false" show-icon>
-      <template #title>
-        管理对外暴露的模型列表，启用后的模型将通过 GET /v1/models
-        接口返回给客户端。点击"从路由别名同步"可一键导入已有的路由别名。
-      </template>
-    </el-alert>
-
-    <el-form :inline="true" :model="query" class="filter-bar">
-      <el-form-item label="模型标识">
-        <el-input v-model.trim="query.modelId" placeholder="如 gpt-4o" clearable />
-      </el-form-item>
-      <el-form-item label="名称">
-        <el-input v-model.trim="query.displayName" placeholder="按展示名称搜索" clearable />
-      </el-form-item>
-      <el-form-item label="所有者">
-        <el-input v-model.trim="query.ownedBy" placeholder="如 openai" clearable />
-      </el-form-item>
-      <el-form-item label="状态">
-        <el-select v-model="query.enabled" placeholder="全部" style="width: 120px" clearable>
+    <div class="filter-strip">
+      <div class="filter-strip__controls">
+        <el-input
+          v-model.trim="query.modelId"
+          placeholder="模型标识（如 gpt-4o）"
+          clearable
+          style="width: 175px"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-input
+          v-model.trim="query.displayName"
+          placeholder="展示名称"
+          clearable
+          style="width: 150px"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-input
+          v-model.trim="query.ownedBy"
+          placeholder="所有者（如 openai）"
+          clearable
+          style="width: 145px"
+          @keyup.enter="search"
+          @clear="search"
+        />
+        <el-select
+          v-model="query.enabled"
+          placeholder="状态：全部"
+          style="width: 120px"
+          clearable
+          @change="search"
+        >
           <el-option label="启用" :value="true" />
           <el-option label="禁用" :value="false" />
         </el-select>
-      </el-form-item>
-      <el-form-item>
-        <el-button type="primary" @click="search">查询</el-button>
-        <el-button @click="resetQuery">重置</el-button>
-      </el-form-item>
-    </el-form>
+        <el-button type="primary" size="small" @click="search">查询</el-button>
+        <el-button size="small" @click="resetQuery">重置</el-button>
+      </div>
+      <div class="filter-strip__controls">
+        <el-button size="small" :loading="syncing" @click="handleSync">从路由别名同步</el-button>
+        <el-button size="small" @click="loadData">刷新</el-button>
+        <el-button type="primary" size="small" @click="openCreate">+ 新增模型</el-button>
+      </div>
+    </div>
 
-    <el-table v-loading="loading" :data="page.list" stripe element-loading-text="正在加载...">
-      <el-table-column prop="modelId" label="模型标识" min-width="160" align="center">
+    <el-table v-loading="loading" :data="page.list" element-loading-text="正在加载...">
+      <el-table-column prop="modelId" label="模型标识" min-width="170">
         <template #default="{ row }">
-          <el-tag type="primary" effect="plain">{{ row.modelId }}</el-tag>
+          <span class="cell-primary mono">{{ row.modelId }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="displayName" label="展示名称" min-width="140" align="center" />
-      <el-table-column prop="ownedBy" label="所有者" min-width="110" align="center">
-        <template #default="{ row }">{{ row.ownedBy || '-' }}</template>
-      </el-table-column>
-      <el-table-column prop="sortOrder" label="排序" min-width="80" align="center" />
-      <el-table-column label="状态" min-width="90" align="center">
+      <el-table-column prop="displayName" label="展示名称" min-width="140" />
+      <el-table-column prop="ownedBy" label="所有者" min-width="110">
         <template #default="{ row }">
-          <el-tag :type="row.enabled ? 'success' : 'info'" size="small">
+          <span class="mono" style="color: var(--ink-secondary)">{{ row.ownedBy || '-' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="sortOrder" label="排序权重" width="90" align="right">
+        <template #default="{ row }">
+          <span class="num">{{ row.sortOrder }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">
+          <span class="status-badge" :class="row.enabled ? 'status-badge--ok' : 'status-badge--muted'">
             {{ row.enabled ? '启用' : '禁用' }}
-          </el-tag>
+          </span>
         </template>
       </el-table-column>
-      <el-table-column prop="updateTime" label="更新时间" min-width="170" align="center">
-        <template #default="{ row }">{{ row.updateTime ?? '-' }}</template>
+      <el-table-column prop="updateTime" label="更新时间" min-width="165">
+        <template #default="{ row }">
+          <span class="mono" style="font-size: 12px; color: var(--ink-muted)">
+            {{ row.updateTime ?? '-' }}
+          </span>
+        </template>
       </el-table-column>
-      <el-table-column label="操作" fixed="right" width="200" align="center">
+      <el-table-column label="操作" fixed="right" width="180" align="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
           <el-button
@@ -85,12 +110,10 @@
           <template v-else>
             <strong>{{ hasActiveFilters ? '没有匹配的模型' : '暂无支持模型' }}</strong>
             <p>
-              {{ hasActiveFilters ? '尝试重置筛选条件' : '请点击"新增模型"或"从路由别名同步"创建' }}
+              {{ hasActiveFilters ? '尝试重置筛选条件' : '请点击“新增模型”或“从路由别名同步”创建' }}
             </p>
             <div class="table-empty-state__actions">
-              <el-button v-if="hasActiveFilters" size="small" @click="resetQuery"
-                >重置筛选</el-button
-              >
+              <el-button v-if="hasActiveFilters" size="small" @click="resetQuery">重置筛选</el-button>
               <el-button type="primary" size="small" @click="openCreate">新增模型</el-button>
             </div>
           </template>
@@ -108,21 +131,14 @@
       />
     </div>
 
-    <!-- 新增/编辑弹窗 -->
     <el-dialog
       v-model="dialogVisible"
       :title="isEdit ? '编辑模型' : '新增模型'"
-      width="520px"
+      width="500px"
       destroy-on-close
       @closed="resetForm"
     >
-      <el-form
-        ref="formRef"
-        :model="form"
-        :rules="formRules"
-        label-width="90px"
-        label-position="right"
-      >
+      <el-form ref="formRef" :model="form" :rules="formRules" label-position="top">
         <el-form-item label="模型标识" prop="modelId">
           <el-input
             v-model.trim="form.modelId"
@@ -131,29 +147,36 @@
             maxlength="128"
           />
         </el-form-item>
-        <el-form-item label="展示名称" prop="displayName">
-          <el-input v-model.trim="form.displayName" placeholder="如 GPT-4o" maxlength="128" />
-        </el-form-item>
-        <el-form-item label="所有者" prop="ownedBy">
-          <el-input v-model.trim="form.ownedBy" placeholder="如 openai、anthropic" maxlength="64" />
-        </el-form-item>
-        <el-form-item label="排序权重" prop="sortOrder">
-          <el-input-number
-            v-model="form.sortOrder"
-            :min="0"
-            :max="9999"
-            controls-position="right"
-          />
-        </el-form-item>
-        <el-form-item label="启用" prop="enabled">
-          <el-switch v-model="form.enabled" />
-        </el-form-item>
+        <div class="form-grid">
+          <el-form-item label="展示名称" prop="displayName">
+            <el-input v-model.trim="form.displayName" placeholder="如 GPT-4o" maxlength="128" />
+          </el-form-item>
+          <el-form-item label="所有者" prop="ownedBy">
+            <el-input v-model.trim="form.ownedBy" placeholder="如 openai、anthropic" maxlength="64" />
+          </el-form-item>
+        </div>
+        <div class="form-grid">
+          <el-form-item label="排序权重" prop="sortOrder">
+            <el-input-number
+              v-model="form.sortOrder"
+              :min="0"
+              :max="9999"
+              controls-position="right"
+              style="width: 100%"
+            />
+          </el-form-item>
+          <el-form-item label="对外可见" prop="enabled">
+            <el-switch v-model="form.enabled" />
+          </el-form-item>
+        </div>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitForm">
-          {{ submitting ? '保存中...' : '保存' }}
-        </el-button>
+        <div class="dialog-footer">
+          <el-button @click="dialogVisible = false">取消</el-button>
+          <el-button type="primary" :loading="submitting" @click="submitForm">
+            {{ submitting ? '保存中...' : '保存' }}
+          </el-button>
+        </div>
       </template>
     </el-dialog>
   </div>
@@ -192,7 +215,6 @@ const loading = ref(false)
 const loadError = ref(false)
 const syncing = ref(false)
 
-// 弹窗状态
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 const submitting = ref(false)
@@ -300,7 +322,7 @@ async function submitForm() {
       dialogVisible.value = false
       await loadData()
     } catch {
-      // 错误信息由请求拦截器统一处理
+      // 请求拦截器已处理
     } finally {
       submitting.value = false
     }
@@ -347,7 +369,7 @@ async function handleSync() {
       ElMessage.success(`同步完成，共导入 ${count} 条模型`)
       await loadData()
     } catch {
-      // 错误信息由请求拦截器统一处理
+      // 请求拦截器已处理
     } finally {
       syncing.value = false
     }
@@ -358,9 +380,3 @@ async function handleSync() {
 
 onMounted(loadData)
 </script>
-
-<style scoped>
-.model-hint {
-  margin-bottom: 16px;
-}
-</style>

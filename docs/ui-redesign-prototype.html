@@ -1,0 +1,4577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Gateway · 全页面 UI 重构交互原型</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    /* ==========================================================================
+       AI Gateway Design System — Prism Slate & Signal Cobalt
+       Font Discipline: 2 families max (Plus Jakarta Sans + JetBrains Mono)
+       Type Scale (body): --fs-h (18px), --fs-body (14px), --fs-sm (13px), --fs-xs (12px table meta)
+       ========================================================================== */
+    :root {
+      color-scheme: light;
+
+      /* Surfaces */
+      --bg-canvas: #f3f4f6;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f8f9fb;
+      --bg-hover: #f1f3f6;
+      --bg-inset: #eceef2;
+
+      /* Obsidian Navigation Rail */
+      --rail-bg: #0e1116;
+      --rail-surface: #181d26;
+      --rail-hover: rgba(255, 255, 255, 0.05);
+      --rail-border: rgba(255, 255, 255, 0.08);
+      --rail-text: #9aa4b2;
+      --rail-text-muted: #697586;
+      --rail-text-active: #ffffff;
+
+      /* Ink */
+      --ink-primary: #0f131a;
+      --ink-secondary: #475467;
+      --ink-muted: #667085;
+
+      /* Hairlines */
+      --border-subtle: #e4e7ec;
+      --border-strong: #d0d5dd;
+
+      /* Deliberate Accent: Signal Cobalt */
+      --accent: #1d4ed8;
+      --accent-hover: #1e40af;
+      --accent-tint: #eff6ff;
+      --accent-border: #bfdbfe;
+      --accent-rail: #3b82f6;
+
+      /* Semantic Status (Data & Feedback Only) */
+      --ok: #047857;
+      --ok-bg: #ecfdf5;
+      --ok-border: #a7f3d0;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --err: #b91c1c;
+      --err-bg: #fef2f2;
+      --err-border: #fecaca;
+      --info: #0369a1;
+      --info-bg: #f0f9ff;
+      --info-border: #bae6fd;
+
+      /* Typography */
+      --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      --fs-h: 1.125rem;     /* 18px */
+      --fs-body: 0.875rem;  /* 14px */
+      --fs-sm: 0.8125rem;   /* 13px */
+      --fs-xs: 0.75rem;     /* 12px — dense table & chart ticks only */
+
+      /* Geometry & Elevation */
+      --r-sm: 6px;
+      --r-md: 10px;
+      --r-lg: 14px;
+      --shadow-sheet: 0 1px 2px rgba(15, 19, 26, 0.04);
+      --shadow-pop: 0 12px 32px -4px rgba(15, 19, 26, 0.14), 0 4px 12px -2px rgba(15, 19, 26, 0.06);
+
+      /* Motion */
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --rail-w: 244px;
+      --topbar-h: 58px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      font-family: var(--font-sans);
+      font-size: var(--fs-body);
+      line-height: 1.5;
+      color: var(--ink-primary);
+      background: var(--bg-canvas);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    button, input, select {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+
+    /* ==========================================================================
+       Shared Controls & Primitives
+       ========================================================================== */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease), transform 140ms var(--ease);
+    }
+
+    .btn:hover {
+      background: var(--bg-subtle);
+      border-color: #98a2b3;
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn--primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .btn--primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+      color: #ffffff;
+    }
+
+    .btn--ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--ink-secondary);
+    }
+
+    .btn--ghost:hover {
+      background: var(--bg-hover);
+      border-color: transparent;
+      color: var(--ink-primary);
+    }
+
+    .btn--danger-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--ink-muted);
+    }
+
+    .btn--danger-ghost:hover {
+      background: var(--err-bg);
+      color: var(--err);
+    }
+
+    .btn--sm {
+      height: 32px;
+      padding: 0 11px;
+      font-size: var(--fs-sm);
+    }
+
+    .btn--lg {
+      height: 44px;
+      padding: 0 22px;
+      font-size: var(--fs-body);
+    }
+
+    .btn--icon {
+      width: 32px;
+      height: 32px;
+      padding: 0;
+    }
+
+    /* Segmented Control (Non-button mode/filter selector) */
+    .segmented {
+      display: inline-flex;
+      align-items: center;
+      background: var(--bg-inset);
+      padding: 3px;
+      border-radius: var(--r-sm);
+      gap: 2px;
+    }
+
+    .segmented__item {
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 4px;
+      transition: background-color 160ms var(--ease), color 160ms var(--ease), box-shadow 160ms var(--ease);
+    }
+
+    .segmented__item:hover {
+      color: var(--ink-primary);
+    }
+
+    .segmented__item.is-active {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      box-shadow: 0 1px 2px rgba(15, 19, 26, 0.08);
+    }
+
+    /* Form Inputs */
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field__label {
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .input, .select {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-size: var(--fs-sm);
+      outline: none;
+      transition: border-color 150ms var(--ease), box-shadow 150ms var(--ease);
+    }
+
+    .input::placeholder {
+      color: #98a2b3;
+    }
+
+    .input:focus, .select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
+    }
+
+    .input--lg {
+      height: 42px;
+      font-size: var(--fs-body);
+    }
+
+    /* Switch */
+    .switch {
+      position: relative;
+      display: inline-flex;
+      width: 34px;
+      height: 19px;
+      border-radius: 999px;
+      border: none;
+      background: #cbd5e1;
+      padding: 2px;
+      transition: background-color 180ms var(--ease);
+      vertical-align: middle;
+    }
+
+    .switch::after {
+      content: '';
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      transition: transform 180ms var(--ease);
+    }
+
+    .switch.is-on {
+      background: var(--accent);
+    }
+
+    .switch.is-on::after {
+      transform: translateX(15px);
+    }
+
+    /* Semantic Status Cells (Strictly inside tables & operational indicators) */
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .status__dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .status--ok { background: var(--ok-bg); color: var(--ok); }
+    .status--warn { background: var(--warn-bg); color: var(--warn); }
+    .status--err { background: var(--err-bg); color: var(--err); }
+    .status--info { background: var(--info-bg); color: var(--info); }
+    .status--muted { background: var(--bg-inset); color: var(--ink-secondary); }
+
+    /* Sheet Container (Flat crisp architectural card, never nested inside another card) */
+    .sheet {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--r-md);
+      box-shadow: var(--shadow-sheet);
+    }
+
+    /* Views Visibility */
+    .app-view {
+      display: none;
+    }
+
+    .app-view.is-active {
+      display: block;
+    }
+
+    /* ==========================================================================
+       1. LANDING PAGE (首页) — Monumental Type + Interactive Prism Stage
+       ========================================================================== */
+    .landing {
+      min-height: 100vh;
+      background: #ffffff;
+      color: var(--ink-primary);
+    }
+
+    .landing-header {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 40;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      background: rgba(255, 255, 255, 0.86);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid transparent;
+      transition: border-color 180ms var(--ease), background-color 180ms var(--ease);
+    }
+
+    .landing-header.is-scrolled {
+      border-bottom-color: var(--border-subtle);
+      background: rgba(255, 255, 255, 0.96);
+    }
+
+    .landing-header__inner {
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .brand-lockup {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+    }
+
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: var(--ink-primary);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .brand-mark--cobalt {
+      background: var(--accent);
+    }
+
+    .landing-nav {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+    }
+
+    .landing-nav a {
+      font-size: var(--fs-sm);
+      font-weight: 500;
+      color: var(--ink-secondary);
+      transition: color 150ms var(--ease);
+    }
+
+    .landing-nav a:hover {
+      color: var(--ink-primary);
+    }
+
+    .landing-nav__right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    /* Hero: Full-width architectural opening bleeding to y = 0 */
+    .hero {
+      position: relative;
+      padding: 124px 28px 80px;
+      background:
+        radial-gradient(65% 50% at 50% 0%, rgba(29, 78, 216, 0.08) 0%, rgba(255, 255, 255, 0) 100%),
+        linear-gradient(180deg, #f6f8fc 0%, #ffffff 68%);
+      overflow: hidden;
+    }
+
+    .hero__grid-bg {
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(to right, rgba(15, 19, 26, 0.035) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(15, 19, 26, 0.035) 1px, transparent 1px);
+      background-size: 56px 56px;
+      mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.85) 0%, transparent 72%);
+      -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.85) 0%, transparent 72%);
+      pointer-events: none;
+    }
+
+    .hero__inner {
+      position: relative;
+      z-index: 1;
+      max-width: 1140px;
+      margin: 0 auto;
+      text-align: center;
+    }
+
+    .hero__title {
+      font-size: clamp(2.25rem, 5.2vw, 4.15rem);
+      font-weight: 800;
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+      color: var(--ink-primary);
+      max-width: 1020px;
+      margin: 0 auto 22px;
+      text-wrap: balance;
+    }
+
+    .hero__title-accent {
+      color: var(--accent);
+    }
+
+    .hero__desc {
+      font-size: 16px;
+      line-height: 1.65;
+      color: var(--ink-secondary);
+      max-width: 560px;
+      margin: 0 auto 30px;
+    }
+
+    .hero__cta {
+      display: flex;
+      justify-content: center;
+      margin-bottom: 52px;
+    }
+
+    /* Interactive Prism Routing Workbench (Above the fold stage) */
+    .prism-stage {
+      max-width: 1060px;
+      margin: 0 auto;
+      background: #0e1116;
+      color: #f8fafc;
+      border-radius: var(--r-lg);
+      border: 1px solid #222938;
+      box-shadow: 0 28px 60px -16px rgba(15, 19, 26, 0.24);
+      overflow: hidden;
+      text-align: left;
+    }
+
+    .prism-stage__bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 14px 20px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: #131720;
+    }
+
+    .prism-stage__endpoint {
+      font-family: var(--font-mono);
+      font-size: var(--fs-sm);
+      color: #cbd5e1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .prism-stage__method {
+      color: #60a5fa;
+      font-weight: 600;
+    }
+
+    .prism-tabs {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 3px;
+      border-radius: 6px;
+      gap: 2px;
+    }
+
+    .prism-tab {
+      border: none;
+      background: transparent;
+      color: #9aa4b2;
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      padding: 5px 12px;
+      border-radius: 4px;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .prism-tab:hover {
+      color: #ffffff;
+    }
+
+    .prism-tab.is-active {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .prism-stage__body {
+      display: grid;
+      grid-template-columns: 1.05fr 0.75fr 1.15fr;
+      align-items: stretch;
+      min-height: 270px;
+    }
+
+    .prism-pane {
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .prism-pane--center {
+      border-left: 1px solid rgba(255, 255, 255, 0.07);
+      border-right: 1px solid rgba(255, 255, 255, 0.07);
+      background: radial-gradient(circle at 50% 50%, rgba(29, 78, 216, 0.16), transparent 72%);
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      text-align: center;
+    }
+
+    .prism-pane__title {
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      color: #9aa4b2;
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .prism-code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .prism-code .k { color: #93c5fd; }
+    .prism-code .s { color: #86efac; }
+    .prism-code .n { color: #fcd34d; }
+
+    .prism-routes {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .prism-route-item {
+      padding: 11px 13px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      transition: border-color 180ms var(--ease), background-color 180ms var(--ease);
+    }
+
+    .prism-route-item.is-selected {
+      background: rgba(29, 78, 216, 0.16);
+      border-color: rgba(96, 165, 250, 0.55);
+    }
+
+    .prism-route-item__name {
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      color: #f8fafc;
+    }
+
+    .prism-route-item__meta {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #9aa4b2;
+      margin-top: 2px;
+    }
+
+    .prism-route-item__lat {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #86efac;
+      white-space: nowrap;
+    }
+
+    /* Capability Architecture Section (Asymmetric Editorial Grid, zero icon-box clutter) */
+    .landing-section {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 88px 28px;
+    }
+
+    .landing-section--tinted {
+      max-width: none;
+      background: var(--bg-subtle);
+      border-top: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .landing-section--tinted > .landing-section__wrap {
+      max-width: 1140px;
+      margin: 0 auto;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      margin-bottom: 44px;
+      flex-wrap: wrap;
+    }
+
+    .section-head h2 {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      color: var(--ink-primary);
+      line-height: 1.2;
+    }
+
+    .section-head p {
+      max-width: 440px;
+      color: var(--ink-secondary);
+      font-size: var(--fs-body);
+    }
+
+    .cap-matrix {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--border-subtle);
+      border-left: 1px solid var(--border-subtle);
+    }
+
+    .cap-cell {
+      padding: 32px 28px;
+      border-right: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+      background: #ffffff;
+      transition: background-color 180ms var(--ease);
+    }
+
+    .cap-cell:hover {
+      background: var(--bg-subtle);
+    }
+
+    .cap-cell h3 {
+      font-size: var(--fs-h);
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--ink-primary);
+      margin-bottom: 10px;
+    }
+
+    .cap-cell p {
+      font-size: var(--fs-body);
+      color: var(--ink-secondary);
+      line-height: 1.65;
+    }
+
+    .cap-cell__detail {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      color: var(--accent);
+    }
+
+    /* Integration Split Section */
+    .integrate-grid {
+      display: grid;
+      grid-template-columns: 0.9fr 1.1fr;
+      gap: 48px;
+      align-items: center;
+    }
+
+    .integrate-list {
+      list-style: none;
+      margin-top: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .integrate-list li {
+      padding-left: 18px;
+      border-left: 2px solid var(--border-strong);
+      color: var(--ink-secondary);
+      font-size: var(--fs-body);
+    }
+
+    .integrate-list li strong {
+      display: block;
+      color: var(--ink-primary);
+      margin-bottom: 2px;
+    }
+
+    .code-panel {
+      background: #0e1116;
+      color: #e2e8f0;
+      border-radius: var(--r-md);
+      overflow: hidden;
+      border: 1px solid #222938;
+    }
+
+    .code-panel__top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: #131720;
+    }
+
+    .code-panel pre {
+      padding: 20px;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      line-height: 1.65;
+      overflow-x: auto;
+    }
+
+    .landing-footer {
+      max-width: 1140px;
+      margin: 0 auto;
+      padding: 36px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--ink-muted);
+      font-size: var(--fs-sm);
+    }
+
+    /* ==========================================================================
+       2. LOGIN / SETUP PAGE (登录与首次初始化) — Architectural Split Canvas
+       ========================================================================== */
+    .auth-screen {
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      background: var(--bg-surface);
+    }
+
+    .auth-visual {
+      background: #0e1116;
+      color: #f8fafc;
+      padding: 40px 52px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .auth-visual__pattern {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(60% 45% at 25% 20%, rgba(29, 78, 216, 0.24) 0%, transparent 70%),
+        radial-gradient(50% 40% at 85% 85%, rgba(59, 130, 246, 0.14) 0%, transparent 70%);
+      pointer-events: none;
+    }
+
+    .auth-visual__top, .auth-visual__mid, .auth-visual__bottom {
+      position: relative;
+      z-index: 1;
+    }
+
+    .auth-visual__mid h1 {
+      font-size: clamp(2rem, 3.6vw, 3rem);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      margin-bottom: 16px;
+      max-width: 480px;
+    }
+
+    .auth-visual__mid p {
+      color: #9aa4b2;
+      max-width: 440px;
+      font-size: 15px;
+      line-height: 1.65;
+    }
+
+    .auth-diagram {
+      margin-top: 36px;
+      max-width: 480px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      padding-top: 24px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+    }
+
+    .auth-diagram__val {
+      font-size: 22px;
+      font-weight: 700;
+      color: #ffffff;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .auth-diagram__lbl {
+      font-size: var(--fs-sm);
+      color: #9aa4b2;
+      margin-top: 4px;
+    }
+
+    .auth-panel {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 48px 56px;
+      background: #ffffff;
+    }
+
+    .auth-box {
+      width: 100%;
+      max-width: 400px;
+      margin: 0 auto;
+    }
+
+    .auth-box__head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 28px;
+      gap: 12px;
+    }
+
+    .auth-box h2 {
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 6px;
+    }
+
+    .auth-box__sub {
+      color: var(--ink-secondary);
+      font-size: var(--fs-body);
+      margin-bottom: 24px;
+    }
+
+    .auth-notice {
+      padding: 13px 15px;
+      border-radius: var(--r-sm);
+      background: var(--accent-tint);
+      border-left: 3px solid var(--accent);
+      color: var(--ink-primary);
+      font-size: var(--fs-sm);
+      line-height: 1.55;
+      margin-bottom: 20px;
+    }
+
+    .auth-form {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .pwd-rules {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: var(--fs-sm);
+      color: var(--ink-muted);
+    }
+
+    .pwd-rules span.is-pass {
+      color: var(--ok);
+      font-weight: 600;
+    }
+
+    /* ==========================================================================
+       3. CONSOLE SHELL (侧边栏 + 顶栏 + 工作区)
+       ========================================================================== */
+    .console-shell {
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+      background: var(--bg-canvas);
+    }
+
+    .rail {
+      width: var(--rail-w);
+      flex-shrink: 0;
+      background: var(--rail-bg);
+      color: var(--rail-text);
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid #1a1f29;
+      z-index: 30;
+      transition: transform 220ms var(--ease);
+    }
+
+    .rail__brand {
+      height: var(--topbar-h);
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--rail-border);
+    }
+
+    .rail__brand-btn {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: transparent;
+      border: none;
+      color: #ffffff;
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      padding: 4px 0;
+    }
+
+    .rail__nav {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 10px;
+    }
+
+    .rail__group {
+      margin-bottom: 16px;
+    }
+
+    .rail__group-title {
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--rail-text-muted);
+    }
+
+    .rail__item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 38px;
+      padding: 0 12px;
+      margin: 2px 0;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--rail-text);
+      font-size: var(--fs-sm);
+      font-weight: 500;
+      text-align: left;
+      position: relative;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .rail__item:hover {
+      background: var(--rail-hover);
+      color: #e2e8f0;
+    }
+
+    .rail__item.is-active {
+      background: var(--rail-surface);
+      color: var(--rail-text-active);
+      font-weight: 600;
+    }
+
+    .rail__item.is-active::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--accent-rail);
+    }
+
+    .rail__item svg {
+      width: 17px;
+      height: 17px;
+      flex-shrink: 0;
+      opacity: 0.78;
+    }
+
+    .rail__item.is-active svg {
+      opacity: 1;
+      color: #60a5fa;
+    }
+
+    .rail__footer {
+      padding: 12px;
+      border-top: 1px solid var(--rail-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .rail__user {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: #e2e8f0;
+      text-align: left;
+      transition: background-color 150ms var(--ease);
+    }
+
+    .rail__user:hover {
+      background: var(--rail-hover);
+    }
+
+    .rail__avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: #232b38;
+      color: #cbd5e1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .rail__uname {
+      display: block;
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      color: #f8fafc;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .rail__urole {
+      display: block;
+      font-size: 12px;
+      color: var(--rail-text-muted);
+    }
+
+    .rail__icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--rail-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .rail__icon-btn:hover {
+      background: var(--rail-hover);
+      color: #ffffff;
+    }
+
+    /* Main Workspace */
+    .workspace {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .topbar {
+      height: var(--topbar-h);
+      flex-shrink: 0;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .topbar__left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .mobile-menu-btn {
+      display: none;
+      width: 34px;
+      height: 34px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
+      align-items: center;
+      justify-content: center;
+    }
+
+    .topbar__title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      color: var(--ink-primary);
+      white-space: nowrap;
+    }
+
+    .topbar__right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .topbar__link {
+      font-size: var(--fs-sm);
+      font-weight: 500;
+      color: var(--ink-secondary);
+      padding: 5px 10px;
+      border-radius: var(--r-sm);
+      transition: background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .topbar__link:hover {
+      background: var(--bg-hover);
+      color: var(--ink-primary);
+    }
+
+    .workspace__body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 22px 28px 36px;
+    }
+
+    .console-page {
+      display: none;
+      max-width: 1480px;
+      margin: 0 auto;
+    }
+
+    .console-page.is-active {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      min-width: 0;
+    }
+
+    .console-page > * {
+      min-width: 0;
+    }
+
+    /* ==========================================================================
+       Dashboard Components
+       ========================================================================== */
+    .telemetry-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+      padding: 12px 18px;
+    }
+
+    .telemetry-items {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 22px;
+    }
+
+    .telemetry-item {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      position: relative;
+    }
+
+    .telemetry-item__lbl {
+      font-size: var(--fs-sm);
+      color: var(--ink-muted);
+    }
+
+    .telemetry-item__val {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .telemetry-divider {
+      width: 1px;
+      height: 18px;
+      background: var(--border-subtle);
+    }
+
+    /* Active Requests Popover */
+    .active-trigger {
+      cursor: pointer;
+      border-bottom: 1px dashed var(--accent);
+      color: var(--accent);
+    }
+
+    .active-popover {
+      display: none;
+      position: absolute;
+      top: calc(100% + 10px);
+      left: 0;
+      width: 310px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--r-md);
+      box-shadow: var(--shadow-pop);
+      padding: 14px;
+      z-index: 25;
+    }
+
+    .telemetry-item:hover .active-popover {
+      display: block;
+    }
+
+    .active-popover__title {
+      font-size: var(--fs-sm);
+      font-weight: 700;
+      margin-bottom: 10px;
+      color: var(--ink-primary);
+    }
+
+    .active-popover__row {
+      display: flex;
+      justify-content: space-between;
+      font-size: var(--fs-sm);
+      padding: 6px 0;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    /* Unified 5-KPI Horizontal Strip (No rainbow icon boxes or nested cards) */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      overflow: hidden;
+    }
+
+    .kpi-cell {
+      padding: 18px 20px;
+      border-right: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: background-color 150ms var(--ease);
+    }
+
+    .kpi-cell:last-child {
+      border-right: none;
+    }
+
+    .kpi-cell:hover {
+      background: var(--bg-subtle);
+    }
+
+    .kpi-cell__top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-cell__label {
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+
+    .kpi-cell__delta {
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .kpi-cell__delta--up { background: var(--ok-bg); color: var(--ok); }
+    .kpi-cell__delta--down { background: var(--err-bg); color: var(--err); }
+    .kpi-cell__delta--flat { background: var(--bg-inset); color: var(--ink-muted); }
+
+    .kpi-cell__value {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+      color: var(--ink-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-cell__foot {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 2px;
+    }
+
+    .kpi-cell__prev {
+      font-size: var(--fs-xs);
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-spark {
+      width: 82px;
+      height: 26px;
+      flex-shrink: 0;
+    }
+
+    /* Charts 2x2 Grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .grid-2 > * {
+      min-width: 0;
+    }
+
+    .panel-head {
+      padding: 15px 20px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .panel-head__title {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+
+    .panel-head__meta {
+      font-size: var(--fs-xs);
+      color: var(--ink-muted);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .legend-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .legend-dot i {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+    }
+
+    .chart-wrap {
+      padding: 16px 20px 18px;
+      position: relative;
+      height: 238px;
+    }
+
+    .chart-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .chart-tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: #0e1116;
+      color: #f8fafc;
+      padding: 8px 11px;
+      border-radius: 6px;
+      font-size: 12px;
+      line-height: 1.5;
+      box-shadow: var(--shadow-pop);
+      opacity: 0;
+      transform: translate(-50%, -110%);
+      transition: opacity 120ms var(--ease);
+      white-space: nowrap;
+      z-index: 10;
+    }
+
+    .chart-tooltip.is-visible {
+      opacity: 1;
+    }
+
+    /* ==========================================================================
+       Tables & Unified Management Sheets
+       ========================================================================== */
+    .page-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .page-toolbar__summary {
+      display: flex;
+      align-items: baseline;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+
+    .page-toolbar__desc {
+      font-size: var(--fs-body);
+      color: var(--ink-secondary);
+    }
+
+    .inline-stats {
+      display: inline-flex;
+      align-items: center;
+      gap: 14px;
+      font-size: var(--fs-sm);
+      color: var(--ink-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .inline-stats strong {
+      color: var(--ink-primary);
+      margin-left: 4px;
+    }
+
+    .inline-stats .stat-ok strong { color: var(--ok); }
+    .inline-stats .stat-muted strong { color: var(--ink-muted); }
+
+    .page-toolbar__actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .filter-strip {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: var(--bg-subtle);
+      border-radius: var(--r-md) var(--r-md) 0 0;
+    }
+
+    .filter-strip__controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .filter-extra {
+      display: none;
+      width: 100%;
+      padding-top: 10px;
+      margin-top: 4px;
+      border-top: 1px solid var(--border-subtle);
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .filter-extra.is-open {
+      display: flex;
+    }
+
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: var(--fs-sm);
+    }
+
+    .data-table th {
+      padding: 11px 16px;
+      font-size: var(--fs-xs);
+      font-weight: 600;
+      color: var(--ink-muted);
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+      white-space: nowrap;
+    }
+
+    .data-table td {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+      color: var(--ink-primary);
+      vertical-align: middle;
+    }
+
+    .data-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .data-table tbody tr.is-clickable {
+      cursor: pointer;
+    }
+
+    .data-table tbody tr:hover td {
+      background: #f9fafb;
+    }
+
+    .data-table .align-r {
+      text-align: right;
+    }
+
+    .data-table .align-c {
+      text-align: center;
+    }
+
+    .cell-primary {
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .cell-sub {
+      display: block;
+      font-size: var(--fs-xs);
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    .proto-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .proto-token {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--bg-inset);
+      color: var(--ink-secondary);
+      white-space: nowrap;
+    }
+
+    .expand-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 5px;
+      border: none;
+      background: transparent;
+      color: var(--ink-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 160ms var(--ease), background-color 150ms var(--ease), color 150ms var(--ease);
+    }
+
+    .expand-btn:hover {
+      background: var(--bg-inset);
+      color: var(--ink-primary);
+    }
+
+    .expand-btn.is-open {
+      transform: rotate(90deg);
+      color: var(--accent);
+    }
+
+    /* Expanded Row Sub-table (Tinted surface band, not nested card-in-card) */
+    tr.expand-row td {
+      padding: 0 !important;
+      background: #f6f8fc !important;
+    }
+
+    .expand-band {
+      padding: 14px 20px 18px 54px;
+      border-left: 3px solid var(--accent);
+    }
+
+    .expand-band__head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 12px;
+    }
+
+    .expand-band__title {
+      font-size: var(--fs-sm);
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+
+    .expand-band__title span {
+      font-weight: 500;
+      color: var(--ink-muted);
+      margin-left: 8px;
+    }
+
+    .sub-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      overflow: hidden;
+      font-size: var(--fs-sm);
+    }
+
+    .sub-table th {
+      padding: 8px 12px;
+      font-size: var(--fs-xs);
+      color: var(--ink-muted);
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .sub-table td {
+      padding: 9px 12px !important;
+      background: var(--bg-surface) !important;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .sub-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .table-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: var(--fs-sm);
+      color: var(--ink-muted);
+    }
+
+    /* Underline Tabs (Model Config) */
+    .tabs-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0 20px;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .tabs-nav {
+      display: flex;
+      gap: 24px;
+    }
+
+    .tab-btn {
+      position: relative;
+      height: 46px;
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: var(--fs-body);
+      font-weight: 600;
+      padding: 0 2px;
+      transition: color 150ms var(--ease);
+    }
+
+    .tab-btn:hover {
+      color: var(--ink-primary);
+    }
+
+    .tab-btn.is-active {
+      color: var(--accent);
+    }
+
+    .tab-btn.is-active::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      background: var(--accent);
+    }
+
+    .syntax-note {
+      padding: 11px 18px;
+      background: var(--accent-tint);
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: var(--fs-sm);
+      color: var(--ink-secondary);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .syntax-note code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: #ffffff;
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    /* Quota Micro Progress Bars (API Keys) */
+    .quota-cell {
+      min-width: 140px;
+    }
+
+    .quota-bar {
+      height: 5px;
+      width: 100%;
+      background: var(--bg-inset);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 5px;
+    }
+
+    .quota-bar__fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+    }
+
+    .quota-bar__fill--warn { background: #d97706; }
+    .quota-bar__fill--ok { background: #059669; }
+
+    /* System Monitor Grid */
+    .monitor-kpi {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      overflow: hidden;
+    }
+
+    .jvm-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .jvm-block {
+      padding: 18px 20px;
+      border-right: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .jvm-block:nth-child(3n) {
+      border-right: none;
+    }
+
+    .jvm-block--span2 {
+      grid-column: span 2;
+      border-right: none;
+    }
+
+    .jvm-block__title {
+      font-size: var(--fs-sm);
+      font-weight: 700;
+      color: var(--ink-primary);
+      margin-bottom: 12px;
+    }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 7px 0;
+      border-bottom: 1px solid #f1f3f6;
+      font-size: var(--fs-sm);
+    }
+
+    .kv-row:last-child {
+      border-bottom: none;
+    }
+
+    .kv-row__k {
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .kv-row__v {
+      color: var(--ink-primary);
+      font-weight: 600;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      word-break: break-all;
+    }
+
+    /* ==========================================================================
+       Drawers & Modals
+       ========================================================================== */
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(14, 17, 22, 0.48);
+      backdrop-filter: blur(2px);
+      z-index: 80;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms var(--ease);
+    }
+
+    .overlay.is-open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(640px, 100vw);
+      background: var(--bg-surface);
+      box-shadow: var(--shadow-pop);
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 220ms var(--ease);
+    }
+
+    .drawer.is-open {
+      transform: translateX(0);
+    }
+
+    .drawer__head {
+      padding: 18px 22px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .drawer__title {
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .drawer__body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 22px;
+    }
+
+    .modal {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: min(520px, calc(100vw - 32px));
+      max-height: calc(100vh - 48px);
+      background: var(--bg-surface);
+      border-radius: var(--r-lg);
+      box-shadow: var(--shadow-pop);
+      z-index: 95;
+      display: flex;
+      flex-direction: column;
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, -46%) scale(0.98);
+      transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+    }
+
+    .modal.is-open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translate(-50%, -50%) scale(1);
+    }
+
+    .modal__head {
+      padding: 18px 22px;
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .modal__title {
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .modal__body {
+      padding: 20px 22px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .modal__foot {
+      padding: 14px 22px;
+      border-top: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      border-radius: 0 0 var(--r-lg) var(--r-lg);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .form-2col {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 14px;
+    }
+
+    /* Trace Timeline inside Drawer */
+    .trace-banner {
+      padding: 14px 16px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--r-sm);
+      margin-bottom: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .trace-banner__top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .timeline {
+      position: relative;
+      padding-left: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .timeline::before {
+      content: '';
+      position: absolute;
+      left: 7px;
+      top: 6px;
+      bottom: 6px;
+      width: 1px;
+      background: var(--border-strong);
+    }
+
+    .tl-node {
+      position: relative;
+    }
+
+    .tl-node::before {
+      content: '';
+      position: absolute;
+      left: -21px;
+      top: 5px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid #ffffff;
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+
+    .tl-node--ok::before { background: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
+    .tl-node--err::before { background: var(--err); box-shadow: 0 0 0 1px var(--err); }
+
+    .tl-node__head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .tl-node__title {
+      font-size: var(--fs-body);
+      font-weight: 700;
+    }
+
+    .tl-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px 16px;
+      padding: 12px 14px;
+      background: var(--bg-subtle);
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .tl-kv span {
+      display: block;
+      font-size: var(--fs-xs);
+      color: var(--ink-muted);
+    }
+
+    .tl-kv strong {
+      font-size: var(--fs-sm);
+      color: var(--ink-primary);
+      font-weight: 600;
+    }
+
+    .attempt-row {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-subtle);
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: var(--fs-sm);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #0e1116;
+      color: #ffffff;
+      padding: 11px 16px;
+      border-radius: var(--r-sm);
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      box-shadow: var(--shadow-pop);
+      z-index: 120;
+      opacity: 0;
+      transform: translateY(12px);
+      pointer-events: none;
+      transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+    }
+
+    .toast.is-show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* ==========================================================================
+       Responsive Breakpoints
+       ========================================================================== */
+    @media (max-width: 1180px) {
+      .kpi-strip {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .kpi-cell {
+        border-bottom: 1px solid var(--border-subtle);
+      }
+      .monitor-kpi {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .jvm-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .jvm-block--span2 {
+        grid-column: span 2;
+      }
+    }
+
+    @media (max-width: 960px) {
+      .prism-stage__body {
+        grid-template-columns: 1fr;
+      }
+      .prism-pane--center {
+        border-left: none;
+        border-right: none;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      .cap-matrix {
+        grid-template-columns: 1fr;
+      }
+      .integrate-grid {
+        grid-template-columns: 1fr;
+      }
+      .auth-screen {
+        grid-template-columns: 1fr;
+      }
+      .auth-visual {
+        padding: 32px 24px;
+      }
+      .auth-panel {
+        padding: 36px 24px;
+      }
+      .grid-2 {
+        grid-template-columns: 1fr;
+      }
+      .rail {
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        transform: translateX(-100%);
+      }
+      .rail.is-open {
+        transform: translateX(0);
+      }
+      .mobile-menu-btn {
+        display: inline-flex;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .landing-nav {
+        display: none;
+      }
+      .landing-header__inner {
+        padding: 0 18px;
+      }
+      .hero {
+        padding: 100px 18px 56px;
+      }
+      .landing-section {
+        padding: 56px 18px;
+      }
+      .topbar {
+        padding: 0 16px;
+      }
+      .workspace__body {
+        padding: 16px 16px 28px;
+      }
+      .kpi-strip, .monitor-kpi {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .kpi-strip .kpi-cell:last-child:nth-child(odd) {
+        grid-column: 1 / -1;
+        border-right: none;
+      }
+      .kpi-strip .kpi-cell:nth-child(2n),
+      .monitor-kpi .kpi-cell:nth-child(2n) {
+        border-right: none;
+      }
+      #chartDistWrap {
+        flex-direction: column !important;
+        height: auto !important;
+        align-items: stretch !important;
+      }
+      #chartDistWrap > svg {
+        margin: 0 auto;
+      }
+      .panel-head {
+        flex-wrap: wrap;
+        padding: 13px 16px;
+      }
+      .chart-wrap {
+        padding: 12px 12px 14px;
+      }
+      .jvm-grid {
+        grid-template-columns: 1fr;
+      }
+      .jvm-block--span2 {
+        grid-column: span 1;
+      }
+      .form-2col, .tl-grid {
+        grid-template-columns: 1fr;
+      }
+      .expand-band {
+        padding: 12px 14px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ========================================================================
+       VIEW 1: LANDING PAGE (首页)
+       ======================================================================== -->
+  <div id="view-landing" class="app-view">
+    <header id="landingHeader" class="landing-header">
+      <div class="landing-header__inner">
+        <a href="#landing" class="brand-lockup" onclick="event.preventDefault(); openView('landing')">
+          <span class="brand-mark">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path d="M2 12H7" stroke="white" stroke-width="2.6" stroke-linecap="round"/>
+              <path d="M7 4L18 12L7 20V4Z" fill="white" fill-opacity="0.28" stroke="white" stroke-width="2.2" stroke-linejoin="round"/>
+              <path d="M18 12L22 7.5M18 12H22M18 12L22 16.5" stroke="white" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span>AI Gateway</span>
+        </a>
+        <nav class="landing-nav" aria-label="主导航">
+          <a href="#capabilities">核心能力</a>
+          <a href="#integration">快速接入</a>
+          <a href="#login" onclick="event.preventDefault(); openView('login')">登录页预览</a>
+        </nav>
+        <div class="landing-nav__right">
+          <button class="btn btn--primary" onclick="openConsole('dashboard')">进入控制台</button>
+        </div>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="hero__grid-bg"></div>
+      <div class="hero__inner">
+        <h1 class="hero__title">一个标准入口，调度全球大模型<span class="hero__title-accent">.</span></h1>
+        <p class="hero__desc">聚合 OpenAI、Anthropic、Gemini 与国产模型通道，在一个高可靠网关内完成协议转换、智能路由、限流鉴权与全链路观测。</p>
+        <div class="hero__cta">
+          <button class="btn btn--primary btn--lg" onclick="openConsole('dashboard')">打开管理控制台</button>
+        </div>
+
+        <!-- Interactive Prism Routing Workbench -->
+        <div class="prism-stage" aria-label="交互式协议转换与路由演示">
+          <div class="prism-stage__bar">
+            <div class="prism-stage__endpoint">
+              <span class="prism-stage__method">POST</span>
+              <span id="prismEndpoint">/v1/chat/completions</span>
+            </div>
+            <div class="prism-tabs" role="tablist" aria-label="选择客户端协议">
+              <button class="prism-tab is-active" onclick="setPrismMode('openai', this)">OpenAI Chat</button>
+              <button class="prism-tab" onclick="setPrismMode('anthropic', this)">Anthropic Messages</button>
+              <button class="prism-tab" onclick="setPrismMode('auto', this)">Auto 智能路由</button>
+            </div>
+          </div>
+          <div class="prism-stage__body">
+            <div class="prism-pane">
+              <div class="prism-pane__title">
+                <span>客户端请求</span>
+                <span class="mono" style="color:#60a5fa" id="prismProtoTag">OpenAI 协议</span>
+              </div>
+              <div class="prism-code" id="prismRequestCode"></div>
+            </div>
+            <div class="prism-pane prism-pane--center">
+              <svg width="64" height="64" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                <path d="M4 32H18" stroke="#60a5fa" stroke-width="3" stroke-linecap="round"/>
+                <path d="M18 10L48 32L18 54V10Z" fill="rgba(59,130,246,0.2)" stroke="#93c5fd" stroke-width="2.5" stroke-linejoin="round"/>
+                <path d="M48 32L60 18M48 32H60M48 32L60 46" stroke="#86efac" stroke-width="2.5" stroke-linecap="round"/>
+              </svg>
+              <div>
+                <div style="font-weight:700; font-size:14px; color:#ffffff" id="prismActionTitle">协议透明转换</div>
+                <div style="font-size:12.5px; color:#9aa4b2; margin-top:4px" id="prismActionSub">自动注入上游 Key 与缓存策略</div>
+              </div>
+            </div>
+            <div class="prism-pane">
+              <div class="prism-pane__title">
+                <span>上游候选通道</span>
+                <span class="mono" style="color:#86efac">命中主通道</span>
+              </div>
+              <div class="prism-routes" id="prismRoutes"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="capabilities" class="landing-section">
+      <div class="section-head">
+        <h2>为生产级 AI 应用设计的接入底座</h2>
+        <p>把零散的供应商 SDK、密钥轮换与故障重试统一收口，让业务代码只关注模型本身。</p>
+      </div>
+      <div class="cap-matrix">
+        <div class="cap-cell">
+          <h3>多提供商聚合与协议互通</h3>
+          <p>原生支持 OpenAI Chat、Responses、Anthropic 与 Gemini 协议双向转换，上游切换无需改写客户端代码。</p>
+          <div class="cap-cell__detail">OpenAI ↔ Anthropic ↔ Gemini</div>
+        </div>
+        <div class="cap-cell">
+          <h3>通配符与智能评分路由</h3>
+          <p>通过精确匹配、通配符或 auto:coding 智能策略，结合延迟与健康度自动择优并执行 Failover 切换。</p>
+          <div class="cap-cell__detail">auto:coding → 候选权重评分</div>
+        </div>
+        <div class="cap-cell">
+          <h3>多维度 API Key 限额控制</h3>
+          <p>针对每个应用独立配置 RPM 限流、每日请求次数、累计 Token 与美元成本上限，过期自动失效。</p>
+          <div class="cap-cell__detail">RPM · Token · Cost Quota</div>
+        </div>
+        <div class="cap-cell">
+          <h3>全链路请求追踪</h3>
+          <p>完整记录鉴权、路由决策、上游尝试、首 Token 延迟与错误阶段，故障定位缩短至秒级。</p>
+          <div class="cap-cell__detail">TTFT · Retry · Failover Trace</div>
+        </div>
+        <div class="cap-cell">
+          <h3>Prompt 缓存命中观测</h3>
+          <p>持续统计各模型缓存输入 Token 占比与趋势，量化上下文复用带来的成本与响应收益。</p>
+          <div class="cap-cell__detail">Cached Input Tokens Telemetry</div>
+        </div>
+        <div class="cap-cell">
+          <h3>内建系统与 JVM 监控</h3>
+          <p>无需外部采集组件即可直接观测网关 CPU、堆内存、活跃线程、GC 与上游连接池水位。</p>
+          <div class="cap-cell__detail">CPU · Heap · Threads · Pool</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="integration" class="landing-section landing-section--tinted">
+      <div class="landing-section__wrap integrate-grid">
+        <div>
+          <h2 style="font-size:28px; font-weight:800; letter-spacing:-0.025em; margin-bottom:12px;">替换 Base URL 即可接入</h2>
+          <p style="color:var(--ink-secondary);">保留团队现有的官方 SDK 与调用习惯，只需将请求地址指向 AI Gateway 并换用网关签发的 API Key。</p>
+          <ul class="integrate-list">
+            <li><strong>零侵入切换</strong>兼容标准 OpenAI 与 Anthropic SDK，支持流式 SSE 与思考深度参数透传。</li>
+            <li><strong>多 Key 自动轮询</strong>单个提供商可绑定多把上游 Key，遇限流自动降级切换。</li>
+            <li><strong>即时生效热更新</strong>路由规则与限额修改在控制台保存后实时同步到网关内存。</li>
+          </ul>
+        </div>
+        <div class="code-panel">
+          <div class="code-panel__top">
+            <div class="prism-tabs">
+              <button class="prism-tab is-active" onclick="setSnippet('curl', this)">cURL</button>
+              <button class="prism-tab" onclick="setSnippet('python', this)">Python SDK</button>
+              <button class="prism-tab" onclick="setSnippet('ts', this)">TypeScript</button>
+            </div>
+            <button class="btn btn--sm" style="background:rgba(255,255,255,0.08); border-color:transparent; color:#e2e8f0;" onclick="copySnippet()">复制代码</button>
+          </div>
+          <pre id="snippetBox"></pre>
+        </div>
+      </div>
+    </section>
+
+    <footer class="landing-footer">
+      <div>AI Gateway 统一 AI 模型接入网关</div>
+      <div style="display:flex; gap:18px;">
+        <a href="#login" onclick="event.preventDefault(); openView('login')">管理员登录</a>
+        <a href="#console" onclick="event.preventDefault(); openConsole('dashboard')">数据仪表盘</a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ========================================================================
+       VIEW 2: LOGIN & FIRST-TIME SETUP (登录 / 首次初始化)
+       ======================================================================== -->
+  <div id="view-login" class="app-view">
+    <div class="auth-screen">
+      <div class="auth-visual">
+        <div class="auth-visual__pattern"></div>
+        <div class="auth-visual__top">
+          <a href="#landing" class="brand-lockup" style="color:#ffffff;" onclick="event.preventDefault(); openView('landing')">
+            <span class="brand-mark brand-mark--cobalt">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+                <path d="M2 12H7" stroke="white" stroke-width="2.6" stroke-linecap="round"/>
+                <path d="M7 4L18 12L7 20V4Z" fill="white" fill-opacity="0.28" stroke="white" stroke-width="2.2" stroke-linejoin="round"/>
+                <path d="M18 12L22 7.5M18 12H22M18 12L22 16.5" stroke="white" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span>AI Gateway</span>
+          </a>
+        </div>
+
+        <div class="auth-visual__mid">
+          <h1>清晰可控的模型路由控制平面</h1>
+          <p>集中管理上游提供商通道、智能路由策略、API Key 限额与实时请求追踪，为每一次模型调用保驾护航。</p>
+          <div class="auth-diagram">
+            <div>
+              <div class="auth-diagram__val">4 协议</div>
+              <div class="auth-diagram__lbl">双向协议互通</div>
+            </div>
+            <div>
+              <div class="auth-diagram__val">毫秒级</div>
+              <div class="auth-diagram__lbl">热更新路由同步</div>
+            </div>
+            <div>
+              <div class="auth-diagram__val">全链路</div>
+              <div class="auth-diagram__lbl">故障与重试可观测</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="auth-visual__bottom" style="font-size:13px; color:#697586;">
+          AI Gateway Console · 单管理员安全会话架构
+        </div>
+      </div>
+
+      <div class="auth-panel">
+        <div class="auth-box">
+          <div class="auth-box__head">
+            <div class="segmented" role="tablist" aria-label="切换登录与首次初始化状态">
+              <button class="segmented__item is-active" id="tabLoginMode" onclick="setAuthMode('login')">安全登录</button>
+              <button class="segmented__item" id="tabSetupMode" onclick="setAuthMode('setup')">首次初始化</button>
+            </div>
+            <button class="btn btn--ghost btn--sm" onclick="openView('landing')">返回首页</button>
+          </div>
+
+          <h2 id="authHeading">登录管理控制台</h2>
+          <p class="auth-box__sub" id="authSub">输入管理员账户凭证以进入 AI Gateway 控制台。</p>
+
+          <div id="setupNotice" class="auth-notice" style="display:none;">
+            这是系统首次启动。初始化后系统将进入单管理员模式，当前账户拥有唯一管理权限。
+          </div>
+
+          <form class="auth-form" onsubmit="event.preventDefault(); handleAuthSubmit();">
+            <div class="field">
+              <label class="field__label" for="authUser">管理员用户名</label>
+              <input id="authUser" class="input input--lg" type="text" value="admin" placeholder="3 到 32 位字符" required />
+            </div>
+
+            <div class="field">
+              <label class="field__label" for="authPwd">密码</label>
+              <input id="authPwd" class="input input--lg" type="password" value="Gateway2026" placeholder="请输入密码" oninput="checkPwdRules()" required />
+            </div>
+
+            <div id="confirmPwdField" class="field" style="display:none;">
+              <label class="field__label" for="authPwd2">确认密码</label>
+              <input id="authPwd2" class="input input--lg" type="password" value="Gateway2026" placeholder="请再次输入密码" />
+            </div>
+
+            <div id="pwdRules" class="pwd-rules" style="display:none;">
+              <span id="ruleLen" class="is-pass">✓ 至少 8 位</span>
+              <span id="ruleAlpha" class="is-pass">✓ 包含字母</span>
+              <span id="ruleNum" class="is-pass">✓ 包含数字</span>
+            </div>
+
+            <button type="submit" id="authSubmitBtn" class="btn btn--primary btn--lg" style="margin-top:6px; width:100%;">登录并进入控制台</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       VIEW 3: CONSOLE SHELL (6 核心控制台页面)
+       ======================================================================== -->
+  <div id="view-console" class="app-view is-active">
+    <div class="console-shell">
+      <!-- Obsidian Navigation Rail -->
+      <aside id="sidebarRail" class="rail" aria-label="控制台侧边导航">
+        <div class="rail__brand">
+          <button class="rail__brand-btn" onclick="openView('landing')" title="返回首页">
+            <span class="brand-mark brand-mark--cobalt" style="width:28px; height:28px; border-radius:7px;">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                <path d="M2 12H7" stroke="white" stroke-width="2.6" stroke-linecap="round"/>
+                <path d="M7 4L18 12L7 20V4Z" fill="white" fill-opacity="0.3" stroke="white" stroke-width="2.2" stroke-linejoin="round"/>
+                <path d="M18 12L22 7.5M18 12H22M18 12L22 16.5" stroke="white" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span>AI Gateway</span>
+          </button>
+          <span class="mono" style="font-size:11px; color:var(--rail-text-muted);">v1.0</span>
+        </div>
+
+        <nav class="rail__nav">
+          <div class="rail__group">
+            <div class="rail__group-title">概览</div>
+            <button class="rail__item is-active" data-page="dashboard" onclick="switchConsolePage('dashboard')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+              <span>数据仪表盘</span>
+            </button>
+          </div>
+
+          <div class="rail__group">
+            <div class="rail__group-title">配置</div>
+            <button class="rail__item" data-page="provider" onclick="switchConsolePage('provider')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 11L15.5 7.2M8.5 13L15.5 16.8"/></svg>
+              <span>提供商管理</span>
+            </button>
+            <button class="rail__item" data-page="model-config" onclick="switchConsolePage('model-config')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="17" r="2" fill="currentColor"/></svg>
+              <span>模型配置</span>
+            </button>
+            <button class="rail__item" data-page="api-key" onclick="switchConsolePage('api-key')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2"/></svg>
+              <span>API Key 配置</span>
+            </button>
+          </div>
+
+          <div class="rail__group">
+            <div class="rail__group-title">观测</div>
+            <button class="rail__item" data-page="request-log" onclick="switchConsolePage('request-log')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M7 3h8l4 4v14H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M9 12h6M9 16h4"/></svg>
+              <span>请求日志</span>
+            </button>
+            <button class="rail__item" data-page="system-monitor" onclick="switchConsolePage('system-monitor')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+              <span>系统监控</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="rail__footer">
+          <button class="rail__user" onclick="openModal('modal-account')">
+            <span class="rail__avatar">S</span>
+            <span style="min-width:0;">
+              <span class="rail__uname" id="railUsername">songst</span>
+              <span class="rail__urole">账号设置</span>
+            </span>
+          </button>
+          <button class="rail__icon-btn" title="退出登录" aria-label="退出登录" onclick="openView('login')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Workspace -->
+      <div class="workspace">
+        <header class="topbar">
+          <div class="topbar__left">
+            <button class="mobile-menu-btn" aria-label="打开菜单" onclick="toggleMobileRail()">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
+            <h1 class="topbar__title" id="topbarTitle">数据仪表盘</h1>
+          </div>
+          <div class="topbar__right">
+            <a href="#landing" class="topbar__link" onclick="event.preventDefault(); openView('landing')">预览首页</a>
+            <a href="#login" class="topbar__link" onclick="event.preventDefault(); openView('login')">预览登录页</a>
+          </div>
+        </header>
+
+        <main class="workspace__body">
+          <!-- ==================== PAGE 1: DASHBOARD ==================== -->
+          <section id="page-dashboard" class="console-page is-active">
+            <!-- Operational Status & Real-time Telemetry Strip -->
+            <div class="sheet telemetry-strip">
+              <div class="telemetry-items">
+                <span class="status status--ok"><span class="status__dot"></span>网关运行正常</span>
+                <span class="telemetry-divider"></span>
+                <div class="telemetry-item">
+                  <span class="telemetry-item__lbl">实时并发</span>
+                  <span class="telemetry-item__val active-trigger" id="rtActive">4</span>
+                  <div class="active-popover">
+                    <div class="active-popover__title">当前活跃请求分布（3 个客户端）</div>
+                    <div class="active-popover__row"><span class="mono">anthropic-prod</span><span>claude-sonnet-4</span><strong>2</strong></div>
+                    <div class="active-popover__row"><span class="mono">openai-main</span><span>gpt-4.1</span><strong>1</strong></div>
+                    <div class="active-popover__row"><span class="mono">deepseek-direct</span><span>deepseek-reasoner</span><strong>1</strong></div>
+                  </div>
+                </div>
+                <div class="telemetry-item"><span class="telemetry-item__lbl">RPM</span><span class="telemetry-item__val" id="rtRpm">42</span></div>
+                <div class="telemetry-item"><span class="telemetry-item__lbl">TPM</span><span class="telemetry-item__val" id="rtTpm">86.4K</span></div>
+                <div class="telemetry-item"><span class="telemetry-item__lbl">活跃通道</span><span class="telemetry-item__val">6 / 7</span></div>
+                <div class="telemetry-item"><span class="telemetry-item__lbl">重定向规则</span><span class="telemetry-item__val">35</span></div>
+              </div>
+
+              <div class="segmented" id="dashPeriodControl" role="tablist" aria-label="统计时间范围">
+                <button type="button" class="segmented__item" data-period="today" onclick="setDashPeriod('today', this)">今天</button>
+                <button type="button" class="segmented__item is-active" data-period="7d" onclick="setDashPeriod('7d', this)">近 7 天</button>
+                <button type="button" class="segmented__item" data-period="30d" onclick="setDashPeriod('30d', this)">近 30 天</button>
+              </div>
+            </div>
+
+            <!-- Unified 5-KPI Architectural Strip -->
+            <div class="sheet kpi-strip" id="dashKpiStrip"></div>
+
+            <!-- 2x2 Charts -->
+            <div class="grid-2">
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">请求量与成功率</span>
+                  <div class="panel-head__meta">
+                    <span class="legend-dot"><i style="background:#1d4ed8;"></i>请求数</span>
+                    <span class="legend-dot"><i style="background:#059669;"></i>成功率</span>
+                  </div>
+                </div>
+                <div class="chart-wrap" id="chartReqWrap">
+                  <svg class="chart-svg" id="chartReq"></svg>
+                  <div class="chart-tooltip" id="tipReq"></div>
+                </div>
+              </div>
+
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">Token 消耗与费用</span>
+                  <div class="panel-head__meta">
+                    <span class="legend-dot"><i style="background:#0f131a;"></i>Token</span>
+                    <span class="legend-dot"><i style="background:#d97706;"></i>费用 (USD)</span>
+                  </div>
+                </div>
+                <div class="chart-wrap" id="chartTokWrap">
+                  <svg class="chart-svg" id="chartTok"></svg>
+                  <div class="chart-tooltip" id="tipTok"></div>
+                </div>
+              </div>
+
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">提供商调用分布</span>
+                  <span class="panel-head__meta" id="distTotalMeta">共 12,840 次调用</span>
+                </div>
+                <div class="chart-wrap" id="chartDistWrap" style="display:flex; align-items:center; gap:20px;"></div>
+              </div>
+
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">Prompt 缓存命中率</span>
+                  <span class="panel-head__meta" id="cacheAvgMeta">均值 38.4%</span>
+                </div>
+                <div class="chart-wrap" id="chartCacheWrap">
+                  <svg class="chart-svg" id="chartCache"></svg>
+                  <div class="chart-tooltip" id="tipCache"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Dual Bottom Tables -->
+            <div class="grid-2">
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">模型调用排行</span>
+                  <span class="panel-head__meta">按调用次数降序</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>请求模型</th>
+                        <th>目标模型</th>
+                        <th class="align-r">调用次数</th>
+                        <th class="align-r">Token</th>
+                        <th class="align-r">费用</th>
+                      </tr>
+                    </thead>
+                    <tbody id="dashRankBody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">最近请求</span>
+                  <button class="btn btn--ghost btn--sm" onclick="switchConsolePage('request-log')">查看全部 →</button>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>时间</th>
+                        <th>模型 / 通道</th>
+                        <th class="align-r">Token</th>
+                        <th class="align-r">耗时</th>
+                        <th class="align-r">状态</th>
+                      </tr>
+                    </thead>
+                    <tbody id="dashRecentBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PAGE 2: PROVIDER MANAGEMENT ==================== -->
+          <section id="page-provider" class="console-page">
+            <div class="page-toolbar">
+              <div class="page-toolbar__summary">
+                <p class="page-toolbar__desc">维护上游接入通道与模型映射规则，展开行即可管理该通道的重定向规则。</p>
+                <div class="inline-stats" id="providerStats"></div>
+              </div>
+              <div class="page-toolbar__actions">
+                <button class="btn" onclick="openModal('modal-headers')">全局请求头</button>
+                <button class="btn btn--primary" onclick="openProviderModal()">+ 新增提供商</button>
+              </div>
+            </div>
+
+            <div class="sheet">
+              <div class="filter-strip">
+                <div class="filter-strip__controls">
+                  <input id="provSearch" class="input" style="width:210px;" placeholder="搜索提供商名称..." oninput="renderProviders()" />
+                  <select id="provTypeFilter" class="select" onchange="renderProviders()">
+                    <option value="">全部协议类型</option>
+                    <option value="OPENAI">OpenAI Chat</option>
+                    <option value="OPENAI_RESPONSES">OpenAI Responses</option>
+                    <option value="ANTHROPIC">Anthropic</option>
+                    <option value="GEMINI">Gemini</option>
+                  </select>
+                  <div class="segmented">
+                    <button class="segmented__item is-active" onclick="setProvStatus('all', this)">全部</button>
+                    <button class="segmented__item" onclick="setProvStatus('enabled', this)">已启用</button>
+                    <button class="segmented__item" onclick="setProvStatus('disabled', this)">已禁用</button>
+                  </div>
+                </div>
+                <button class="btn btn--ghost btn--sm" onclick="resetProvFilters()">重置筛选</button>
+              </div>
+
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width:36px;"></th>
+                      <th>提供商</th>
+                      <th>默认协议</th>
+                      <th>支持协议</th>
+                      <th class="align-r">优先级</th>
+                      <th class="align-r">上游 Key</th>
+                      <th class="align-r">路由规则</th>
+                      <th class="align-c">状态</th>
+                      <th class="align-r">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="providerTableBody"></tbody>
+                </table>
+              </div>
+
+              <div class="table-foot">
+                <span id="providerFootInfo">共 5 个提供商</span>
+                <span>点击行首箭头或规则数字可展开模型映射</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PAGE 3: MODEL CONFIG ==================== -->
+          <section id="page-model-config" class="console-page">
+            <div class="sheet">
+              <div class="tabs-bar">
+                <div class="tabs-nav" role="tablist">
+                  <button class="tab-btn is-active" id="mcTabAuto" onclick="setModelTab('auto')">智能路由 (Auto Route)</button>
+                  <button class="tab-btn" id="mcTabSupported" onclick="setModelTab('supported')">模型支持 (/v1/models)</button>
+                </div>
+                <div style="display:flex; gap:8px; padding:8px 0;">
+                  <button id="mcSyncBtn" class="btn btn--sm" style="display:none;" onclick="showToast('已从路由别名同步 2 个新模型')">从路由别名同步</button>
+                  <button class="btn btn--primary btn--sm" id="mcPrimaryBtn" onclick="handleModelPrimaryAction()">+ 新增 Auto 配置</button>
+                </div>
+              </div>
+
+              <!-- Auto Route Sub-view -->
+              <div id="mcAutoPane">
+                <div class="syntax-note">
+                  <span>路由调用约定：请求模型名 <code>auto</code> 命中 <code>default</code>，请求 <code>auto:coding</code> 命中 <code>coding</code> 策略。</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>路由键</th>
+                        <th>配置名称</th>
+                        <th>调度策略</th>
+                        <th class="align-r">候选模型数</th>
+                        <th>状态</th>
+                        <th>更新时间</th>
+                        <th class="align-r">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="autoRouteBody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Supported Models Sub-view -->
+              <div id="mcSupportedPane" style="display:none;">
+                <div class="syntax-note">
+                  <span>启用后的模型将通过 <code>GET /v1/models</code> 返回给兼容 OpenAI 的客户端应用。</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>模型标识</th>
+                        <th>展示名称</th>
+                        <th>所有者</th>
+                        <th class="align-r">排序权重</th>
+                        <th class="align-c">对外可见</th>
+                        <th>更新时间</th>
+                      </tr>
+                    </thead>
+                    <tbody id="supportedModelBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PAGE 4: API KEY CONFIG ==================== -->
+          <section id="page-api-key" class="console-page">
+            <div class="page-toolbar">
+              <div class="page-toolbar__summary">
+                <p class="page-toolbar__desc">集中管理应用访问凭证、RPM 限流与 Token / 成本配额，新建密钥仅展示一次。</p>
+                <div class="inline-stats" id="keyStats"></div>
+              </div>
+              <div class="page-toolbar__actions">
+                <button class="btn btn--primary" onclick="openModal('modal-key')">+ 新增 API Key</button>
+              </div>
+            </div>
+
+            <div class="sheet">
+              <div class="filter-strip">
+                <div class="filter-strip__controls">
+                  <input id="keySearch" class="input" style="width:220px;" placeholder="搜索名称或前缀..." oninput="renderApiKeys()" />
+                  <div class="segmented">
+                    <button class="segmented__item is-active" onclick="setKeyStatus('all', this)">全部</button>
+                    <button class="segmented__item" onclick="setKeyStatus('ACTIVE', this)">启用</button>
+                    <button class="segmented__item" onclick="setKeyStatus('DISABLED', this)">禁用</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>名称与前缀</th>
+                      <th>状态</th>
+                      <th class="align-r">RPM / 日限</th>
+                      <th>Token 用量</th>
+                      <th>成本用量 (USD)</th>
+                      <th>过期时间</th>
+                      <th class="align-r">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="apiKeyBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PAGE 5: REQUEST LOG ==================== -->
+          <section id="page-request-log" class="console-page">
+            <div class="sheet">
+              <div class="filter-strip">
+                <div class="filter-strip__controls">
+                  <input id="logSearch" class="input" style="width:230px;" placeholder="搜索请求 ID、模型或通道..." oninput="renderLogs()" />
+                  <select id="logProvFilter" class="select" onchange="renderLogs()">
+                    <option value="">全部协议</option>
+                    <option value="OPENAI">OpenAI Chat</option>
+                    <option value="OPENAI_RESPONSES">OpenAI Responses</option>
+                    <option value="ANTHROPIC">Anthropic</option>
+                    <option value="GEMINI">Gemini</option>
+                  </select>
+                  <div class="segmented">
+                    <button class="segmented__item is-active" onclick="setLogStatus('all', this)">全部</button>
+                    <button class="segmented__item" onclick="setLogStatus('SUCCESS', this)">成功</button>
+                    <button class="segmented__item" onclick="setLogStatus('ERROR', this)">失败</button>
+                    <button class="segmented__item" onclick="setLogStatus('REJECTED', this)">已拒绝</button>
+                  </div>
+                </div>
+                <div style="display:flex; gap:8px;">
+                  <button class="btn btn--sm" id="btnToggleMoreFilter" onclick="toggleMoreLogFilters()">更多筛选</button>
+                  <button class="btn btn--ghost btn--sm" onclick="resetLogFilters()">重置</button>
+                </div>
+
+                <div id="logFilterExtra" class="filter-extra">
+                  <select id="logStreamFilter" class="select" onchange="renderLogs()">
+                    <option value="">流式：全部</option>
+                    <option value="true">仅流式请求</option>
+                    <option value="false">非流式请求</option>
+                  </select>
+                  <select id="logGovFilter" class="select" onchange="renderLogs()">
+                    <option value="">治理事件：全部</option>
+                    <option value="retry">包含重试</option>
+                    <option value="failover">包含 Failover</option>
+                  </select>
+                  <span style="font-size:12.5px; color:var(--ink-muted);">点击任意日志行即可展开右侧全链路追踪抽屉</span>
+                </div>
+              </div>
+
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>请求时间</th>
+                      <th>模型路由</th>
+                      <th>通道与协议</th>
+                      <th class="align-r">Token (入 / 出)</th>
+                      <th class="align-r">首 Token / 总耗时</th>
+                      <th>治理事件</th>
+                      <th>状态</th>
+                      <th class="align-r">链路</th>
+                    </tr>
+                  </thead>
+                  <tbody id="requestLogBody"></tbody>
+                </table>
+              </div>
+
+              <div class="table-foot">
+                <span id="logFootInfo">显示 8 条最新记录</span>
+                <span class="mono" style="font-size:12px;">Click row → Trace Timeline</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== PAGE 6: SYSTEM MONITOR ==================== -->
+          <section id="page-system-monitor" class="console-page">
+            <div class="page-toolbar">
+              <div class="page-toolbar__summary">
+                <p class="page-toolbar__desc">实时观测网关宿主 CPU、物理内存、JVM 堆与上游 HTTP 连接池负载。</p>
+              </div>
+              <div class="page-toolbar__actions">
+                <div class="segmented">
+                  <button class="segmented__item is-active" id="monLiveOn" onclick="setMonitorLive(true)">自动刷新 (2s)</button>
+                  <button class="segmented__item" id="monLiveOff" onclick="setMonitorLive(false)">暂停采样</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 6-Metric Hardware/JVM Strip -->
+            <div class="sheet monitor-kpi" id="monitorKpiStrip"></div>
+
+            <!-- 2x2 Real-time Charts -->
+            <div class="grid-2">
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">CPU 使用率</span>
+                  <div class="panel-head__meta">
+                    <span class="legend-dot"><i style="background:#1d4ed8;"></i>系统</span>
+                    <span class="legend-dot"><i style="background:#059669;"></i>进程</span>
+                  </div>
+                </div>
+                <div class="chart-wrap"><svg class="chart-svg" id="monChartCpu"></svg></div>
+              </div>
+
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">JVM 堆内存 (MB)</span>
+                  <span class="panel-head__meta" id="monHeapMeta">已用 468 MB / 最大 2048 MB</span>
+                </div>
+                <div class="chart-wrap"><svg class="chart-svg" id="monChartHeap"></svg></div>
+              </div>
+
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">活跃线程数</span>
+                  <span class="panel-head__meta" id="monThreadMeta">当前 64 · 峰值 92</span>
+                </div>
+                <div class="chart-wrap"><svg class="chart-svg" id="monChartThread"></svg></div>
+              </div>
+
+              <div class="sheet">
+                <div class="panel-head">
+                  <span class="panel-head__title">HTTP 上游连接池</span>
+                  <span class="panel-head__meta" id="monPoolMeta">活跃 18 / 最大 200</span>
+                </div>
+                <div class="chart-wrap"><svg class="chart-svg" id="monChartPool"></svg></div>
+              </div>
+            </div>
+
+            <!-- Structured JVM Details Sheet -->
+            <div class="sheet">
+              <div class="panel-head">
+                <span class="panel-head__title">JVM 运行时详情</span>
+                <span class="panel-head__meta mono">OpenJDK 21.0.5 · G1GC</span>
+              </div>
+              <div class="jvm-grid">
+                <div class="jvm-block">
+                  <div class="jvm-block__title">内存分区</div>
+                  <div class="kv-row"><span class="kv-row__k">堆内存</span><span class="kv-row__v">468 MB / 2.0 GB (22.9%)</span></div>
+                  <div class="quota-bar" style="margin:2px 0 12px;"><div class="quota-bar__fill" style="width:23%;"></div></div>
+                  <div class="kv-row"><span class="kv-row__k">非堆内存</span><span class="kv-row__v">142 MB / 196 MB (72.4%)</span></div>
+                  <div class="quota-bar" style="margin-top:2px;"><div class="quota-bar__fill quota-bar__fill--ok" style="width:72%;"></div></div>
+                </div>
+
+                <div class="jvm-block">
+                  <div class="jvm-block__title">垃圾回收 (GC)</div>
+                  <div class="kv-row"><span class="kv-row__k">G1 Young Generation</span><span class="kv-row__v">148 次 · 1.24s</span></div>
+                  <div class="kv-row"><span class="kv-row__k">G1 Concurrent GC</span><span class="kv-row__v">12 次 · 184ms</span></div>
+                  <div class="kv-row"><span class="kv-row__k">G1 Old Generation</span><span class="kv-row__v">0 次 · 0ms</span></div>
+                </div>
+
+                <div class="jvm-block">
+                  <div class="jvm-block__title">线程统计</div>
+                  <div class="kv-row"><span class="kv-row__k">活跃线程</span><span class="kv-row__v">64</span></div>
+                  <div class="kv-row"><span class="kv-row__k">守护线程</span><span class="kv-row__v">48</span></div>
+                  <div class="kv-row"><span class="kv-row__k">历史峰值</span><span class="kv-row__v">92</span></div>
+                  <div class="kv-row"><span class="kv-row__k">死锁检测</span><span class="kv-row__v" style="color:var(--ok);">0</span></div>
+                </div>
+
+                <div class="jvm-block">
+                  <div class="jvm-block__title">类加载器</div>
+                  <div class="kv-row"><span class="kv-row__k">当前已加载</span><span class="kv-row__v">14,820</span></div>
+                  <div class="kv-row"><span class="kv-row__k">累计加载</span><span class="kv-row__v">15,104</span></div>
+                  <div class="kv-row"><span class="kv-row__k">已卸载</span><span class="kv-row__v">284</span></div>
+                </div>
+
+                <div class="jvm-block jvm-block--span2">
+                  <div class="jvm-block__title">JVM 实例与启动参数</div>
+                  <div class="kv-row"><span class="kv-row__k">运行时</span><span class="kv-row__v">OpenJDK 64-Bit Server VM (21.0.5+11-LTS)</span></div>
+                  <div class="kv-row"><span class="kv-row__k">供应商</span><span class="kv-row__v">Eclipse Adoptium</span></div>
+                  <div class="kv-row"><span class="kv-row__k">启动参数</span><span class="kv-row__v mono" style="font-size:12px;">-Xms512m -Xmx2048m -XX:+UseG1GC -XX:MaxGCPauseMillis=100</span></div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       OVERLAYS, DRAWERS & MODALS
+       ======================================================================== -->
+  <div id="overlay" class="overlay" onclick="closeAllOverlays()"></div>
+
+  <!-- Drawer 1: Request Trace Timeline -->
+  <aside id="drawer-trace" class="drawer" aria-label="请求链路追踪">
+    <div class="drawer__head">
+      <div class="drawer__title">请求链路追踪</div>
+      <button class="btn btn--ghost btn--sm" onclick="closeAllOverlays()">关闭</button>
+    </div>
+    <div class="drawer__body" id="traceDrawerBody"></div>
+  </aside>
+
+  <!-- Drawer 2: Auto Route Candidates -->
+  <aside id="drawer-candidates" class="drawer" aria-label="候选模型列表">
+    <div class="drawer__head">
+      <div class="drawer__title" id="candDrawerTitle">候选模型策略</div>
+      <button class="btn btn--ghost btn--sm" onclick="closeAllOverlays()">关闭</button>
+    </div>
+    <div class="drawer__body" id="candDrawerBody"></div>
+  </aside>
+
+  <!-- Modal 1: Add / Edit Provider -->
+  <div id="modal-provider" class="modal" role="dialog" aria-modal="true" aria-labelledby="provModalTitle">
+    <div class="modal__head">
+      <h3 class="modal__title" id="provModalTitle">新增提供商</h3>
+      <button class="btn btn--ghost btn--sm" onclick="closeAllOverlays()">关闭</button>
+    </div>
+    <div class="modal__body">
+      <div class="form-2col">
+        <div class="field">
+          <label class="field__label">提供商标识</label>
+          <input id="fProvCode" class="input" placeholder="如 openai-main" />
+        </div>
+        <div class="field">
+          <label class="field__label">协议类型</label>
+          <select id="fProvType" class="select">
+            <option value="OPENAI">OpenAI Chat</option>
+            <option value="OPENAI_RESPONSES">OpenAI Responses</option>
+            <option value="ANTHROPIC">Anthropic</option>
+            <option value="GEMINI">Gemini</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label class="field__label">Base URL</label>
+        <input id="fProvUrl" class="input mono" placeholder="https://api.openai.com/v1" />
+      </div>
+      <div class="form-2col">
+        <div class="field">
+          <label class="field__label">优先级 (越高越优先)</label>
+          <input id="fProvPriority" class="input" type="number" value="10" />
+        </div>
+        <div class="field">
+          <label class="field__label">初始上游 API Key</label>
+          <input id="fProvKey" class="input mono" type="password" placeholder="sk-..." />
+        </div>
+      </div>
+    </div>
+    <div class="modal__foot">
+      <button class="btn" onclick="closeAllOverlays()">取消</button>
+      <button class="btn btn--primary" onclick="saveProvider()">保存配置</button>
+    </div>
+  </div>
+
+  <!-- Modal 2: Global Custom Headers -->
+  <div id="modal-headers" class="modal" role="dialog" aria-modal="true">
+    <div class="modal__head">
+      <h3 class="modal__title">全局自定义请求头</h3>
+      <button class="btn btn--ghost btn--sm" onclick="closeAllOverlays()">关闭</button>
+    </div>
+    <div class="modal__body">
+      <p style="font-size:13px; color:var(--ink-secondary);">此处配置的 HTTP Header 将注入到所有上游提供商请求中（单个提供商可单独覆写）。</p>
+      <div class="form-2col">
+        <input class="input mono" value="X-Gateway-Source" />
+        <input class="input mono" value="ai-gateway-prod" />
+      </div>
+      <div class="form-2col">
+        <input class="input mono" value="User-Agent" />
+        <input class="input mono" value="AIGateway/1.0" />
+      </div>
+    </div>
+    <div class="modal__foot">
+      <button class="btn" onclick="closeAllOverlays()">取消</button>
+      <button class="btn btn--primary" onclick="closeAllOverlays(); showToast('全局请求头已保存并热刷新')">保存生效</button>
+    </div>
+  </div>
+
+  <!-- Modal 3: Create API Key -->
+  <div id="modal-key" class="modal" role="dialog" aria-modal="true">
+    <div class="modal__head">
+      <h3 class="modal__title">新增 API Key</h3>
+      <button class="btn btn--ghost btn--sm" onclick="closeAllOverlays()">关闭</button>
+    </div>
+    <div class="modal__body">
+      <div class="field">
+        <label class="field__label">备注名称</label>
+        <input id="fKeyName" class="input" placeholder="如：生产环境推荐服务" />
+      </div>
+      <div class="form-2col">
+        <div class="field">
+          <label class="field__label">RPM 限流</label>
+          <input id="fKeyRpm" class="input" type="number" value="120" />
+        </div>
+        <div class="field">
+          <label class="field__label">每日请求限额</label>
+          <input id="fKeyDaily" class="input" type="number" placeholder="留空表示不限" />
+        </div>
+      </div>
+      <div class="form-2col">
+        <div class="field">
+          <label class="field__label">累计 Token 限额</label>
+          <input id="fKeyTok" class="input" type="number" value="5000000" />
+        </div>
+        <div class="field">
+          <label class="field__label">累计成本限额 (USD)</label>
+          <input id="fKeyCost" class="input" type="number" step="0.5" value="50" />
+        </div>
+      </div>
+    </div>
+    <div class="modal__foot">
+      <button class="btn" onclick="closeAllOverlays()">取消</button>
+      <button class="btn btn--primary" onclick="createApiKey()">创建并生成密钥</button>
+    </div>
+  </div>
+
+  <!-- Modal 4: One-time Key Reveal -->
+  <div id="modal-key-reveal" class="modal" role="dialog" aria-modal="true">
+    <div class="modal__head">
+      <h3 class="modal__title">API Key 创建成功</h3>
+      <button class="btn btn--ghost btn--sm" onclick="closeAllOverlays()">关闭</button>
+    </div>
+    <div class="modal__body">
+      <div class="auth-notice" style="background:var(--warn-bg); border-left-color:#d97706; margin-bottom:4px;">
+        完整密钥仅在当前窗口显示一次，关闭后将无法再次查看，请立即复制并安全保存。
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <input id="revealedKeyInput" class="input mono" style="flex:1; background:var(--bg-subtle);" readonly />
+        <button class="btn btn--primary" onclick="copyRevealedKey()">复制密钥</button>
+      </div>
+    </div>
+    <div class="modal__foot">
+      <button class="btn btn--primary" onclick="closeAllOverlays()">我已妥善保存</button>
+    </div>
+  </div>
+
+  <!-- Modal 5: Account Settings -->
+  <div id="modal-account" class="modal" role="dialog" aria-modal="true">
+    <div class="modal__head">
+      <h3 class="modal__title">管理员账号设置</h3>
+      <button class="btn btn--ghost btn--sm" onclick="closeAllOverlays()">关闭</button>
+    </div>
+    <div class="modal__body">
+      <div class="segmented" style="align-self:flex-start;">
+        <button class="segmented__item is-active" id="accTabUser" onclick="setAccTab('user')">修改用户名</button>
+        <button class="segmented__item" id="accTabPwd" onclick="setAccTab('pwd')">修改密码</button>
+      </div>
+      <div id="accUserPane" style="display:flex; flex-direction:column; gap:12px;">
+        <div class="field">
+          <label class="field__label">新用户名</label>
+          <input id="fNewUser" class="input" value="songst" />
+        </div>
+        <div class="field">
+          <label class="field__label">当前密码确认</label>
+          <input class="input" type="password" placeholder="请输入当前密码" />
+        </div>
+      </div>
+      <div id="accPwdPane" style="display:none; flex-direction:column; gap:12px;">
+        <div class="field"><label class="field__label">当前密码</label><input class="input" type="password" placeholder="请输入当前密码" /></div>
+        <div class="field"><label class="field__label">新密码</label><input class="input" type="password" placeholder="至少 8 位且包含字母和数字" /></div>
+        <div class="field"><label class="field__label">确认新密码</label><input class="input" type="password" placeholder="请再次输入新密码" /></div>
+      </div>
+    </div>
+    <div class="modal__foot">
+      <button class="btn" onclick="closeAllOverlays()">取消</button>
+      <button class="btn btn--primary" onclick="saveAccount()">保存修改</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    /* ========================================================================
+       Mock Data & State
+       ======================================================================== */
+    const PROTO_LABELS = {
+      OPENAI: 'OpenAI Chat',
+      OPENAI_RESPONSES: 'OpenAI Responses',
+      ANTHROPIC: 'Anthropic',
+      GEMINI: 'Gemini',
+    };
+
+    const DASH_DATASETS = {
+      today: {
+        prevLabel: '昨日',
+        labels: ['00:00', '04:00', '08:00', '12:00', '16:00', '20:00'],
+        requests: { cur: 2140, prev: 1890, pct: 13.2, series: [180, 120, 340, 520, 590, 390] },
+        cost: { cur: 8.64, prev: 7.42, pct: 16.4, series: [0.7, 0.5, 1.4, 2.1, 2.4, 1.54] },
+        tokens: { cur: 4820000, prev: 4100000, pct: 17.6, series: [390000, 260000, 780000, 1180000, 1340000, 870000] },
+        latency: { cur: 1420, prev: 1580, pct: -10.1, series: [1520, 1480, 1450, 1390, 1380, 1410] },
+        successRate: { cur: 99.6, prev: 99.1, pct: 0.5, series: [99.4, 100, 99.7, 99.5, 99.6, 99.8] },
+        cacheRates: [31, 34, 42, 46, 44, 41],
+        dist: [
+          { name: 'anthropic-prod', count: 840, color: '#1d4ed8' },
+          { name: 'openai-main', count: 620, color: '#0f131a' },
+          { name: 'deepseek-direct', count: 410, color: '#059669' },
+          { name: 'gemini-vertex', count: 270, color: '#d97706' },
+        ],
+      },
+      '7d': {
+        prevLabel: '前 7 天',
+        labels: ['05-02', '05-03', '05-04', '05-05', '05-06', '05-07', '05-08'],
+        requests: { cur: 12840, prev: 10210, pct: 25.8, series: [1120, 1480, 1320, 2140, 2290, 1960, 2530] },
+        cost: { cur: 54.82, prev: 46.30, pct: 18.4, series: [4.8, 6.2, 5.7, 9.1, 9.8, 8.3, 10.92] },
+        tokens: { cur: 31400000, prev: 26800000, pct: 17.2, series: [2800000, 3600000, 3200000, 5100000, 5700000, 4800000, 6200000] },
+        latency: { cur: 1680, prev: 1940, pct: -13.4, series: [1950, 1880, 1820, 1740, 1690, 1640, 1590] },
+        successRate: { cur: 99.4, prev: 98.2, pct: 1.2, series: [98.9, 99.2, 98.6, 99.6, 99.7, 99.5, 99.8] },
+        cacheRates: [24, 29, 32, 37, 41, 43, 45],
+        dist: [
+          { name: 'anthropic-prod', count: 5240, color: '#1d4ed8' },
+          { name: 'openai-main', count: 3820, color: '#0f131a' },
+          { name: 'deepseek-direct', count: 2340, color: '#059669' },
+          { name: 'gemini-vertex', count: 1440, color: '#d97706' },
+        ],
+      },
+      '30d': {
+        prevLabel: '前 30 天',
+        labels: ['第 1 周', '第 2 周', '第 3 周', '第 4 周', '本周'],
+        requests: { cur: 48620, prev: 39100, pct: 24.3, series: [7800, 9200, 10100, 10680, 10840] },
+        cost: { cur: 214.50, prev: 182.10, pct: 17.8, series: [34.2, 41.0, 44.8, 46.2, 48.3] },
+        tokens: { cur: 118400000, prev: 94200000, pct: 25.7, series: [19000000, 22400000, 24600000, 25800000, 26600000] },
+        latency: { cur: 1740, prev: 2120, pct: -17.9, series: [2040, 1920, 1810, 1730, 1680] },
+        successRate: { cur: 99.3, prev: 97.9, pct: 1.4, series: [98.7, 99.1, 99.4, 99.5, 99.6] },
+        cacheRates: [19, 26, 33, 39, 44],
+        dist: [
+          { name: 'anthropic-prod', count: 19800, color: '#1d4ed8' },
+          { name: 'openai-main', count: 14620, color: '#0f131a' },
+          { name: 'deepseek-direct', count: 8940, color: '#059669' },
+          { name: 'gemini-vertex', count: 5260, color: '#d97706' },
+        ],
+      },
+    };
+
+    const MODEL_RANKS = [
+      { alias: 'claude-sonnet-4', target: 'claude-sonnet-4-20250514', calls: 4820, tokens: 12800000, cost: 24.16 },
+      { alias: 'gpt-4.1', target: 'gpt-4.1-2025-04-14', calls: 3410, tokens: 8900000, cost: 16.40 },
+      { alias: 'auto:coding', target: 'claude-sonnet-4-20250514', calls: 2190, tokens: 5600000, cost: 9.28 },
+      { alias: 'deepseek-r1', target: 'deepseek-reasoner', calls: 1520, tokens: 2900000, cost: 3.12 },
+      { alias: 'gemini-2.5-pro', target: 'gemini-2.5-pro-preview', calls: 900, tokens: 1200000, cost: 1.86 },
+    ];
+
+    let providers = [
+      {
+        id: 1, code: 'anthropic-prod', type: 'ANTHROPIC', priority: 20, enabled: true, keyCount: 3,
+        protocols: ['ANTHROPIC', 'OPENAI'], baseUrl: 'https://api.anthropic.com',
+        routes: [
+          { id: 101, alias: 'claude-sonnet-4', match: 'EXACT', target: 'claude-sonnet-4-20250514', enabled: true },
+          { id: 102, alias: '*opus*', match: 'GLOB', target: 'claude-opus-4-20250514', enabled: true },
+          { id: 103, alias: '*haiku*', match: 'GLOB', target: 'claude-3-5-haiku-20241022', enabled: true },
+        ],
+      },
+      {
+        id: 2, code: 'openai-main', type: 'OPENAI_RESPONSES', priority: 18, enabled: true, keyCount: 4,
+        protocols: ['OPENAI', 'OPENAI_RESPONSES', 'ANTHROPIC'], baseUrl: 'https://api.openai.com/v1',
+        routes: [
+          { id: 201, alias: 'gpt-4.1', match: 'EXACT', target: 'gpt-4.1-2025-04-14', enabled: true },
+          { id: 202, alias: 'o3*', match: 'GLOB', target: 'o3-mini-high', enabled: true },
+        ],
+      },
+      {
+        id: 3, code: 'deepseek-direct', type: 'OPENAI', priority: 14, enabled: true, keyCount: 2,
+        protocols: ['OPENAI'], baseUrl: 'https://api.deepseek.com/v1',
+        routes: [
+          { id: 301, alias: 'deepseek-r1', match: 'EXACT', target: 'deepseek-reasoner', enabled: true },
+          { id: 302, alias: 'deepseek-v3', match: 'EXACT', target: 'deepseek-chat', enabled: true },
+        ],
+      },
+      {
+        id: 4, code: 'gemini-vertex', type: 'GEMINI', priority: 12, enabled: true, keyCount: 2,
+        protocols: ['GEMINI', 'OPENAI'], baseUrl: 'https://generativelanguage.googleapis.com',
+        routes: [
+          { id: 401, alias: 'gemini-2.5-pro', match: 'EXACT', target: 'gemini-2.5-pro-preview', enabled: true },
+        ],
+      },
+      {
+        id: 5, code: 'azure-backup', type: 'OPENAI', priority: 5, enabled: false, keyCount: 0,
+        protocols: ['OPENAI'], baseUrl: 'https://eastus.openai.azure.com',
+        routes: [],
+      },
+    ];
+
+    let autoRoutes = [
+      {
+        id: 1, key: 'default', name: '默认均衡路由', strategy: '智能评分', count: 3, enabled: true, updated: '2026-05-08 14:22',
+        candidates: [
+          { provider: 'openai-main', model: 'gpt-4.1-2025-04-14', weight: 50, score: 96, latency: '1.1s', status: '健康' },
+          { provider: 'anthropic-prod', model: 'claude-sonnet-4-20250514', weight: 35, score: 94, latency: '1.3s', status: '健康' },
+          { provider: 'gemini-vertex', model: 'gemini-2.5-pro-preview', weight: 15, score: 89, latency: '1.5s', status: '健康' },
+        ],
+      },
+      {
+        id: 2, key: 'coding', name: '代码生成高精路由', strategy: '智能评分', count: 2, enabled: true, updated: '2026-05-08 11:05',
+        candidates: [
+          { provider: 'anthropic-prod', model: 'claude-sonnet-4-20250514', weight: 70, score: 98, latency: '1.2s', status: '健康' },
+          { provider: 'deepseek-direct', model: 'deepseek-reasoner', weight: 30, score: 91, latency: '2.1s', status: '健康' },
+        ],
+      },
+      {
+        id: 3, key: 'fast', name: '低延迟摘要通道', strategy: '延迟优先', count: 2, enabled: false, updated: '2026-05-05 09:40',
+        candidates: [
+          { provider: 'anthropic-prod', model: 'claude-3-5-haiku-20241022', weight: 60, score: 95, latency: '420ms', status: '健康' },
+          { provider: 'openai-main', model: 'gpt-4.1-mini', weight: 40, score: 93, latency: '490ms', status: '健康' },
+        ],
+      },
+    ];
+
+    let supportedModels = [
+      { id: 'auto', name: 'Auto 智能路由', owner: 'ai-gateway', sort: 1, enabled: true, updated: '2026-05-08 14:22' },
+      { id: 'auto:coding', name: 'Auto 代码专用', owner: 'ai-gateway', sort: 2, enabled: true, updated: '2026-05-08 11:05' },
+      { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', owner: 'anthropic', sort: 10, enabled: true, updated: '2026-05-07 18:10' },
+      { id: 'gpt-4.1', name: 'GPT-4.1', owner: 'openai', sort: 20, enabled: true, updated: '2026-05-07 16:40' },
+      { id: 'deepseek-r1', name: 'DeepSeek R1', owner: 'deepseek', sort: 30, enabled: true, updated: '2026-05-06 20:15' },
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', owner: 'google', sort: 40, enabled: false, updated: '2026-05-04 12:30' },
+    ];
+
+    let apiKeys = [
+      { id: 1, prefix: 'ak-8f2c', name: '核心业务生产环境', status: 'ACTIVE', rpm: 240, daily: '不限', tokUsed: 18420000, tokLimit: 50000000, costUsed: 32.45, costLimit: 100, expire: '永不过期' },
+      { id: 2, prefix: 'ak-3d9a', name: 'IDE 代码助手团队', status: 'ACTIVE', rpm: 120, daily: '5,000 / 天', tokUsed: 9840000, tokLimit: 12000000, costUsed: 18.20, costLimit: 25, expire: '2026-12-31' },
+      { id: 3, prefix: 'ak-9b1e', name: '自动化评测脚本', status: 'ACTIVE', rpm: 60, daily: '1,000 / 天', tokUsed: 2150000, tokLimit: null, costUsed: 4.17, costLimit: 20, expire: '2026-08-01' },
+      { id: 4, prefix: 'ak-0c4f', name: '历史灰度测试 Key', status: 'DISABLED', rpm: 30, daily: '200 / 天', tokUsed: 148000, tokLimit: 1000000, costUsed: 0.42, costLimit: 5, expire: '2026-06-01' },
+    ];
+
+    const REQUEST_LOGS = [
+      {
+        id: 'req_01J9XK8Q2M7V4P', time: '2026-05-08 18:34:26', alias: 'auto:coding', target: 'claude-sonnet-4-20250514',
+        provider: 'anthropic-prod', type: 'ANTHROPIC', keyPrefix: 'ak-3d9a', provKey: 'prod-key-01',
+        stream: true, thinking: true, thinkingDepth: 'high', promptTok: 1840, compTok: 620, cacheTok: 1200,
+        ttft: 410, duration: 3820, status: 'SUCCESS', retry: 0, failover: 0, stage: '上游完成', ip: '10.24.8.***',
+        attempts: [{ idx: 1, provider: 'anthropic-prod', model: 'claude-sonnet-4-20250514', status: 'SUCCESS', ms: 3820, code: 200 }],
+      },
+      {
+        id: 'req_01J9XK5N9B2R8C', time: '2026-05-08 18:33:14', alias: 'gpt-4.1', target: 'gpt-4.1-2025-04-14',
+        provider: 'openai-main', type: 'OPENAI_RESPONSES', keyPrefix: 'ak-8f2c', provKey: 'openai-us-02',
+        stream: true, thinking: false, thinkingDepth: null, promptTok: 3210, compTok: 1120, cacheTok: 2048,
+        ttft: 520, duration: 6410, status: 'SUCCESS', retry: 1, failover: 0, stage: '上游完成', ip: '10.24.1.***',
+        attempts: [
+          { idx: 1, provider: 'openai-main', model: 'gpt-4.1-2025-04-14', status: 'RETRY', ms: 840, code: 429 },
+          { idx: 2, provider: 'openai-main', model: 'gpt-4.1-2025-04-14', status: 'SUCCESS', ms: 5570, code: 200 },
+        ],
+      },
+      {
+        id: 'req_01J9XK1L4W9T3D', time: '2026-05-08 18:31:02', alias: 'auto', target: 'deepseek-reasoner',
+        provider: 'deepseek-direct', type: 'OPENAI', keyPrefix: 'ak-8f2c', provKey: 'ds-key-01',
+        stream: true, thinking: true, thinkingDepth: 'medium', promptTok: 980, compTok: 1840, cacheTok: 0,
+        ttft: 1120, duration: 9240, status: 'SUCCESS', retry: 0, failover: 1, stage: '上游完成', ip: '10.24.1.***',
+        attempts: [
+          { idx: 1, provider: 'openai-main', model: 'gpt-4.1-2025-04-14', status: 'FAILOVER', ms: 1420, code: 503 },
+          { idx: 2, provider: 'deepseek-direct', model: 'deepseek-reasoner', status: 'SUCCESS', ms: 7820, code: 200 },
+        ],
+      },
+      {
+        id: 'req_01J9XJ8H7P1Q6E', time: '2026-05-08 18:28:49', alias: 'gemini-2.5-pro', target: 'gemini-2.5-pro-preview',
+        provider: 'gemini-vertex', type: 'GEMINI', keyPrefix: 'ak-9b1e', provKey: 'gcp-key-01',
+        stream: false, thinking: true, thinkingDepth: 'low', promptTok: 4200, compTok: 890, cacheTok: 0,
+        ttft: null, duration: 4920, status: 'SUCCESS', retry: 0, failover: 0, stage: '上游完成', ip: '10.24.12.***',
+        attempts: [{ idx: 1, provider: 'gemini-vertex', model: 'gemini-2.5-pro-preview', status: 'SUCCESS', ms: 4920, code: 200 }],
+      },
+      {
+        id: 'req_01J9XJ4C2K8M5F', time: '2026-05-08 18:24:11', alias: 'claude-opus-4', target: 'claude-opus-4-20250514',
+        provider: 'anthropic-prod', type: 'ANTHROPIC', keyPrefix: 'ak-3d9a', provKey: 'prod-key-02',
+        stream: true, thinking: true, thinkingDepth: 'high', promptTok: 6400, compTok: 0, cacheTok: 0,
+        ttft: null, duration: 2180, status: 'ERROR', retry: 2, failover: 1, stage: '上游超时', ip: '10.24.8.***',
+        attempts: [
+          { idx: 1, provider: 'anthropic-prod', model: 'claude-opus-4-20250514', status: 'RETRY', ms: 720, code: 529 },
+          { idx: 2, provider: 'anthropic-prod', model: 'claude-opus-4-20250514', status: 'FAILOVER', ms: 1460, code: 504 },
+        ],
+      },
+      {
+        id: 'req_01J9XH9Z6L3N1G', time: '2026-05-08 18:19:05', alias: 'gpt-4.1', target: '-',
+        provider: '-', type: 'OPENAI', keyPrefix: 'ak-0c4f', provKey: '-',
+        stream: false, thinking: false, thinkingDepth: null, promptTok: 0, compTok: 0, cacheTok: 0,
+        ttft: null, duration: 12, status: 'REJECTED', retry: 0, failover: 0, stage: '鉴权限流', ip: '172.16.4.***',
+        attempts: [],
+      },
+    ];
+
+    /* Runtime UI State */
+    let activePeriod = '7d';
+    let provStatusFilter = 'all';
+    let expandedProvIds = new Set([1]);
+    let keyStatusFilter = 'all';
+    let logStatusFilter = 'all';
+    let currentSnippet = 'curl';
+    let monitorLive = true;
+    let monitorTimer = null;
+
+    const monSeries = {
+      sysCpu: [24, 28, 26, 31, 35, 29, 27, 32, 30, 28, 33, 29],
+      procCpu: [11, 14, 13, 16, 19, 15, 14, 17, 15, 14, 18, 15],
+      heap: [412, 428, 445, 460, 488, 432, 446, 459, 472, 480, 455, 468],
+      threads: [58, 60, 62, 68, 72, 65, 63, 66, 64, 62, 67, 64],
+      pool: [12, 16, 14, 22, 26, 18, 15, 20, 19, 16, 21, 18],
+    };
+
+    /* ========================================================================
+       Navigation & Shell Controls
+       ======================================================================== */
+    function openView(viewName) {
+      document.querySelectorAll('.app-view').forEach(el => el.classList.remove('is-active'));
+      document.getElementById('view-' + viewName).classList.add('is-active');
+      closeAllOverlays();
+      window.scrollTo(0, 0);
+    }
+
+    function openConsole(pageName) {
+      openView('console');
+      switchConsolePage(pageName || 'dashboard');
+    }
+
+    const PAGE_TITLES = {
+      dashboard: '数据仪表盘',
+      provider: '提供商管理',
+      'model-config': '模型配置',
+      'api-key': 'API Key 配置',
+      'request-log': '请求日志',
+      'system-monitor': '系统监控',
+    };
+
+    function switchConsolePage(pageId) {
+      document.querySelectorAll('.console-page').forEach(el => el.classList.remove('is-active'));
+      const target = document.getElementById('page-' + pageId);
+      if (target) target.classList.add('is-active');
+
+      document.querySelectorAll('.rail__item').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.page === pageId);
+      });
+      document.getElementById('topbarTitle').textContent = PAGE_TITLES[pageId] || 'AI Gateway';
+
+      // Close mobile rail if open
+      document.getElementById('sidebarRail').classList.remove('is-open');
+      document.getElementById('overlay').classList.remove('is-open');
+
+      if (pageId === 'dashboard') renderDashboard();
+      if (pageId === 'system-monitor') renderSystemMonitor();
+    }
+
+    function toggleMobileRail() {
+      const rail = document.getElementById('sidebarRail');
+      const open = rail.classList.toggle('is-open');
+      document.getElementById('overlay').classList.toggle('is-open', open);
+    }
+
+    function openModal(id) {
+      closeAllOverlays();
+      document.getElementById('overlay').classList.add('is-open');
+      document.getElementById(id).classList.add('is-open');
+    }
+
+    function openDrawer(id) {
+      closeAllOverlays();
+      document.getElementById('overlay').classList.add('is-open');
+      document.getElementById(id).classList.add('is-open');
+    }
+
+    function closeAllOverlays() {
+      document.getElementById('overlay').classList.remove('is-open');
+      document.getElementById('sidebarRail').classList.remove('is-open');
+      document.querySelectorAll('.drawer, .modal').forEach(el => el.classList.remove('is-open'));
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('is-show');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.remove('is-show'), 2400);
+    }
+
+    /* ========================================================================
+       1. Landing Page Interactivity
+       ======================================================================== */
+    const PRISM_MODES = {
+      openai: {
+        endpoint: '/v1/chat/completions',
+        proto: 'OpenAI 协议',
+        actionTitle: '协议透明转换',
+        actionSub: 'OpenAI Chat → Anthropic Messages 自动转译',
+        code: `<span class="k">"model"</span>: <span class="s">"claude-sonnet-4"</span>,\n<span class="k">"stream"</span>: <span class="n">true</span>,\n<span class="k">"messages"</span>: [{\n  <span class="k">"role"</span>: <span class="s">"user"</span>,\n  <span class="k">"content"</span>: <span class="s">"优化 SQL 查询索引"</span>\n}]`,
+        routes: [
+          { name: 'anthropic-prod', meta: 'claude-sonnet-4-20250514 · 权重 100', lat: '410ms', selected: true },
+          { name: 'openai-main', meta: 'gpt-4.1-2025-04-14 · 备用', lat: '520ms', selected: false },
+          { name: 'deepseek-direct', meta: 'deepseek-reasoner · 备用', lat: '980ms', selected: false },
+        ],
+      },
+      anthropic: {
+        endpoint: '/v1/messages',
+        proto: 'Anthropic 协议',
+        actionTitle: '原生协议直通',
+        actionSub: '保留 Prompt Caching 与 Thinking 思考深度参数',
+        code: `<span class="k">"model"</span>: <span class="s">"claude-sonnet-4"</span>,\n<span class="k">"max_tokens"</span>: <span class="n">4096</span>,\n<span class="k">"thinking"</span>: {\n  <span class="k">"type"</span>: <span class="s">"enabled"</span>,\n  <span class="k">"budget_tokens"</span>: <span class="n">2048</span>\n}`,
+        routes: [
+          { name: 'anthropic-prod', meta: 'Native Messages · 缓存命中 65%', lat: '380ms', selected: true },
+          { name: 'gemini-vertex', meta: '协议转译回退通道', lat: '690ms', selected: false },
+          { name: 'openai-main', meta: '协议转译回退通道', lat: '540ms', selected: false },
+        ],
+      },
+      auto: {
+        endpoint: '/v1/chat/completions',
+        proto: 'Auto 路由策略',
+        actionTitle: '智能评分择优',
+        actionSub: '结合健康度、实时延迟与权重自动调度并支持 Failover',
+        code: `<span class="k">"model"</span>: <span class="s">"auto:coding"</span>,\n<span class="k">"stream"</span>: <span class="n">true</span>,\n<span class="k">"messages"</span>: [{\n  <span class="k">"role"</span>: <span class="s">"user"</span>,\n  <span class="k">"content"</span>: <span class="s">"编写 Spring Boot 限流切面"</span>\n}]`,
+        routes: [
+          { name: 'anthropic-prod', meta: '评分 98 · claude-sonnet-4', lat: '420ms', selected: true },
+          { name: 'deepseek-direct', meta: '评分 91 · deepseek-reasoner', lat: '1.1s', selected: false },
+          { name: 'openai-main', meta: '评分 89 · gpt-4.1', lat: '560ms', selected: false },
+        ],
+      },
+    };
+
+    function setPrismMode(mode, btn) {
+      btn.parentElement.querySelectorAll('.prism-tab').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      const d = PRISM_MODES[mode];
+      document.getElementById('prismEndpoint').textContent = d.endpoint;
+      document.getElementById('prismProtoTag').textContent = d.proto;
+      document.getElementById('prismActionTitle').textContent = d.actionTitle;
+      document.getElementById('prismActionSub').textContent = d.actionSub;
+      document.getElementById('prismRequestCode').innerHTML = `{ \n  ${d.code.replace(/\n/g, '\n  ')}\n}`;
+      document.getElementById('prismRoutes').innerHTML = d.routes.map(r => `
+        <div class="prism-route-item ${r.selected ? 'is-selected' : ''}">
+          <div>
+            <div class="prism-route-item__name">${r.name}</div>
+            <div class="prism-route-item__meta">${r.meta}</div>
+          </div>
+          <div class="prism-route-item__lat">${r.lat}</div>
+        </div>
+      `).join('');
+    }
+
+    const SNIPPETS = {
+      curl: `curl https://gateway.example.com/v1/chat/completions \\
+  -H "Authorization: Bearer ak-8f2c************************" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "auto:coding",
+    "stream": true,
+    "messages": [{"role": "user", "content": "Hello AI Gateway"}]
+  }'`,
+      python: `from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://gateway.example.com/v1",
+    api_key="ak-8f2c************************",
+)
+
+resp = client.chat.completions.create(
+    model="auto:coding",
+    messages=[{"role": "user", "content": "Hello AI Gateway"}],
+)`,
+      ts: `import OpenAI from 'openai';
+
+const client = new OpenAI({
+  baseURL: 'https://gateway.example.com/v1',
+  apiKey: process.env.AI_GATEWAY_KEY,
+});
+
+const stream = await client.chat.completions.create({
+  model: 'claude-sonnet-4',
+  stream: true,
+  messages: [{ role: 'user', content: 'Hello AI Gateway' }],
+});`,
+    };
+
+    function setSnippet(lang, btn) {
+      currentSnippet = lang;
+      if (btn) {
+        btn.parentElement.querySelectorAll('.prism-tab').forEach(b => b.classList.remove('is-active'));
+        btn.classList.add('is-active');
+      }
+      document.getElementById('snippetBox').textContent = SNIPPETS[lang];
+    }
+
+    function copySnippet() {
+      navigator.clipboard?.writeText(SNIPPETS[currentSnippet]).catch(() => {});
+      showToast('接入代码已复制到剪贴板');
+    }
+
+    window.addEventListener('scroll', () => {
+      const h = document.getElementById('landingHeader');
+      if (h) h.classList.toggle('is-scrolled', window.scrollY > 12);
+    });
+
+    /* ========================================================================
+       2. Auth Page Interactivity
+       ======================================================================== */
+    function setAuthMode(mode) {
+      const isSetup = mode === 'setup';
+      document.getElementById('tabLoginMode').classList.toggle('is-active', !isSetup);
+      document.getElementById('tabSetupMode').classList.toggle('is-active', isSetup);
+      document.getElementById('authHeading').textContent = isSetup ? '首次初始化管理员' : '登录管理控制台';
+      document.getElementById('authSub').textContent = isSetup
+        ? '设置唯一管理员账户并自动进入系统。'
+        : '输入管理员账户凭证以进入 AI Gateway 控制台。';
+      document.getElementById('setupNotice').style.display = isSetup ? 'block' : 'none';
+      document.getElementById('confirmPwdField').style.display = isSetup ? 'flex' : 'none';
+      document.getElementById('pwdRules').style.display = isSetup ? 'flex' : 'none';
+      document.getElementById('authSubmitBtn').textContent = isSetup ? '创建管理员并进入系统' : '登录并进入控制台';
+      checkPwdRules();
+    }
+
+    function checkPwdRules() {
+      const v = document.getElementById('authPwd').value;
+      const setRule = (id, pass, text) => {
+        const el = document.getElementById(id);
+        el.classList.toggle('is-pass', pass);
+        el.textContent = (pass ? '✓ ' : '○ ') + text;
+      };
+      setRule('ruleLen', v.length >= 8, '至少 8 位');
+      setRule('ruleAlpha', /[A-Za-z]/.test(v), '包含字母');
+      setRule('ruleNum', /\d/.test(v), '包含数字');
+    }
+
+    function handleAuthSubmit() {
+      const user = document.getElementById('authUser').value.trim() || 'songst';
+      document.getElementById('railUsername').textContent = user;
+      openConsole('dashboard');
+      showToast('欢迎回来，' + user);
+    }
+
+    /* ========================================================================
+       3. Dashboard Rendering & Interactive SVG Charts
+       ======================================================================== */
+    function fmtNum(n) { return n.toLocaleString(); }
+    function fmtTok(n) {
+      if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+      if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+      return String(n);
+    }
+    function fmtMs(ms) { return ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : ms + 'ms'; }
+
+    function sparklineSvg(data, color) {
+      const w = 82, h = 26, pad = 2;
+      const min = Math.min(...data), max = Math.max(...data);
+      const span = max - min || 1;
+      const pts = data.map((v, i) => {
+        const x = pad + (i / (data.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - min) / span) * (h - pad * 2);
+        return [x.toFixed(1), y.toFixed(1)];
+      });
+      const line = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0] + ',' + p[1]).join(' ');
+      const area = `${line} L${w - pad},${h} L${pad},${h} Z`;
+      return `<svg class="kpi-spark" viewBox="0 0 ${w} ${h}" fill="none">
+        <path d="${area}" fill="${color}" fill-opacity="0.1"/>
+        <path d="${line}" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>`;
+    }
+
+    function setDashPeriod(period, btn) {
+      activePeriod = period;
+      btn.parentElement.querySelectorAll('.segmented__item').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      renderDashboard();
+    }
+
+    function renderDashboard() {
+      const d = DASH_DATASETS[activePeriod];
+      const cards = [
+        { label: '请求总数', val: fmtNum(d.requests.cur), prev: `${d.prevLabel} ${fmtNum(d.requests.prev)}`, pct: d.requests.pct, series: d.requests.series, color: '#1d4ed8' },
+        { label: '消费金额', val: '$' + d.cost.cur.toFixed(2), prev: `${d.prevLabel} $${d.cost.prev.toFixed(2)}`, pct: d.cost.pct, series: d.cost.series, color: '#d97706' },
+        { label: 'Token 消耗', val: fmtTok(d.tokens.cur), prev: `${d.prevLabel} ${fmtTok(d.tokens.prev)}`, pct: d.tokens.pct, series: d.tokens.series, color: '#0f131a' },
+        { label: '平均响应耗时', val: fmtMs(d.latency.cur), prev: `${d.prevLabel} ${fmtMs(d.latency.prev)}`, pct: d.latency.pct, series: d.latency.series, color: '#0369a1', invertGood: true },
+        { label: '请求成功率', val: d.successRate.cur.toFixed(1) + '%', prev: `${d.prevLabel} ${d.successRate.prev.toFixed(1)}%`, pct: d.successRate.pct, series: d.successRate.series, color: '#059669' },
+      ];
+
+      document.getElementById('dashKpiStrip').innerHTML = cards.map(c => {
+        const good = c.invertGood ? c.pct <= 0 : c.pct >= 0;
+        const deltaCls = c.pct === 0 ? 'kpi-cell__delta--flat' : (good ? 'kpi-cell__delta--up' : 'kpi-cell__delta--down');
+        const sign = c.pct > 0 ? '+' : '';
+        return `
+          <div class="kpi-cell">
+            <div class="kpi-cell__top">
+              <span class="kpi-cell__label">${c.label}</span>
+              <span class="kpi-cell__delta ${deltaCls}">${sign}${c.pct.toFixed(1)}%</span>
+            </div>
+            <div class="kpi-cell__value">${c.val}</div>
+            <div class="kpi-cell__foot">
+              <span class="kpi-cell__prev">${c.prev}</span>
+              ${sparklineSvg(c.series, c.color)}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      drawComboChart('chartReq', 'tipReq', d.labels, d.requests.series, d.successRate.series, {
+        barColor: '#1d4ed8', lineColor: '#059669', barName: '请求数', lineName: '成功率',
+        fmtBar: v => fmtNum(v), fmtLine: v => v.toFixed(1) + '%', lineMin: 95, lineMax: 100,
+      });
+
+      drawComboChart('chartTok', 'tipTok', d.labels, d.tokens.series, d.cost.series, {
+        barColor: '#1e293b', lineColor: '#d97706', barName: 'Token', lineName: '费用',
+        fmtBar: v => fmtTok(v), fmtLine: v => '$' + v.toFixed(2),
+      });
+
+      drawDonutDist(d.dist);
+
+      const avgCache = (d.cacheRates.reduce((a, b) => a + b, 0) / d.cacheRates.length).toFixed(1);
+      document.getElementById('cacheAvgMeta').textContent = `均值 ${avgCache}%`;
+      drawAreaChart('chartCache', 'tipCache', d.labels, d.cacheRates, '#1d4ed8', v => v + '%');
+
+      // Rank table
+      const scale = activePeriod === 'today' ? 0.17 : (activePeriod === '30d' ? 3.8 : 1);
+      document.getElementById('dashRankBody').innerHTML = MODEL_RANKS.map(r => `
+        <tr>
+          <td class="cell-primary mono">${r.alias}</td>
+          <td class="mono" style="color:var(--ink-secondary);">${r.target}</td>
+          <td class="align-r num">${fmtNum(Math.round(r.calls * scale))}</td>
+          <td class="align-r num">${fmtTok(Math.round(r.tokens * scale))}</td>
+          <td class="align-r num">$${(r.cost * scale).toFixed(2)}</td>
+        </tr>
+      `).join('');
+
+      // Recent requests
+      document.getElementById('dashRecentBody').innerHTML = REQUEST_LOGS.slice(0, 5).map(r => `
+        <tr class="is-clickable" onclick="openTraceDrawer('${r.id}')">
+          <td class="mono" style="color:var(--ink-muted); font-size:12px;">${r.time.slice(11)}</td>
+          <td>
+            <span class="cell-primary mono">${r.alias}</span>
+            <span class="cell-sub">${r.provider}</span>
+          </td>
+          <td class="align-r num">${r.promptTok + r.compTok ? fmtNum(r.promptTok + r.compTok) : '-'}</td>
+          <td class="align-r num">${fmtMs(r.duration)}</td>
+          <td class="align-r">${statusBadge(r.status)}</td>
+        </tr>
+      `).join('');
+    }
+
+    function drawComboChart(svgId, tipId, labels, barData, lineData, cfg) {
+      const svg = document.getElementById(svgId);
+      const tip = document.getElementById(tipId);
+      const W = 540, H = 200, pl = 44, pr = 36, pt = 14, pb = 28;
+      const cw = W - pl - pr, ch = H - pt - pb;
+      const maxBar = Math.max(...barData) * 1.18 || 1;
+      const minLine = cfg.lineMin ?? 0;
+      const maxLine = cfg.lineMax ?? (Math.max(...lineData) * 1.2 || 1);
+      const step = cw / labels.length;
+      const barW = Math.min(26, step * 0.42);
+
+      let html = '';
+      for (let i = 0; i <= 4; i++) {
+        const y = pt + (ch / 4) * i;
+        const val = maxBar * (1 - i / 4);
+        html += `<line x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}" stroke="#eceef2" stroke-width="1"/>`;
+        html += `<text x="${pl - 8}" y="${y + 4}" text-anchor="end" fill="#667085" font-size="11">${cfg.fmtBar(Math.round(val))}</text>`;
+      }
+
+      const linePts = [];
+      labels.forEach((lbl, i) => {
+        const cx = pl + step * i + step / 2;
+        const bh = (barData[i] / maxBar) * ch;
+        const by = pt + ch - bh;
+        html += `<rect x="${cx - barW / 2}" y="${by}" width="${barW}" height="${bh}" rx="3" fill="${cfg.barColor}" opacity="0.88"/>`;
+        html += `<text x="${cx}" y="${H - 8}" text-anchor="middle" fill="#667085" font-size="11">${lbl}</text>`;
+
+        const ly = pt + ch - ((lineData[i] - minLine) / (maxLine - minLine || 1)) * ch;
+        linePts.push([cx, ly]);
+      });
+
+      const dPath = linePts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+      html += `<path d="${dPath}" fill="none" stroke="${cfg.lineColor}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+      linePts.forEach(([x, y]) => {
+        html += `<circle cx="${x}" cy="${y}" r="3.5" fill="#ffffff" stroke="${cfg.lineColor}" stroke-width="2"/>`;
+      });
+
+      // Interactive hover zones
+      labels.forEach((lbl, i) => {
+        const x = pl + step * i;
+        html += `<rect class="hover-col" data-idx="${i}" x="${x}" y="${pt}" width="${step}" height="${ch}" fill="transparent" style="cursor:crosshair;"/>`;
+      });
+
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      svg.innerHTML = html;
+
+      svg.querySelectorAll('.hover-col').forEach(rect => {
+        rect.addEventListener('mouseenter', () => {
+          const i = Number(rect.dataset.idx);
+          const pctX = ((pl + step * i + step / 2) / W) * 100;
+          tip.style.left = pctX + '%';
+          tip.style.top = '34%';
+          tip.innerHTML = `<strong>${labels[i]}</strong><br>${cfg.barName}：${cfg.fmtBar(barData[i])}<br>${cfg.lineName}：${cfg.fmtLine(lineData[i])}`;
+          tip.classList.add('is-visible');
+        });
+        rect.addEventListener('mouseleave', () => tip.classList.remove('is-visible'));
+      });
+    }
+
+    function drawAreaChart(svgId, tipId, labels, data, color, fmt) {
+      const svg = document.getElementById(svgId);
+      const tip = document.getElementById(tipId);
+      const W = 540, H = 200, pl = 42, pr = 28, pt = 14, pb = 28;
+      const cw = W - pl - pr, ch = H - pt - pb;
+      const maxV = 100;
+      const step = cw / (labels.length - 1 || 1);
+
+      let html = '';
+      [0, 25, 50, 75, 100].forEach(v => {
+        const y = pt + ch - (v / maxV) * ch;
+        html += `<line x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}" stroke="#eceef2" stroke-width="1"/>`;
+        html += `<text x="${pl - 8}" y="${y + 4}" text-anchor="end" fill="#667085" font-size="11">${v}%</text>`;
+      });
+
+      const pts = data.map((v, i) => [pl + step * i, pt + ch - (v / maxV) * ch]);
+      const line = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+      const area = `${line} L${pts[pts.length - 1][0]},${pt + ch} L${pts[0][0]},${pt + ch} Z`;
+      html += `<path d="${area}" fill="${color}" fill-opacity="0.1"/>`;
+      html += `<path d="${line}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+      pts.forEach(([x, y], i) => {
+        html += `<circle cx="${x}" cy="${y}" r="3.5" fill="#ffffff" stroke="${color}" stroke-width="2"/>`;
+        html += `<text x="${x}" y="${H - 8}" text-anchor="middle" fill="#667085" font-size="11">${labels[i]}</text>`;
+        html += `<rect class="hover-col" data-idx="${i}" x="${x - step / 2}" y="${pt}" width="${step}" height="${ch}" fill="transparent" style="cursor:crosshair;"/>`;
+      });
+
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      svg.innerHTML = html;
+
+      svg.querySelectorAll('.hover-col').forEach(rect => {
+        rect.addEventListener('mouseenter', () => {
+          const i = Number(rect.dataset.idx);
+          tip.style.left = ((pts[i][0] / W) * 100) + '%';
+          tip.style.top = ((pts[i][1] / H) * 100) + '%';
+          tip.innerHTML = `<strong>${labels[i]}</strong><br>缓存命中率：${fmt(data[i])}`;
+          tip.classList.add('is-visible');
+        });
+        rect.addEventListener('mouseleave', () => tip.classList.remove('is-visible'));
+      });
+    }
+
+    function drawDonutDist(items) {
+      const total = items.reduce((s, x) => s + x.count, 0);
+      document.getElementById('distTotalMeta').textContent = `共 ${fmtNum(total)} 次调用`;
+      const R = 64, C = 2 * Math.PI * R;
+      let offset = 0;
+      const segs = items.map(it => {
+        const len = (it.count / total) * C;
+        const svgSeg = `<circle cx="84" cy="84" r="${R}" fill="none" stroke="${it.color}" stroke-width="20" stroke-dasharray="${(len - 2).toFixed(1)} ${(C - len + 2).toFixed(1)}" stroke-dashoffset="${(-offset).toFixed(1)}" transform="rotate(-90 84 84)"/>`;
+        offset += len;
+        return svgSeg;
+      }).join('');
+
+      document.getElementById('chartDistWrap').innerHTML = `
+        <svg width="168" height="168" viewBox="0 0 168 168" style="flex-shrink:0;">
+          ${segs}
+          <text x="84" y="80" text-anchor="middle" fill="#0f131a" font-size="18" font-weight="800">${fmtNum(total)}</text>
+          <text x="84" y="98" text-anchor="middle" fill="#667085" font-size="11">总请求数</text>
+        </svg>
+        <div style="flex:1; display:flex; flex-direction:column; gap:12px;">
+          ${items.map(it => {
+            const pct = ((it.count / total) * 100).toFixed(1);
+            return `
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:13px;">
+                <span style="display:flex; align-items:center; gap:8px; font-weight:600;">
+                  <i style="display:inline-block; width:9px; height:9px; border-radius:2px; background:${it.color};"></i>
+                  <span class="mono">${it.name}</span>
+                </span>
+                <span class="num" style="color:var(--ink-secondary);">${fmtNum(it.count)} (${pct}%)</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    /* ========================================================================
+       4. Provider Management Interactivity
+       ======================================================================== */
+    function setProvStatus(status, btn) {
+      provStatusFilter = status;
+      btn.parentElement.querySelectorAll('.segmented__item').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      renderProviders();
+    }
+
+    function resetProvFilters() {
+      document.getElementById('provSearch').value = '';
+      document.getElementById('provTypeFilter').value = '';
+      provStatusFilter = 'all';
+      document.querySelectorAll('#page-provider .segmented__item').forEach((b, i) => b.classList.toggle('is-active', i === 0));
+      renderProviders();
+    }
+
+    function renderProviders() {
+      const q = document.getElementById('provSearch').value.trim().toLowerCase();
+      const t = document.getElementById('provTypeFilter').value;
+      const enabledCnt = providers.filter(p => p.enabled).length;
+      document.getElementById('providerStats').innerHTML = `
+        <span>总数<strong>${providers.length}</strong></span>
+        <span class="stat-ok">已启用<strong>${enabledCnt}</strong></span>
+        <span class="stat-muted">已禁用<strong>${providers.length - enabledCnt}</strong></span>
+      `;
+
+      const filtered = providers.filter(p => {
+        if (q && !p.code.toLowerCase().includes(q)) return false;
+        if (t && p.type !== t) return false;
+        if (provStatusFilter === 'enabled' && !p.enabled) return false;
+        if (provStatusFilter === 'disabled' && p.enabled) return false;
+        return true;
+      });
+
+      document.getElementById('providerFootInfo').textContent = `显示 ${filtered.length} / ${providers.length} 个提供商`;
+
+      const rows = [];
+      filtered.forEach(p => {
+        const isOpen = expandedProvIds.has(p.id);
+        rows.push(`
+          <tr>
+            <td>
+              <button class="expand-btn ${isOpen ? 'is-open' : ''}" aria-label="展开路由规则" onclick="toggleProvExpand(${p.id})">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 6 15 12 9 18"/></svg>
+              </button>
+            </td>
+            <td>
+              <span class="cell-primary mono">${p.code}</span>
+              <span class="cell-sub mono">${p.baseUrl}</span>
+            </td>
+            <td><span class="proto-token">${PROTO_LABELS[p.type]}</span></td>
+            <td>
+              <div class="proto-list">${p.protocols.map(pr => `<span class="proto-token">${PROTO_LABELS[pr]}</span>`).join('')}</div>
+            </td>
+            <td class="align-r num">${p.priority}</td>
+            <td class="align-r"><span class="status ${p.keyCount > 0 ? 'status--ok' : 'status--err'}">${p.keyCount}</span></td>
+            <td class="align-r">
+              <button class="btn btn--ghost btn--sm num" style="color:var(--accent);" onclick="toggleProvExpand(${p.id})">${p.routes.length} 条</button>
+            </td>
+            <td class="align-c">
+              <button class="switch ${p.enabled ? 'is-on' : ''}" aria-label="切换启用状态" onclick="toggleProvider(${p.id})"></button>
+            </td>
+            <td class="align-r" style="white-space:nowrap;">
+              <button class="btn btn--ghost btn--sm" id="testBtn-${p.id}" onclick="testProviderConn(${p.id})">测速</button>
+              <button class="btn btn--ghost btn--sm" onclick="openProviderModal(${p.id})">编辑</button>
+              <button class="btn btn--danger-ghost btn--sm" onclick="deleteProvider(${p.id})">删除</button>
+            </td>
+          </tr>
+        `);
+
+        if (isOpen) {
+          rows.push(`
+            <tr class="expand-row">
+              <td colspan="9">
+                <div class="expand-band">
+                  <div class="expand-band__head">
+                    <div class="expand-band__title">模型路由规则 <span class="mono">${p.code} · ${p.routes.length} 条</span></div>
+                    <button class="btn btn--sm" onclick="addSampleRoute(${p.id})">+ 添加路由规则</button>
+                  </div>
+                  ${p.routes.length ? `
+                    <table class="sub-table">
+                      <thead>
+                        <tr><th>对外模型别名</th><th>匹配类型</th><th>上游实际模型</th><th class="align-c">启用</th><th class="align-r">操作</th></tr>
+                      </thead>
+                      <tbody>
+                        ${p.routes.map(r => `
+                          <tr>
+                            <td class="mono cell-primary">${r.alias}</td>
+                            <td><span class="status ${r.match === 'GLOB' ? 'status--warn' : 'status--info'}">${r.match === 'GLOB' ? '通配符' : '精确'}</span></td>
+                            <td class="mono">${r.target}</td>
+                            <td class="align-c"><button class="switch ${r.enabled ? 'is-on' : ''}" onclick="toggleRoute(${p.id}, ${r.id})"></button></td>
+                            <td class="align-r"><button class="btn btn--danger-ghost btn--sm" onclick="deleteRoute(${p.id}, ${r.id})">删除</button></td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  ` : `<div style="padding:12px 0; color:var(--ink-muted); font-size:13px;">暂未配置模型映射规则，点击右上角添加。</div>`}
+                </div>
+              </td>
+            </tr>
+          `);
+        }
+      });
+      document.getElementById('providerTableBody').innerHTML = rows.join('') || `<tr><td colspan="9" style="text-align:center; padding:36px; color:var(--ink-muted);">没有匹配的提供商</td></tr>`;
+    }
+
+    function toggleProvExpand(id) {
+      if (expandedProvIds.has(id)) expandedProvIds.delete(id); else expandedProvIds.add(id);
+      renderProviders();
+    }
+
+    function toggleProvider(id) {
+      const p = providers.find(x => x.id === id);
+      if (!p) return;
+      p.enabled = !p.enabled;
+      renderProviders();
+      showToast(`${p.code} 已${p.enabled ? '启用' : '禁用'}`);
+    }
+
+    function testProviderConn(id) {
+      const btn = document.getElementById('testBtn-' + id);
+      if (!btn) return;
+      btn.textContent = '检测中...';
+      setTimeout(() => {
+        const ms = 110 + Math.floor(Math.random() * 190);
+        btn.textContent = ms + 'ms';
+        btn.style.color = 'var(--ok)';
+        showToast(`连通性检测通过，延迟 ${ms}ms`);
+      }, 450);
+    }
+
+    let editingProvId = null;
+    function openProviderModal(id) {
+      editingProvId = id || null;
+      const p = id ? providers.find(x => x.id === id) : null;
+      document.getElementById('provModalTitle').textContent = p ? '编辑提供商' : '新增提供商';
+      document.getElementById('fProvCode').value = p ? p.code : '';
+      document.getElementById('fProvType').value = p ? p.type : 'OPENAI';
+      document.getElementById('fProvUrl').value = p ? p.baseUrl : 'https://api.openai.com/v1';
+      document.getElementById('fProvPriority').value = p ? p.priority : 10;
+      document.getElementById('fProvKey').value = '';
+      openModal('modal-provider');
+    }
+
+    function saveProvider() {
+      const code = document.getElementById('fProvCode').value.trim();
+      if (!code) return showToast('请输入提供商标识');
+      const type = document.getElementById('fProvType').value;
+      const baseUrl = document.getElementById('fProvUrl').value.trim() || 'https://api.example.com/v1';
+      const priority = Number(document.getElementById('fProvPriority').value) || 10;
+      if (editingProvId) {
+        const p = providers.find(x => x.id === editingProvId);
+        if (p) Object.assign(p, { code, type, baseUrl, priority });
+        showToast(`已更新提供商 ${code}`);
+      } else {
+        providers.unshift({ id: Date.now(), code, type, priority, enabled: true, keyCount: 1, protocols: [type], baseUrl, routes: [] });
+        showToast(`已新增提供商 ${code}`);
+      }
+      closeAllOverlays();
+      renderProviders();
+    }
+
+    function deleteProvider(id) {
+      providers = providers.filter(p => p.id !== id);
+      renderProviders();
+      showToast('已删除提供商');
+    }
+
+    function addSampleRoute(provId) {
+      const p = providers.find(x => x.id === provId);
+      if (!p) return;
+      p.routes.push({ id: Date.now(), alias: 'custom-model-' + (p.routes.length + 1), match: 'EXACT', target: 'upstream-latest', enabled: true });
+      renderProviders();
+      showToast('已新增路由映射规则');
+    }
+
+    function toggleRoute(provId, routeId) {
+      const p = providers.find(x => x.id === provId);
+      const r = p?.routes.find(x => x.id === routeId);
+      if (r) { r.enabled = !r.enabled; renderProviders(); }
+    }
+
+    function deleteRoute(provId, routeId) {
+      const p = providers.find(x => x.id === provId);
+      if (p) { p.routes = p.routes.filter(x => x.id !== routeId); renderProviders(); }
+    }
+
+    /* ========================================================================
+       5. Model Config Interactivity
+       ======================================================================== */
+    let activeModelTab = 'auto';
+    function setModelTab(tab) {
+      activeModelTab = tab;
+      document.getElementById('mcTabAuto').classList.toggle('is-active', tab === 'auto');
+      document.getElementById('mcTabSupported').classList.toggle('is-active', tab === 'supported');
+      document.getElementById('mcAutoPane').style.display = tab === 'auto' ? 'block' : 'none';
+      document.getElementById('mcSupportedPane').style.display = tab === 'supported' ? 'block' : 'none';
+      document.getElementById('mcSyncBtn').style.display = tab === 'supported' ? 'inline-flex' : 'none';
+      document.getElementById('mcPrimaryBtn').textContent = tab === 'auto' ? '+ 新增 Auto 配置' : '+ 新增支持模型';
+    }
+
+    function handleModelPrimaryAction() {
+      if (activeModelTab === 'auto') {
+        autoRoutes.push({ id: Date.now(), key: 'vision', name: '多模态视觉路由', strategy: '智能评分', count: 2, enabled: true, updated: '刚刚', candidates: autoRoutes[0].candidates.slice(0, 2) });
+        renderModelConfig();
+        showToast('已创建 Auto 路由 auto:vision');
+      } else {
+        supportedModels.push({ id: 'gpt-4.1-mini', name: 'GPT-4.1 Mini', owner: 'openai', sort: 50, enabled: true, updated: '刚刚' });
+        renderModelConfig();
+        showToast('已添加对外支持模型 gpt-4.1-mini');
+      }
+    }
+
+    function renderModelConfig() {
+      document.getElementById('autoRouteBody').innerHTML = autoRoutes.map(r => `
+        <tr>
+          <td class="mono cell-primary">${r.key}</td>
+          <td>${r.name}</td>
+          <td>${r.strategy}</td>
+          <td class="align-r num">${r.count}</td>
+          <td><span class="status ${r.enabled ? 'status--ok' : 'status--muted'}">${r.enabled ? '启用' : '禁用'}</span></td>
+          <td class="mono" style="color:var(--ink-muted); font-size:12px;">${r.updated}</td>
+          <td class="align-r" style="white-space:nowrap;">
+            <button class="btn btn--ghost btn--sm" style="color:var(--accent);" onclick="openCandidatesDrawer(${r.id})">候选模型</button>
+            <button class="btn btn--ghost btn--sm" onclick="toggleAutoRoute(${r.id})">${r.enabled ? '禁用' : '启用'}</button>
+          </td>
+        </tr>
+      `).join('');
+
+      document.getElementById('supportedModelBody').innerHTML = supportedModels.map((m, idx) => `
+        <tr>
+          <td class="mono cell-primary">${m.id}</td>
+          <td>${m.name}</td>
+          <td class="mono" style="color:var(--ink-secondary);">${m.owner}</td>
+          <td class="align-r num">${m.sort}</td>
+          <td class="align-c"><button class="switch ${m.enabled ? 'is-on' : ''}" onclick="toggleSupportedModel(${idx})"></button></td>
+          <td class="mono" style="color:var(--ink-muted); font-size:12px;">${m.updated}</td>
+        </tr>
+      `).join('');
+    }
+
+    function toggleAutoRoute(id) {
+      const r = autoRoutes.find(x => x.id === id);
+      if (r) { r.enabled = !r.enabled; renderModelConfig(); showToast(`auto:${r.key} 已${r.enabled ? '启用' : '禁用'}`); }
+    }
+
+    function toggleSupportedModel(idx) {
+      supportedModels[idx].enabled = !supportedModels[idx].enabled;
+      renderModelConfig();
+    }
+
+    function openCandidatesDrawer(id) {
+      const r = autoRoutes.find(x => x.id === id);
+      if (!r) return;
+      document.getElementById('candDrawerTitle').textContent = `候选模型 · auto:${r.key}`;
+      document.getElementById('candDrawerBody').innerHTML = `
+        <div class="trace-banner">
+          <div class="trace-banner__top">
+            <strong>${r.name}</strong>
+            <span class="status status--info">${r.strategy}</span>
+          </div>
+          <div style="font-size:13px; color:var(--ink-secondary);">请求携带 <code class="mono">model: "auto:${r.key}"</code> 时，网关将按权重与健康评分实时调度下列候选模型。</div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          ${r.candidates.map((c, i) => `
+            <div style="padding:14px 16px; border:1px solid var(--border-subtle); border-radius:8px; background:#ffffff;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                <div>
+                  <strong class="mono">${c.model}</strong>
+                  <span style="margin-left:8px; font-size:12px; color:var(--ink-muted);">${c.provider}</span>
+                </div>
+                <span class="status status--ok">${c.status} · ${c.latency}</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; font-size:12.5px; color:var(--ink-secondary); margin-bottom:5px;">
+                <span>路由权重 ${c.weight}%</span>
+                <span class="num">实时综合评分 ${c.score}</span>
+              </div>
+              <div class="quota-bar"><div class="quota-bar__fill" style="width:${c.weight}%;"></div></div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+      openDrawer('drawer-candidates');
+    }
+
+    /* ========================================================================
+       6. API Key Config Interactivity
+       ======================================================================== */
+    function setKeyStatus(st, btn) {
+      keyStatusFilter = st;
+      btn.parentElement.querySelectorAll('.segmented__item').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      renderApiKeys();
+    }
+
+    function renderApiKeys() {
+      const q = document.getElementById('keySearch').value.trim().toLowerCase();
+      const activeCnt = apiKeys.filter(k => k.status === 'ACTIVE').length;
+      document.getElementById('keyStats').innerHTML = `
+        <span>总数<strong>${apiKeys.length}</strong></span>
+        <span class="stat-ok">启用中<strong>${activeCnt}</strong></span>
+      `;
+
+      const list = apiKeys.filter(k => {
+        if (q && !k.name.toLowerCase().includes(q) && !k.prefix.toLowerCase().includes(q)) return false;
+        if (keyStatusFilter !== 'all' && k.status !== keyStatusFilter) return false;
+        return true;
+      });
+
+      document.getElementById('apiKeyBody').innerHTML = list.map(k => {
+        const tokPct = k.tokLimit ? Math.min(100, Math.round((k.tokUsed / k.tokLimit) * 100)) : 0;
+        const costPct = k.costLimit ? Math.min(100, Math.round((k.costUsed / k.costLimit) * 100)) : 0;
+        return `
+          <tr>
+            <td>
+              <span class="cell-primary">${k.name}</span>
+              <span class="cell-sub mono">${k.prefix}••••••••</span>
+            </td>
+            <td><span class="status ${k.status === 'ACTIVE' ? 'status--ok' : 'status--muted'}">${k.status === 'ACTIVE' ? '启用' : '禁用'}</span></td>
+            <td class="align-r num">
+              <span>${k.rpm} RPM</span>
+              <span class="cell-sub">${k.daily}</span>
+            </td>
+            <td class="quota-cell">
+              <div class="num" style="font-size:12.5px;"><strong>${fmtTok(k.tokUsed)}</strong> <span style="color:var(--ink-muted);">/ ${k.tokLimit ? fmtTok(k.tokLimit) : '不限'}</span></div>
+              ${k.tokLimit ? `<div class="quota-bar"><div class="quota-bar__fill ${tokPct > 75 ? 'quota-bar__fill--warn' : ''}" style="width:${tokPct}%;"></div></div>` : ''}
+            </td>
+            <td class="quota-cell">
+              <div class="num" style="font-size:12.5px;"><strong>$${k.costUsed.toFixed(2)}</strong> <span style="color:var(--ink-muted);">/ ${k.costLimit ? '$' + k.costLimit : '不限'}</span></div>
+              ${k.costLimit ? `<div class="quota-bar"><div class="quota-bar__fill ${costPct > 70 ? 'quota-bar__fill--warn' : 'quota-bar__fill--ok'}" style="width:${costPct}%;"></div></div>` : ''}
+            </td>
+            <td class="mono" style="font-size:12.5px; color:var(--ink-secondary);">${k.expire}</td>
+            <td class="align-r" style="white-space:nowrap;">
+              <button class="btn btn--ghost btn--sm" onclick="toggleApiKey(${k.id})">${k.status === 'ACTIVE' ? '禁用' : '启用'}</button>
+              <button class="btn btn--danger-ghost btn--sm" onclick="deleteApiKey(${k.id})">删除</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function toggleApiKey(id) {
+      const k = apiKeys.find(x => x.id === id);
+      if (k) { k.status = k.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'; renderApiKeys(); showToast(`已更新 ${k.name} 状态`); }
+    }
+
+    function deleteApiKey(id) {
+      apiKeys = apiKeys.filter(x => x.id !== id);
+      renderApiKeys();
+      showToast('已删除 API Key');
+    }
+
+    function createApiKey() {
+      const name = document.getElementById('fKeyName').value.trim() || '新建应用凭证';
+      const rpm = Number(document.getElementById('fKeyRpm').value) || 120;
+      const tokLimit = Number(document.getElementById('fKeyTok').value) || null;
+      const costLimit = Number(document.getElementById('fKeyCost').value) || null;
+      const rand = Math.random().toString(16).slice(2, 6);
+      const fullKey = `ak-${rand}${Math.random().toString(36).slice(2, 14)}${Math.random().toString(36).slice(2, 14)}`;
+
+      apiKeys.unshift({
+        id: Date.now(), prefix: 'ak-' + rand, name, status: 'ACTIVE', rpm, daily: '不限',
+        tokUsed: 0, tokLimit, costUsed: 0, costLimit, expire: '永不过期',
+      });
+      renderApiKeys();
+      document.getElementById('fKeyName').value = '';
+      document.getElementById('revealedKeyInput').value = fullKey;
+      openModal('modal-key-reveal');
+    }
+
+    function copyRevealedKey() {
+      const val = document.getElementById('revealedKeyInput').value;
+      navigator.clipboard?.writeText(val).catch(() => {});
+      showToast('完整 API Key 已复制到剪贴板');
+    }
+
+    /* ========================================================================
+       7. Request Log & Trace Timeline Drawer
+       ======================================================================== */
+    function statusBadge(st) {
+      if (st === 'SUCCESS') return '<span class="status status--ok">成功</span>';
+      if (st === 'ERROR') return '<span class="status status--err">失败</span>';
+      if (st === 'REJECTED') return '<span class="status status--warn">已拒绝</span>';
+      return '<span class="status status--muted">' + st + '</span>';
+    }
+
+    function setLogStatus(st, btn) {
+      logStatusFilter = st;
+      btn.parentElement.querySelectorAll('.segmented__item').forEach(b => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      renderLogs();
+    }
+
+    function toggleMoreLogFilters() {
+      const el = document.getElementById('logFilterExtra');
+      const open = el.classList.toggle('is-open');
+      document.getElementById('btnToggleMoreFilter').textContent = open ? '收起筛选' : '更多筛选';
+    }
+
+    function resetLogFilters() {
+      document.getElementById('logSearch').value = '';
+      document.getElementById('logProvFilter').value = '';
+      document.getElementById('logStreamFilter').value = '';
+      document.getElementById('logGovFilter').value = '';
+      logStatusFilter = 'all';
+      document.querySelectorAll('#page-request-log .segmented__item').forEach((b, i) => b.classList.toggle('is-active', i === 0));
+      renderLogs();
+    }
+
+    function renderLogs() {
+      const q = document.getElementById('logSearch').value.trim().toLowerCase();
+      const pt = document.getElementById('logProvFilter').value;
+      const strm = document.getElementById('logStreamFilter').value;
+      const gov = document.getElementById('logGovFilter').value;
+
+      const list = REQUEST_LOGS.filter(r => {
+        if (q && ![r.id, r.alias, r.target, r.provider].some(s => s.toLowerCase().includes(q))) return false;
+        if (pt && r.type !== pt) return false;
+        if (logStatusFilter !== 'all' && r.status !== logStatusFilter) return false;
+        if (strm === 'true' && !r.stream) return false;
+        if (strm === 'false' && r.stream) return false;
+        if (gov === 'retry' && r.retry === 0) return false;
+        if (gov === 'failover' && r.failover === 0) return false;
+        return true;
+      });
+
+      document.getElementById('logFootInfo').textContent = `显示 ${list.length} / ${REQUEST_LOGS.length} 条记录`;
+      document.getElementById('requestLogBody').innerHTML = list.map(r => {
+        const totalTok = r.promptTok + r.compTok;
+        const govTags = [];
+        if (r.retry > 0) govTags.push(`<span class="status status--warn">重试 ${r.retry}</span>`);
+        if (r.failover > 0) govTags.push(`<span class="status status--err">Failover ${r.failover}</span>`);
+        if (r.status === 'REJECTED') govTags.push(`<span class="status status--muted">限流/禁用</span>`);
+
+        return `
+          <tr class="is-clickable" onclick="openTraceDrawer('${r.id}')">
+            <td class="mono" style="font-size:12px; color:var(--ink-secondary); white-space:nowrap;">${r.time}</td>
+            <td>
+              <span class="cell-primary mono">${r.alias}</span>
+              <span class="cell-sub mono">${r.target}</span>
+            </td>
+            <td>
+              <span class="cell-primary">${r.provider}</span>
+              <span class="cell-sub">${PROTO_LABELS[r.type]} ${r.stream ? '· SSE' : ''} ${r.thinking ? '· 思考' : ''}</span>
+            </td>
+            <td class="align-r num">
+              ${totalTok ? `<strong>${fmtNum(totalTok)}</strong><span class="cell-sub">${fmtNum(r.promptTok)} / ${fmtNum(r.compTok)}${r.cacheTok ? ' · 缓存 ' + fmtNum(r.cacheTok) : ''}</span>` : '<span style="color:var(--ink-muted);">-</span>'}
+            </td>
+            <td class="align-r num">
+              <strong>${fmtMs(r.duration)}</strong>
+              <span class="cell-sub">${r.ttft ? '首T ' + fmtMs(r.ttft) : '非流式'}</span>
+            </td>
+            <td><div style="display:flex; gap:4px; flex-wrap:wrap;">${govTags.join('') || '<span style="color:var(--ink-muted);">-</span>'}</div></td>
+            <td>${statusBadge(r.status)}</td>
+            <td class="align-r"><button class="btn btn--ghost btn--sm" style="color:var(--accent);">详情</button></td>
+          </tr>
+        `;
+      }).join('') || `<tr><td colspan="8" style="text-align:center; padding:36px; color:var(--ink-muted);">没有匹配的请求日志</td></tr>`;
+    }
+
+    function openTraceDrawer(reqId) {
+      const r = REQUEST_LOGS.find(x => x.id === reqId);
+      if (!r) return;
+      document.getElementById('traceDrawerBody').innerHTML = `
+        <div class="trace-banner">
+          <div class="trace-banner__top">
+            <span class="mono" style="font-weight:700; font-size:13px;">${r.id}</span>
+            ${statusBadge(r.status)}
+          </div>
+          <div style="display:flex; gap:16px; font-size:12.5px; color:var(--ink-secondary); flex-wrap:wrap;">
+            <span>总耗时 <strong class="num" style="color:var(--ink-primary);">${fmtMs(r.duration)}</strong></span>
+            <span>终止阶段 <strong style="color:var(--ink-primary);">${r.stage}</strong></span>
+            <span class="mono">${r.time}</span>
+          </div>
+        </div>
+
+        <div class="timeline">
+          <div class="tl-node tl-node--ok">
+            <div class="tl-node__head"><span class="tl-node__title">请求概况</span><span class="mono" style="font-size:12px; color:var(--ink-muted);">POST /v1/chat/completions</span></div>
+            <div class="tl-grid">
+              <div class="tl-kv"><span>请求模型别名</span><strong class="mono">${r.alias}</strong></div>
+              <div class="tl-kv"><span>目标上游模型</span><strong class="mono">${r.target}</strong></div>
+              <div class="tl-kv"><span>流式输出</span><strong>${r.stream ? '是 (SSE)' : '否'}</strong></div>
+              <div class="tl-kv"><span>来源 IP</span><strong class="mono">${r.ip}</strong></div>
+            </div>
+          </div>
+
+          <div class="tl-node ${r.status === 'REJECTED' ? 'tl-node--err' : 'tl-node--ok'}">
+            <div class="tl-node__head"><span class="tl-node__title">鉴权与限流</span></div>
+            <div class="tl-grid">
+              <div class="tl-kv"><span>API Key 前缀</span><strong class="mono">${r.keyPrefix}</strong></div>
+              <div class="tl-kv"><span>校验结果</span><strong>${r.status === 'REJECTED' ? 'Key 已禁用，请求拒绝' : '通过 (未命中限流)'}</strong></div>
+            </div>
+          </div>
+
+          <div class="tl-node ${r.status === 'REJECTED' ? '' : 'tl-node--ok'}">
+            <div class="tl-node__head"><span class="tl-node__title">路由决策与思考配置</span></div>
+            <div class="tl-grid">
+              <div class="tl-kv"><span>命中通道</span><strong class="mono">${r.provider}</strong></div>
+              <div class="tl-kv"><span>上游 Key 备注</span><strong class="mono">${r.provKey}</strong></div>
+              <div class="tl-kv"><span>思考模式</span><strong>${r.thinking ? '已开启 (' + r.thinkingDepth + ')' : '未开启'}</strong></div>
+              <div class="tl-kv"><span>Token 统计</span><strong class="num">${fmtNum(r.promptTok + r.compTok)} (缓存 ${fmtNum(r.cacheTok)})</strong></div>
+            </div>
+          </div>
+
+          <div class="tl-node ${r.status === 'ERROR' ? 'tl-node--err' : 'tl-node--ok'}">
+            <div class="tl-node__head"><span class="tl-node__title">上游调用尝试 (${r.attempts.length})</span></div>
+            ${r.attempts.length ? r.attempts.map(a => `
+              <div class="attempt-row">
+                <div>
+                  <strong class="mono">#${a.idx} ${a.provider}</strong>
+                  <span class="cell-sub mono">${a.model} · HTTP ${a.code}</span>
+                </div>
+                <div style="text-align:right;">
+                  <span class="status ${a.status === 'SUCCESS' ? 'status--ok' : (a.status === 'RETRY' ? 'status--warn' : 'status--err')}">${a.status}</span>
+                  <span class="cell-sub num">${fmtMs(a.ms)}</span>
+                </div>
+              </div>
+            `).join('') : '<div style="font-size:13px; color:var(--ink-muted);">请求在鉴权阶段终止，未发起上游调用。</div>'}
+          </div>
+        </div>
+      `;
+      openDrawer('drawer-trace');
+    }
+
+    /* ========================================================================
+       8. System Monitor Live Telemetry
+       ======================================================================== */
+    function setMonitorLive(on) {
+      monitorLive = on;
+      document.getElementById('monLiveOn').classList.toggle('is-active', on);
+      document.getElementById('monLiveOff').classList.toggle('is-active', !on);
+      showToast(on ? '已开启 2 秒实时采样' : '已暂停实时采样');
+    }
+
+    function renderSystemMonitor() {
+      const cpu = monSeries.sysCpu[monSeries.sysCpu.length - 1];
+      const pcpu = monSeries.procCpu[monSeries.procCpu.length - 1];
+      const heap = monSeries.heap[monSeries.heap.length - 1];
+      const thr = monSeries.threads[monSeries.threads.length - 1];
+      const pool = monSeries.pool[monSeries.pool.length - 1];
+
+      const kpis = [
+        { label: '系统 CPU', val: cpu.toFixed(1) + '%', sub: `进程 ${pcpu.toFixed(1)}%` },
+        { label: '物理内存', val: '6.4 GB', sub: '共 16.0 GB' },
+        { label: 'JVM 堆内存', val: heap + ' MB', sub: '最大 2048 MB' },
+        { label: '活跃线程', val: String(thr), sub: '峰值 92' },
+        { label: 'HTTP 连接池', val: String(pool), sub: '最大 200' },
+        { label: '运行时长', val: '14d 6h', sub: '04-24 启动' },
+      ];
+
+      document.getElementById('monitorKpiStrip').innerHTML = kpis.map(k => `
+        <div class="kpi-cell">
+          <span class="kpi-cell__label">${k.label}</span>
+          <div class="kpi-cell__value" style="font-size:22px;">${k.val}</div>
+          <span class="kpi-cell__prev">${k.sub}</span>
+        </div>
+      `).join('');
+
+      document.getElementById('monHeapMeta').textContent = `已用 ${heap} MB / 最大 2048 MB`;
+      document.getElementById('monThreadMeta').textContent = `当前 ${thr} · 峰值 92`;
+      document.getElementById('monPoolMeta').textContent = `活跃 ${pool} / 最大 200`;
+
+      drawLiveLine('monChartCpu', [
+        { data: monSeries.sysCpu, color: '#1d4ed8', fill: true },
+        { data: monSeries.procCpu, color: '#059669', fill: false },
+      ], 100, v => v + '%');
+      drawLiveLine('monChartHeap', [{ data: monSeries.heap, color: '#0f131a', fill: true }], 640, v => v + 'M');
+      drawLiveLine('monChartThread', [{ data: monSeries.threads, color: '#0369a1', fill: true }], 100, v => v);
+      drawLiveLine('monChartPool', [{ data: monSeries.pool, color: '#d97706', fill: true }], 40, v => v);
+    }
+
+    function drawLiveLine(svgId, seriesList, maxY, fmtY) {
+      const svg = document.getElementById(svgId);
+      const W = 540, H = 192, pl = 42, pr = 14, pt = 14, pb = 22;
+      const cw = W - pl - pr, ch = H - pt - pb;
+      let html = '';
+      for (let i = 0; i <= 4; i++) {
+        const y = pt + (ch / 4) * i;
+        const val = Math.round(maxY * (1 - i / 4));
+        html += `<line x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}" stroke="#eceef2" stroke-width="1"/>`;
+        html += `<text x="${pl - 8}" y="${y + 4}" text-anchor="end" fill="#667085" font-size="11">${fmtY(val)}</text>`;
+      }
+      seriesList.forEach(s => {
+        const step = cw / (s.data.length - 1);
+        const pts = s.data.map((v, i) => [pl + step * i, pt + ch - (Math.min(v, maxY) / maxY) * ch]);
+        const line = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+        if (s.fill) {
+          html += `<path d="${line} L${pts[pts.length - 1][0]},${pt + ch} L${pts[0][0]},${pt + ch} Z" fill="${s.color}" fill-opacity="0.09"/>`;
+        }
+        html += `<path d="${line}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`;
+      });
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      svg.innerHTML = html;
+    }
+
+    function tickMonitor() {
+      if (!monitorLive) return;
+      const pushNext = (arr, delta, min, max) => {
+        const last = arr[arr.length - 1];
+        const next = Math.max(min, Math.min(max, Math.round(last + (Math.random() - 0.48) * delta)));
+        arr.shift();
+        arr.push(next);
+      };
+      pushNext(monSeries.sysCpu, 6, 16, 62);
+      pushNext(monSeries.procCpu, 4, 8, 34);
+      pushNext(monSeries.heap, 28, 380, 560);
+      pushNext(monSeries.threads, 6, 52, 86);
+      pushNext(monSeries.pool, 6, 8, 34);
+
+      if (document.getElementById('page-system-monitor').classList.contains('is-active')) {
+        renderSystemMonitor();
+      }
+    }
+
+    /* ========================================================================
+       Account Settings Modal
+       ======================================================================== */
+    function setAccTab(t) {
+      document.getElementById('accTabUser').classList.toggle('is-active', t === 'user');
+      document.getElementById('accTabPwd').classList.toggle('is-active', t === 'pwd');
+      document.getElementById('accUserPane').style.display = t === 'user' ? 'flex' : 'none';
+      document.getElementById('accPwdPane').style.display = t === 'pwd' ? 'flex' : 'none';
+    }
+
+    function saveAccount() {
+      const u = document.getElementById('fNewUser').value.trim();
+      if (u) document.getElementById('railUsername').textContent = u;
+      closeAllOverlays();
+      showToast('管理员账号设置已保存');
+    }
+
+    /* ========================================================================
+       Init All Views
+       ======================================================================== */
+    setPrismMode('openai', document.querySelector('#view-landing .prism-tab'));
+    setSnippet('curl');
+    renderDashboard();
+    renderProviders();
+    renderModelConfig();
+    renderApiKeys();
+    renderLogs();
+    renderSystemMonitor();
+    monitorTimer = setInterval(tickMonitor, 2000);
+  </script>
+</body>
+</html>

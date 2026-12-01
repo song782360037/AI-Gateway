@@ -1,293 +1,265 @@
 <template>
   <ConsoleLayout>
-    <div class="monitor-page">
-      <!-- ====== 顶部 KPI 概览卡片 ====== -->
-      <div class="overview-grid">
-        <!-- CPU 使用率 -->
-        <div class="kpi-card" style="--accent: #4361ee; --accent-bg: rgba(67,97,238,0.08);">
-          <div class="kpi-card__icon">
-            <el-icon :size="20"><Cpu /></el-icon>
-          </div>
-          <div class="kpi-card__info">
-            <span class="kpi-card__label">系统 CPU</span>
-            <span class="kpi-card__value">{{ overview?.systemCpuUsage?.toFixed(1) ?? 0 }}%</span>
-          </div>
-          <div class="kpi-card__footer">
-            进程 {{ overview?.processCpuUsage?.toFixed(1) ?? 0 }}%
-          </div>
+    <div class="console-view">
+      <div class="page-toolbar">
+        <div class="page-toolbar__summary">
+          <p class="page-toolbar__desc">
+            实时观测网关宿主 CPU、物理内存、JVM 堆与上游 HTTP 连接池负载。
+          </p>
         </div>
-
-        <!-- 物理内存 -->
-        <div class="kpi-card" style="--accent: #10b981; --accent-bg: rgba(16,185,129,0.08);">
-          <div class="kpi-card__icon">
-            <el-icon :size="20"><Coin /></el-icon>
-          </div>
-          <div class="kpi-card__info">
-            <span class="kpi-card__label">物理内存</span>
-            <span class="kpi-card__value">{{ formatBytes(overview?.usedPhysicalMemory ?? 0) }}</span>
-          </div>
-          <div class="kpi-card__footer">
-            共 {{ formatBytes(overview?.totalPhysicalMemory ?? 0) }}
-          </div>
-        </div>
-
-        <!-- JVM 堆内存 -->
-        <div class="kpi-card" style="--accent: #f59e0b; --accent-bg: rgba(245,158,11,0.08);">
-          <div class="kpi-card__icon">
-            <el-icon :size="20"><DataLine /></el-icon>
-          </div>
-          <div class="kpi-card__info">
-            <span class="kpi-card__label">JVM 堆内存</span>
-            <span class="kpi-card__value">{{ formatBytes(overview?.jvmUsedHeap ?? 0) }}</span>
-          </div>
-          <div class="kpi-card__footer">
-            最大 {{ formatBytes(overview?.jvmMaxHeap ?? 0) }}
-          </div>
-        </div>
-
-        <!-- 线程 -->
-        <div class="kpi-card" style="--accent: #8b5cf6; --accent-bg: rgba(139,92,246,0.08);">
-          <div class="kpi-card__icon">
-            <el-icon :size="20"><SetUp /></el-icon>
-          </div>
-          <div class="kpi-card__info">
-            <span class="kpi-card__label">活跃线程</span>
-            <span class="kpi-card__value">{{ overview?.activeThreadCount ?? 0 }}</span>
-          </div>
-          <div class="kpi-card__footer">
-            峰值 {{ overview?.peakThreadCount ?? 0 }}
-          </div>
-        </div>
-
-        <!-- 连接池 -->
-        <div class="kpi-card" style="--accent: #06b6d4; --accent-bg: rgba(6,182,212,0.08);">
-          <div class="kpi-card__icon">
-            <el-icon :size="20"><Connection /></el-icon>
-          </div>
-          <div class="kpi-card__info">
-            <span class="kpi-card__label">连接池</span>
-            <span class="kpi-card__value">{{ overview?.connectionPool?.activeConnections ?? 0 }}</span>
-          </div>
-          <div class="kpi-card__footer">
-            最大 {{ overview?.connectionPool?.maxConnections ?? 0 }}
-          </div>
-        </div>
-
-        <!-- 运行时长 -->
-        <div class="kpi-card" style="--accent: #ec4899; --accent-bg: rgba(236,72,153,0.08);">
-          <div class="kpi-card__icon">
-            <el-icon :size="20"><Timer /></el-icon>
-          </div>
-          <div class="kpi-card__info">
-            <span class="kpi-card__label">运行时长</span>
-            <span class="kpi-card__value">{{ formatUptime(overview?.uptimeSeconds ?? 0) }}</span>
-          </div>
-          <div class="kpi-card__footer">
-            {{ formatStartupTimeBrief(overview?.startupTime ?? 0) }}
+        <div class="page-toolbar__actions">
+          <div class="segmented" role="tablist" aria-label="控制实时采样">
+            <button
+              type="button"
+              class="segmented__item"
+              :class="{ 'is-active': autoRefresh }"
+              @click="setAutoRefresh(true)"
+            >
+              自动刷新 (3s)
+            </button>
+            <button
+              type="button"
+              class="segmented__item"
+              :class="{ 'is-active': !autoRefresh }"
+              @click="setAutoRefresh(false)"
+            >
+              暂停采样
+            </button>
           </div>
         </div>
       </div>
 
-      <!-- ====== 实时趋势图表（2x2 网格） ====== -->
-      <div class="charts-section">
-        <!-- CPU 趋势 -->
-        <div class="chart-card">
-          <div class="chart-card__header">
-            <div class="chart-card__title">
-              <el-icon :size="16"><TrendCharts /></el-icon>
-              <span>CPU 使用率趋势</span>
-            </div>
-            <span class="chart-card__hint">实时</span>
+      <!-- Unified 6-Metric Hardware/JVM Strip -->
+      <div class="sheet monitor-kpi">
+        <div class="kpi-cell">
+          <span class="kpi-cell__label">系统 CPU</span>
+          <div class="kpi-cell__value num">
+            {{ overview?.systemCpuUsage?.toFixed(1) ?? '0.0' }}%
           </div>
-          <div class="chart-card__body">
+          <span class="kpi-cell__prev num">
+            进程 {{ overview?.processCpuUsage?.toFixed(1) ?? '0.0' }}%
+          </span>
+        </div>
+
+        <div class="kpi-cell">
+          <span class="kpi-cell__label">物理内存</span>
+          <div class="kpi-cell__value num">
+            {{ formatBytes(overview?.usedPhysicalMemory ?? 0) }}
+          </div>
+          <span class="kpi-cell__prev num">
+            共 {{ formatBytes(overview?.totalPhysicalMemory ?? 0) }}
+          </span>
+        </div>
+
+        <div class="kpi-cell">
+          <span class="kpi-cell__label">JVM 堆内存</span>
+          <div class="kpi-cell__value num">
+            {{ formatBytes(overview?.jvmUsedHeap ?? 0) }}
+          </div>
+          <span class="kpi-cell__prev num">
+            最大 {{ formatBytes(overview?.jvmMaxHeap ?? 0) }}
+          </span>
+        </div>
+
+        <div class="kpi-cell">
+          <span class="kpi-cell__label">活跃线程</span>
+          <div class="kpi-cell__value num">
+            {{ overview?.activeThreadCount ?? 0 }}
+          </div>
+          <span class="kpi-cell__prev num">峰值 {{ overview?.peakThreadCount ?? 0 }}</span>
+        </div>
+
+        <div class="kpi-cell">
+          <span class="kpi-cell__label">HTTP 连接池</span>
+          <div class="kpi-cell__value num">
+            {{ overview?.connectionPool?.activeConnections ?? 0 }}
+          </div>
+          <span class="kpi-cell__prev num">
+            最大 {{ overview?.connectionPool?.maxConnections ?? 0 }}
+          </span>
+        </div>
+
+        <div class="kpi-cell">
+          <span class="kpi-cell__label">运行时长</span>
+          <div class="kpi-cell__value num">
+            {{ formatUptime(overview?.uptimeSeconds ?? 0) }}
+          </div>
+          <span class="kpi-cell__prev num">
+            {{ formatStartupTimeBrief(overview?.startupTime ?? 0) }}
+          </span>
+        </div>
+      </div>
+
+      <!-- 2x2 Real-time Trend Charts -->
+      <div class="grid-2">
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">CPU 使用率</span>
+            <div class="panel-head__meta">
+              <span class="legend-dot"><i style="background: #1d4ed8" />系统</span>
+              <span class="legend-dot"><i style="background: #059669" />进程</span>
+            </div>
+          </div>
+          <div class="chart-wrap">
             <v-chart class="chart-instance" :option="cpuTrendOption" autoresize />
           </div>
         </div>
 
-        <!-- JVM 堆内存趋势 -->
-        <div class="chart-card">
-          <div class="chart-card__header">
-            <div class="chart-card__title">
-              <el-icon :size="16"><Coin /></el-icon>
-              <span>JVM 堆内存趋势</span>
-            </div>
-            <span class="chart-card__hint">实时</span>
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">JVM 堆内存使用率</span>
+            <span class="panel-head__meta num">
+              已用 {{ formatBytes(overview?.jvmUsedHeap ?? 0) }} / 最大
+              {{ formatBytes(overview?.jvmMaxHeap ?? 0) }}
+            </span>
           </div>
-          <div class="chart-card__body">
+          <div class="chart-wrap">
             <v-chart class="chart-instance" :option="heapTrendOption" autoresize />
           </div>
         </div>
 
-        <!-- 线程数趋势 -->
-        <div class="chart-card">
-          <div class="chart-card__header">
-            <div class="chart-card__title">
-              <el-icon :size="16"><SetUp /></el-icon>
-              <span>活跃线程趋势</span>
-            </div>
-            <span class="chart-card__hint">实时</span>
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">活跃线程趋势</span>
+            <span class="panel-head__meta num">
+              当前 {{ overview?.activeThreadCount ?? 0 }} · 峰值 {{ overview?.peakThreadCount ?? 0 }}
+            </span>
           </div>
-          <div class="chart-card__body">
+          <div class="chart-wrap">
             <v-chart class="chart-instance" :option="threadTrendOption" autoresize />
           </div>
         </div>
 
-        <!-- 连接池趋势 -->
-        <div class="chart-card">
-          <div class="chart-card__header">
-            <div class="chart-card__title">
-              <el-icon :size="16"><Connection /></el-icon>
-              <span>连接池趋势</span>
-            </div>
-            <span class="chart-card__hint">实时</span>
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">HTTP 上游连接池</span>
+            <span class="panel-head__meta num">
+              活跃 {{ overview?.connectionPool?.activeConnections ?? 0 }} / 最大
+              {{ overview?.connectionPool?.maxConnections ?? 0 }}
+            </span>
           </div>
-          <div class="chart-card__body">
+          <div class="chart-wrap">
             <v-chart class="chart-instance" :option="connectionTrendOption" autoresize />
           </div>
         </div>
       </div>
 
-      <!-- ====== JVM 详情区（三列布局） ====== -->
-      <div v-if="jvmInfo" class="detail-section">
-        <div class="detail-section__header">
-          <el-icon :size="16"><DataAnalysis /></el-icon>
-          <span>JVM 详情</span>
+      <!-- Structured JVM Runtime Details -->
+      <div v-if="jvmInfo" class="sheet">
+        <div class="panel-head">
+          <span class="panel-head__title">JVM 运行时详情</span>
+          <span class="panel-head__meta mono">{{ jvmInfo.jvmName }} · {{ jvmInfo.jvmVersion }}</span>
         </div>
 
-        <div class="detail-grid">
-          <!-- 内存详情 -->
-          <div class="detail-card">
-            <div class="detail-card__title">
-              <el-icon :size="14"><Coin /></el-icon>
-              <span>内存</span>
+        <div class="jvm-grid">
+          <div class="jvm-block">
+            <div class="jvm-block__title">内存分区</div>
+            <div class="kv-row">
+              <span class="kv-row__k">堆内存</span>
+              <span class="kv-row__v num">
+                {{ formatBytes(jvmInfo.heapMemory.used) }} / {{ formatBytes(jvmInfo.heapMemory.max) }}
+                ({{ jvmInfo.heapMemory.usagePercent.toFixed(1) }}%)
+              </span>
             </div>
-            <div class="detail-card__body">
-              <div class="detail-row">
-                <span class="detail-row__label">堆内存</span>
-                <div class="detail-row__bar-wrap">
-                  <el-progress
-                    :percentage="jvmInfo.heapMemory.usagePercent"
-                    :stroke-width="8"
-                    :color="progressColor(jvmInfo.heapMemory.usagePercent)"
-                  />
-                </div>
-                <span class="detail-row__value">
-                  {{ formatBytes(jvmInfo.heapMemory.used) }} / {{ formatBytes(jvmInfo.heapMemory.max) }}
-                </span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">非堆内存</span>
-                <div class="detail-row__bar-wrap">
-                  <el-progress
-                    :percentage="jvmInfo.nonHeapMemory.usagePercent"
-                    :stroke-width="8"
-                    :color="progressColor(jvmInfo.nonHeapMemory.usagePercent)"
-                  />
-                </div>
-                <span class="detail-row__value">
-                  {{ formatBytes(jvmInfo.nonHeapMemory.used) }} / {{ formatBytes(jvmInfo.nonHeapMemory.committed) }}
-                </span>
-              </div>
+            <div class="quota-bar" style="margin: 2px 0 12px">
+              <div
+                class="quota-bar__fill"
+                :class="barLevelClass(jvmInfo.heapMemory.usagePercent)"
+                :style="{ width: Math.min(100, jvmInfo.heapMemory.usagePercent) + '%' }"
+              />
+            </div>
+            <div class="kv-row">
+              <span class="kv-row__k">非堆内存</span>
+              <span class="kv-row__v num">
+                {{ formatBytes(jvmInfo.nonHeapMemory.used) }} /
+                {{ formatBytes(jvmInfo.nonHeapMemory.committed) }}
+                ({{ jvmInfo.nonHeapMemory.usagePercent.toFixed(1) }}%)
+              </span>
+            </div>
+            <div class="quota-bar" style="margin-top: 2px">
+              <div
+                class="quota-bar__fill quota-bar__fill--ok"
+                :class="barLevelClass(jvmInfo.nonHeapMemory.usagePercent)"
+                :style="{ width: Math.min(100, jvmInfo.nonHeapMemory.usagePercent) + '%' }"
+              />
             </div>
           </div>
 
-          <!-- GC 信息 -->
-          <div class="detail-card">
-            <div class="detail-card__title">
-              <el-icon :size="14"><RefreshRight /></el-icon>
-              <span>GC</span>
+          <div class="jvm-block">
+            <div class="jvm-block__title">垃圾回收 (GC)</div>
+            <div v-for="gc in jvmInfo.gcInfos" :key="gc.name" class="kv-row">
+              <span class="kv-row__k" :title="gc.name">{{ gc.name }}</span>
+              <span class="kv-row__v num">
+                {{ gc.count }} 次 · {{ formatDuration(gc.totalTimeMs) }}
+              </span>
             </div>
-            <div class="detail-card__body">
-              <div v-for="gc in jvmInfo.gcInfos" :key="gc.name" class="detail-row">
-                <span class="detail-row__label" :title="gc.name">{{ gc.name }}</span>
-                <span class="detail-row__value">
-                  {{ gc.count }} 次 · {{ formatDuration(gc.totalTimeMs) }}
-                </span>
-              </div>
-              <div v-if="!jvmInfo.gcInfos?.length" class="detail-empty">暂无 GC 数据</div>
+            <div v-if="!jvmInfo.gcInfos?.length" class="detail-empty">暂无 GC 数据</div>
+          </div>
+
+          <div class="jvm-block">
+            <div class="jvm-block__title">线程统计</div>
+            <div class="kv-row">
+              <span class="kv-row__k">活跃线程</span>
+              <span class="kv-row__v num">{{ jvmInfo.threadDetail.activeCount }}</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-row__k">守护线程</span>
+              <span class="kv-row__v num">{{ jvmInfo.threadDetail.daemonCount }}</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-row__k">历史峰值</span>
+              <span class="kv-row__v num">{{ jvmInfo.threadDetail.peakCount }}</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-row__k">累计创建</span>
+              <span class="kv-row__v num">{{ jvmInfo.threadDetail.totalCount }}</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-row__k">死锁检测</span>
+              <span
+                class="kv-row__v num"
+                :style="{
+                  color: jvmInfo.threadDetail.deadlockedCount > 0 ? 'var(--status-err)' : 'var(--status-ok)',
+                }"
+              >
+                {{ jvmInfo.threadDetail.deadlockedCount }}
+              </span>
             </div>
           </div>
 
-          <!-- 线程详情 -->
-          <div class="detail-card">
-            <div class="detail-card__title">
-              <el-icon :size="14"><SetUp /></el-icon>
-              <span>线程</span>
+          <div class="jvm-block">
+            <div class="jvm-block__title">类加载器</div>
+            <div class="kv-row">
+              <span class="kv-row__k">当前已加载</span>
+              <span class="kv-row__v num">{{ jvmInfo.loadedClassCount.toLocaleString() }}</span>
             </div>
-            <div class="detail-card__body">
-              <div class="detail-row">
-                <span class="detail-row__label">累计创建</span>
-                <span class="detail-row__value">{{ jvmInfo.threadDetail.totalCount }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">活跃</span>
-                <span class="detail-row__value">{{ jvmInfo.threadDetail.activeCount }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">峰值</span>
-                <span class="detail-row__value">{{ jvmInfo.threadDetail.peakCount }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">守护</span>
-                <span class="detail-row__value">{{ jvmInfo.threadDetail.daemonCount }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">死锁</span>
-                <span
-                  class="detail-row__value"
-                  :class="{ 'text-danger': jvmInfo.threadDetail.deadlockedCount > 0 }"
-                >
-                  {{ jvmInfo.threadDetail.deadlockedCount }}
-                </span>
-              </div>
+            <div class="kv-row">
+              <span class="kv-row__k">累计加载</span>
+              <span class="kv-row__v num">{{ jvmInfo.totalLoadedClassCount.toLocaleString() }}</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-row__k">已卸载</span>
+              <span class="kv-row__v num">{{ jvmInfo.unloadedClassCount.toLocaleString() }}</span>
             </div>
           </div>
 
-          <!-- 类加载 -->
-          <div class="detail-card">
-            <div class="detail-card__title">
-              <el-icon :size="14"><Document /></el-icon>
-              <span>类加载</span>
+          <div class="jvm-block jvm-block--span2">
+            <div class="jvm-block__title">JVM 实例与启动参数</div>
+            <div class="kv-row">
+              <span class="kv-row__k">运行时名称</span>
+              <span class="kv-row__v">{{ jvmInfo.jvmName }}</span>
             </div>
-            <div class="detail-card__body">
-              <div class="detail-row">
-                <span class="detail-row__label">已加载</span>
-                <span class="detail-row__value">{{ jvmInfo.loadedClassCount.toLocaleString() }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">加载总数</span>
-                <span class="detail-row__value">{{ jvmInfo.totalLoadedClassCount.toLocaleString() }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">已卸载</span>
-                <span class="detail-row__value">{{ jvmInfo.unloadedClassCount.toLocaleString() }}</span>
-              </div>
+            <div class="kv-row">
+              <span class="kv-row__k">版本号</span>
+              <span class="kv-row__v mono">{{ jvmInfo.jvmVersion }}</span>
             </div>
-          </div>
-
-          <!-- JVM 信息 -->
-          <div class="detail-card detail-card--span2">
-            <div class="detail-card__title">
-              <el-icon :size="14"><InfoFilled /></el-icon>
-              <span>JVM 信息</span>
+            <div class="kv-row">
+              <span class="kv-row__k">供应商</span>
+              <span class="kv-row__v">{{ jvmInfo.jvmVendor }}</span>
             </div>
-            <div class="detail-card__body">
-              <div class="detail-row">
-                <span class="detail-row__label">名称</span>
-                <span class="detail-row__value">{{ jvmInfo.jvmName }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">版本</span>
-                <span class="detail-row__value">{{ jvmInfo.jvmVersion }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-row__label">供应商</span>
-                <span class="detail-row__value">{{ jvmInfo.jvmVendor }}</span>
-              </div>
-              <div v-if="jvmInfo.vmArguments" class="detail-row">
-                <span class="detail-row__label">参数</span>
-                <span class="detail-row__value detail-row__value--break">{{ jvmInfo.vmArguments }}</span>
-              </div>
+            <div v-if="jvmInfo.vmArguments" class="kv-row">
+              <span class="kv-row__k">启动参数</span>
+              <span class="kv-row__v mono" style="font-size: 12px">{{ jvmInfo.vmArguments }}</span>
             </div>
           </div>
         </div>
@@ -298,41 +270,21 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import {
-  Connection,
-  Coin,
-  Cpu,
-  DataAnalysis,
-  DataLine,
-  Document,
-  InfoFilled,
-  RefreshRight,
-  SetUp,
-  Timer,
-  TrendCharts,
-} from '@element-plus/icons-vue'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { LineChart } from 'echarts/charts'
-import {
-  GridComponent,
-  TooltipComponent,
-  LegendComponent,
-} from 'echarts/components'
+import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import VChart from 'vue-echarts'
 import ConsoleLayout from '../../layout/ConsoleLayout.vue'
-import { fetchSystemOverview, fetchJvmInfo, fetchSystemRealtime } from '../../api/system-monitor'
-import type { SystemOverview, JvmInfo, SystemRealtime } from '../../types/system-monitor'
+import { fetchJvmInfo, fetchSystemOverview, fetchSystemRealtime } from '../../api/system-monitor'
+import type { JvmInfo, SystemOverview, SystemRealtime } from '../../types/system-monitor'
 
-// 注册 ECharts 组件
 use([CanvasRenderer, LineChart, GridComponent, TooltipComponent, LegendComponent])
-
-// ==================== 状态 ====================
 
 const overview = ref<SystemOverview | null>(null)
 const jvmInfo = ref<JvmInfo | null>(null)
+const autoRefresh = ref(true)
 
-/** 实时趋势数据队列（最近60个点，约3分钟） */
 const MAX_HISTORY = 60
 const realtimeHistory = reactive<{
   timestamps: number[]
@@ -354,9 +306,6 @@ const realtimeHistory = reactive<{
 
 let realtimeTimer: ReturnType<typeof setInterval> | null = null
 
-// ==================== 格式化工具 ====================
-
-/** 格式化字节数 */
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -364,129 +313,122 @@ function formatBytes(bytes: number): string {
   return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + units[i]
 }
 
-/** 格式化运行时长 */
 function formatUptime(seconds: number): string {
   if (seconds <= 0) return '-'
   const d = Math.floor(seconds / 86400)
   const h = Math.floor((seconds % 86400) / 3600)
   const m = Math.floor((seconds % 3600) / 60)
-  if (d > 0) return `${d}天${h}小时`
-  if (h > 0) return `${h}小时${m}分`
-  return `${m}分钟`
+  if (d > 0) return `${d}d ${h}h`
+  if (h > 0) return `${h}h ${m}m`
+  return `${m}m`
 }
 
-/** 格式化启动时间（简短格式，用于 KPI 卡片） */
 function formatStartupTimeBrief(ms: number): string {
   if (!ms) return '-'
   const d = new Date(ms)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} 启动`
 }
 
-/** 格式化毫秒时长 */
 function formatDuration(ms: number): string {
   if (ms < 1000) return ms + 'ms'
   return (ms / 1000).toFixed(2) + 's'
 }
 
-/** 根据使用率返回进度条颜色 */
-function progressColor(percent: number): string {
-  if (percent >= 90) return '#ef4444'
-  if (percent >= 70) return '#f59e0b'
-  return '#10b981'
+function barLevelClass(percent: number): string {
+  if (percent >= 90) return 'quota-bar__fill--err'
+  if (percent >= 75) return 'quota-bar__fill--warn'
+  return ''
 }
 
-// ==================== ECharts 配置 ====================
-
-/** 通用折线趋势配置 */
 function buildTrendOption(
   labels: string[],
   series: Array<{ name: string; data: number[]; color: string; area?: boolean }>,
-  yUnit: string = ''
+  yUnit: string = '',
 ) {
   return {
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: { type: 'cross' },
-    },
-    legend: {
-      data: series.map(s => s.name),
-      bottom: 0,
-      icon: 'circle',
-      itemWidth: 8,
-      itemHeight: 8,
-      textStyle: { fontSize: 11 },
-    },
-    grid: { left: 10, right: 10, top: 30, bottom: 30, containLabel: true },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    grid: { left: 12, right: 20, top: 20, bottom: 16, containLabel: true },
     xAxis: {
       type: 'category',
       data: labels,
-      axisLine: { lineStyle: { color: '#e2e8f0' } },
-      axisLabel: { color: '#94a3b8', fontSize: 11, formatter: (v: string) => v.slice(-5) },
+      axisLine: { lineStyle: { color: '#e4e7ec' } },
+      axisTick: { show: false },
+      axisLabel: { color: '#667085', fontSize: 11, formatter: (v: string) => v.slice(-5) },
     },
     yAxis: {
       type: 'value',
       axisLine: { show: false },
-      splitLine: { lineStyle: { color: '#f1f5f9' } },
-      axisLabel: { color: '#94a3b8', fontSize: 11, formatter: `{value}${yUnit}` },
+      splitLine: { lineStyle: { color: '#eceef2' } },
+      axisLabel: { color: '#667085', fontSize: 11, formatter: `{value}${yUnit}` },
     },
-    series: series.map(s => ({
+    series: series.map((s) => ({
       name: s.name,
       type: 'line',
       data: s.data,
       smooth: true,
       symbol: 'none',
-      lineStyle: { width: 2, color: s.color },
-      ...(s.area ? {
-        areaStyle: {
-          color: {
-            type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
-            colorStops: [
-              { offset: 0, color: s.color + '30' },
-              { offset: 1, color: s.color + '05' },
-            ],
-          },
-        },
-      } : {}),
+      lineStyle: { width: 2.2, color: s.color },
+      ...(s.area
+        ? {
+            areaStyle: {
+              color: {
+                type: 'linear',
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [
+                  { offset: 0, color: s.color + '24' },
+                  { offset: 1, color: s.color + '03' },
+                ],
+              },
+            },
+          }
+        : {}),
     })),
   }
 }
 
 const cpuTrendOption = computed(() => {
-  const labels = realtimeHistory.timestamps.map(t => new Date(t).toLocaleTimeString('zh-CN'))
-  return buildTrendOption(labels, [
-    { name: '系统 CPU', data: realtimeHistory.systemCpu, color: '#4361ee', area: true },
-    { name: '进程 CPU', data: realtimeHistory.processCpu, color: '#8b5cf6' },
-  ], '%')
+  const labels = realtimeHistory.timestamps.map((t) => new Date(t).toLocaleTimeString('zh-CN'))
+  return buildTrendOption(
+    labels,
+    [
+      { name: '系统 CPU', data: realtimeHistory.systemCpu, color: '#1d4ed8', area: true },
+      { name: '进程 CPU', data: realtimeHistory.processCpu, color: '#059669' },
+    ],
+    '%',
+  )
 })
 
 const heapTrendOption = computed(() => {
-  const labels = realtimeHistory.timestamps.map(t => new Date(t).toLocaleTimeString('zh-CN'))
-  return buildTrendOption(labels, [
-    { name: '堆使用率', data: realtimeHistory.jvmHeapUsage, color: '#f59e0b', area: true },
-  ], '%')
+  const labels = realtimeHistory.timestamps.map((t) => new Date(t).toLocaleTimeString('zh-CN'))
+  return buildTrendOption(
+    labels,
+    [{ name: '堆使用率', data: realtimeHistory.jvmHeapUsage, color: '#1e293b', area: true }],
+    '%',
+  )
 })
 
 const threadTrendOption = computed(() => {
-  const labels = realtimeHistory.timestamps.map(t => new Date(t).toLocaleTimeString('zh-CN'))
+  const labels = realtimeHistory.timestamps.map((t) => new Date(t).toLocaleTimeString('zh-CN'))
   return buildTrendOption(labels, [
-    { name: '活跃线程', data: realtimeHistory.activeThreads, color: '#8b5cf6', area: true },
+    { name: '活跃线程', data: realtimeHistory.activeThreads, color: '#0369a1', area: true },
   ])
 })
 
 const connectionTrendOption = computed(() => {
-  const labels = realtimeHistory.timestamps.map(t => new Date(t).toLocaleTimeString('zh-CN'))
+  const labels = realtimeHistory.timestamps.map((t) => new Date(t).toLocaleTimeString('zh-CN'))
   return buildTrendOption(labels, [
-    { name: '活跃连接', data: realtimeHistory.activeConnections, color: '#06b6d4', area: true },
+    { name: '活跃连接', data: realtimeHistory.activeConnections, color: '#d97706', area: true },
   ])
 })
-
-// ==================== 数据加载 ====================
 
 async function loadOverview() {
   try {
     overview.value = await fetchSystemOverview()
   } catch {
-    // 请求拦截器已统一处理
+    // 拦截器处理
   }
 }
 
@@ -494,14 +436,13 @@ async function loadJvmInfo() {
   try {
     jvmInfo.value = await fetchJvmInfo()
   } catch {
-    // 请求拦截器已统一处理
+    // 拦截器处理
   }
 }
 
 async function loadRealtime() {
   try {
     const data: SystemRealtime = await fetchSystemRealtime()
-    // 追加到历史队列
     realtimeHistory.timestamps.push(data.timestamp)
     realtimeHistory.systemCpu.push(data.systemCpuUsage)
     realtimeHistory.processCpu.push(data.processCpuUsage)
@@ -509,29 +450,55 @@ async function loadRealtime() {
     realtimeHistory.jvmUsedHeap.push(data.jvmUsedHeap)
     realtimeHistory.activeThreads.push(data.activeThreadCount)
     realtimeHistory.activeConnections.push(data.activeConnections)
-    // 超过最大长度则移除最早的数据（滑动窗口）
     if (realtimeHistory.timestamps.length > MAX_HISTORY) {
-      const keys = ['timestamps', 'systemCpu', 'processCpu', 'jvmHeapUsage', 'jvmUsedHeap', 'activeThreads', 'activeConnections'] as const
-      keys.forEach(k => realtimeHistory[k].shift())
+      const keys = [
+        'timestamps',
+        'systemCpu',
+        'processCpu',
+        'jvmHeapUsage',
+        'jvmUsedHeap',
+        'activeThreads',
+        'activeConnections',
+      ] as const
+      keys.forEach((k) => realtimeHistory[k].shift())
     }
   } catch {
-    // 实时指标非关键数据，静默失败
+    // 静默失败
+  }
+}
+
+function startTimer() {
+  if (!realtimeTimer && autoRefresh.value) {
+    realtimeTimer = setInterval(loadRealtime, 3000)
+  }
+}
+
+function stopTimer() {
+  if (realtimeTimer) {
+    clearInterval(realtimeTimer)
+    realtimeTimer = null
+  }
+}
+
+function setAutoRefresh(enabled: boolean) {
+  autoRefresh.value = enabled
+  if (enabled) {
+    loadRealtime()
+    startTimer()
+  } else {
+    stopTimer()
   }
 }
 
 function onVisibilityChange() {
   if (document.hidden) {
-    if (realtimeTimer) {
-      clearInterval(realtimeTimer)
-      realtimeTimer = null
-    }
+    stopTimer()
   } else {
-    // 恢复可见时刷新所有数据，避免展示过期信息
     loadOverview()
     loadJvmInfo()
-    loadRealtime()
-    if (!realtimeTimer) {
-      realtimeTimer = setInterval(loadRealtime, 3000)
+    if (autoRefresh.value) {
+      loadRealtime()
+      startTimer()
     }
   }
 }
@@ -540,342 +507,190 @@ onMounted(() => {
   loadOverview()
   loadJvmInfo()
   loadRealtime()
-  realtimeTimer = setInterval(loadRealtime, 3000)
+  startTimer()
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
-  if (realtimeTimer) {
-    clearInterval(realtimeTimer)
-  }
+  stopTimer()
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 
 <style scoped>
-.monitor-page {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
-/* ====== KPI 概览卡片（一行6个，紧凑布局） ====== */
-.overview-grid {
+.monitor-kpi {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 20px;
-}
-
-.kpi-card {
-  position: relative;
-  padding: 22px 20px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-light);
-  border-radius: 16px;
-  box-shadow: var(--shadow-card);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  transition: all var(--transition-normal);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   overflow: hidden;
 }
 
-.kpi-card:hover {
-  box-shadow: var(--shadow-card-hover);
-  transform: translateY(-3px);
-  border-color: var(--border-color);
-}
-
-.kpi-card::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
-  background: linear-gradient(90deg, var(--border-color) 0%, var(--border-light) 100%);
-  opacity: 0.8;
-  transition: opacity var(--transition-fast);
-}
-
-.kpi-card:hover::before {
-  opacity: 1;
-}
-
-.kpi-card__icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--accent-bg, rgba(79, 70, 229, 0.08));
-  color: var(--accent, var(--color-primary));
-  transition: transform var(--transition-fast);
-}
-
-.kpi-card:hover .kpi-card__icon {
-  transform: scale(1.1) translateY(-2px);
-}
-
-.kpi-card__info {
+.kpi-cell {
+  padding: 18px 20px;
+  border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
+  transition: background-color var(--transition-fast);
 }
 
-.kpi-card__label {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--text-placeholder);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+.kpi-cell:last-child {
+  border-right: none;
 }
 
-.kpi-card__value {
-  font-size: 28px;
-  font-weight: 800;
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
+.kpi-cell:hover {
+  background: var(--bg-subtle);
 }
 
-.kpi-card__footer {
-  font-size: 12px;
+.kpi-cell__label {
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text-secondary);
-  padding-top: 12px;
-  border-top: 1px solid var(--border-light);
-  margin-top: auto;
+  color: var(--ink-secondary);
 }
 
-/* ====== 图表区（2x2 网格） ====== */
-.charts-section {
+.kpi-cell__value {
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  color: var(--ink-primary);
+}
+
+.kpi-cell__prev {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.grid-2 {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 20px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
 }
 
-.chart-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-light);
-  border-radius: 16px;
-  box-shadow: var(--shadow-card);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  transition: box-shadow var(--transition-normal);
+.grid-2 > * {
+  min-width: 0;
 }
 
-.chart-card:hover {
-  box-shadow: var(--shadow-card-hover);
-}
-
-.chart-card__header {
-  display: flex;
-  justify-content: space-between;
+.legend-dot {
+  display: inline-flex;
   align-items: center;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-light);
-  background: linear-gradient(180deg, var(--bg-card) 0%, var(--gray-50) 100%);
+  gap: 5px;
 }
 
-.chart-card__title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: -0.01em;
+.legend-dot i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
 }
 
-.chart-card__hint {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--text-secondary);
-  background: var(--gray-50);
-  border: 1px solid var(--border-light);
-  padding: 3px 10px;
-  border-radius: 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.chart-card__body {
-  flex: 1;
-  padding: 12px 16px 16px;
-  min-height: 240px;
-  position: relative;
+.chart-wrap {
+  padding: 12px 16px 14px;
+  height: 236px;
 }
 
 .chart-instance {
   width: 100%;
-  height: 240px;
+  height: 100%;
 }
 
-/* ====== JVM 详情区 ====== */
-.detail-section {
-  background: var(--bg-card);
-  border: 1px solid var(--border-light);
-  border-radius: 16px;
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-  transition: box-shadow var(--transition-normal);
-}
-
-.detail-section:hover {
-  box-shadow: var(--shadow-card-hover);
-}
-
-.detail-section__header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 18px 22px 14px;
-  border-bottom: 1px solid var(--border-light);
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-primary);
-  background: linear-gradient(180deg, var(--bg-card) 0%, var(--gray-50) 100%);
-  letter-spacing: -0.01em;
-}
-
-.detail-grid {
+.jvm-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 1px;
-  background: var(--border-light);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.detail-card {
-  background: var(--bg-card);
-  padding: 18px 22px;
-  transition: all var(--transition-fast);
+.jvm-block {
+  padding: 18px 20px;
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-.detail-card:hover {
-  background: var(--gray-50);
+.jvm-block:nth-child(3n) {
+  border-right: none;
 }
 
-.detail-card--span2 {
+.jvm-block--span2 {
   grid-column: span 2;
+  border-right: none;
 }
 
-.detail-card__title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
+.jvm-block__title {
+  font-size: 13px;
   font-weight: 700;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  margin-bottom: 14px;
+  color: var(--ink-primary);
+  margin-bottom: 12px;
 }
 
-.detail-card__body {
+.kv-row {
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid #f1f3f6;
+  font-size: 13px;
 }
 
-.detail-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 28px;
-  transition: background var(--transition-fast);
-  padding: 2px 4px;
-  margin: 0 -4px;
-  border-radius: 4px;
+.kv-row:last-child {
+  border-bottom: none;
 }
 
-.detail-row:hover {
-  background: var(--gray-50);
-}
-
-.detail-row__label {
-  font-size: 12px;
-  color: var(--text-secondary);
-  min-width: 60px;
+.kv-row__k {
+  color: var(--ink-muted);
   flex-shrink: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.kv-row__v {
+  color: var(--ink-primary);
   font-weight: 600;
-}
-
-.detail-row__bar-wrap {
-  flex: 1;
-  min-width: 60px;
-}
-
-.detail-row__value {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-primary);
-  white-space: nowrap;
   text-align: right;
-}
-
-.detail-row__value--break {
-  white-space: normal;
   word-break: break-all;
-  text-align: left;
-  font-weight: 500;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.text-danger {
-  color: #ef4444 !important;
-  font-weight: 700;
 }
 
 .detail-empty {
-  font-size: 12px;
-  color: var(--text-placeholder);
-  text-align: center;
+  font-size: 13px;
+  color: var(--ink-muted);
   padding: 8px 0;
-  font-weight: 500;
 }
 
-/* ====== 响应式 ====== */
-@media (max-width: 1400px) {
-  .overview-grid {
-    grid-template-columns: repeat(3, 1fr);
+@media (max-width: 1180px) {
+  .monitor-kpi {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .kpi-cell {
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .jvm-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 1100px) {
-  .charts-section {
+@media (max-width: 960px) {
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .monitor-kpi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-cell:nth-child(2n) {
+    border-right: none;
+  }
+
+  .jvm-grid {
     grid-template-columns: 1fr;
   }
 
-  .detail-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-
-@media (max-width: 768px) {
-  .overview-grid {
-    grid-template-columns: repeat(2, 1fr);
+  .jvm-block {
+    border-right: none;
   }
 
-  .detail-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .detail-card--span2 {
+  .jvm-block--span2 {
     grid-column: span 1;
-  }
-}
-
-@media (max-width: 480px) {
-  .overview-grid {
-    grid-template-columns: 1fr;
   }
 }
 </style>

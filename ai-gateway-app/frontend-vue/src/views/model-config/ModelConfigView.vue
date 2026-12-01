@@ -1,18 +1,31 @@
 <template>
   <ConsoleLayout>
-    <div class="page-card">
-      <div class="card-header">
-        <span class="card-header__title">模型配置</span>
-      </div>
+    <div class="console-view">
+      <div class="sheet">
+        <div class="tabs-bar">
+          <div class="tabs-nav" role="tablist">
+            <button
+              type="button"
+              class="tab-btn"
+              :class="{ 'is-active': activeTab === 'auto-route' }"
+              @click="activeTab = 'auto-route'"
+            >
+              智能路由 (Auto Route)
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              :class="{ 'is-active': activeTab === 'supported-model' }"
+              @click="activeTab = 'supported-model'"
+            >
+              模型支持 (/v1/models)
+            </button>
+          </div>
+        </div>
 
-      <el-tabs v-model="activeTab" class="model-config-tabs">
-        <el-tab-pane label="智能路由" name="auto-route">
-          <AutoRouteTab @error="loadError = true" />
-        </el-tab-pane>
-        <el-tab-pane label="模型支持" name="supported-model">
-          <SupportedModelView />
-        </el-tab-pane>
-      </el-tabs>
+        <AutoRouteTab v-show="activeTab === 'auto-route'" />
+        <SupportedModelView v-show="activeTab === 'supported-model'" />
+      </div>
     </div>
   </ConsoleLayout>
 </template>
@@ -23,33 +36,51 @@ import ConsoleLayout from '../../layout/ConsoleLayout.vue'
 import AutoRouteTab from './AutoRouteTab.vue'
 import SupportedModelView from './SupportedModelView.vue'
 
-const activeTab = ref('auto-route')
-const loadError = ref(false)
+const activeTab = ref<'auto-route' | 'supported-model'>('auto-route')
 </script>
 
 <style scoped>
-.model-config-tabs :deep(.el-tabs__item) {
-  font-weight: 600;
-  font-size: 14px;
+.tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border-subtle);
   padding: 0 20px;
-  height: 44px;
-  line-height: 44px;
-  transition: all var(--transition-fast);
 }
 
-.model-config-tabs :deep(.el-tabs__item.is-active) {
-  font-weight: 700;
-  color: var(--color-primary);
+.tabs-nav {
+  display: flex;
+  gap: 24px;
 }
 
-.model-config-tabs :deep(.el-tabs__active-bar) {
-  height: 3px;
-  border-radius: 2px;
-  background: var(--border-strong);
+.tab-btn {
+  position: relative;
+  height: 46px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 0 2px;
+  cursor: pointer;
+  transition: color var(--transition-fast);
 }
 
-.model-config-tabs :deep(.el-tabs__nav-wrap::after) {
-  height: 1px;
-  background: var(--border-light);
+.tab-btn:hover {
+  color: var(--ink-primary);
+}
+
+.tab-btn.is-active {
+  color: var(--accent);
+}
+
+.tab-btn.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent);
 }
 </style>

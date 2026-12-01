@@ -5,31 +5,33 @@
         <div class="expand-panel__title-wrap">
           <span class="expand-panel__title">模型路由规则</span>
           <span class="expand-panel__provider">{{ providerCode }}</span>
-          <span v-if="!loading" class="expand-table-header__count">{{ routes.length }} 条</span>
+          <span v-if="!loading" class="expand-table-header__count">· {{ routes.length }} 条</span>
         </div>
-        <el-button type="primary" size="small" @click="emit('addRedirect', providerCode)">
+        <el-button size="small" @click="emit('addRedirect', providerCode)">
           <el-icon style="margin-right: 4px"><Plus /></el-icon>添加路由规则
         </el-button>
       </div>
 
       <div class="expand-panel__body">
-        <el-table
-          v-loading="loading"
-          :data="routes"
-          stripe
-          size="small"
-          element-loading-text="加载中..."
-        >
-          <el-table-column prop="aliasName" label="对外模型" min-width="140" />
-          <el-table-column label="匹配类型" min-width="100">
+        <el-table v-loading="loading" :data="routes" size="small" element-loading-text="加载中...">
+          <el-table-column prop="aliasName" label="对外模型别名" min-width="150">
             <template #default="{ row }">
-              <el-tag :type="matchTypeTagType(row.matchType)" size="small" effect="plain">
-                {{ matchTypeLabel(row.matchType) }}
-              </el-tag>
+              <span class="cell-primary mono">{{ row.aliasName }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="targetModel" label="实际模型" min-width="200" />
-          <el-table-column label="状态" min-width="75" align="center">
+          <el-table-column label="匹配类型" width="100">
+            <template #default="{ row }">
+              <span class="status-badge" :class="matchTypeBadgeClass(row.matchType)">
+                {{ matchTypeLabel(row.matchType) }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="targetModel" label="上游实际模型" min-width="200">
+            <template #default="{ row }">
+              <span class="mono">{{ row.targetModel }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="启用" width="76" align="center">
             <template #default="{ row }">
               <el-switch
                 :model-value="row.enabled"
@@ -39,7 +41,7 @@
               />
             </template>
           </el-table-column>
-          <el-table-column label="操作" fixed="right" width="90" align="center">
+          <el-table-column label="操作" fixed="right" width="90" align="right">
             <template #default="{ row }">
               <el-tooltip content="编辑" placement="top">
                 <el-button
@@ -47,7 +49,7 @@
                   aria-label="编辑路由规则"
                   @click="emit('editRedirect', row)"
                 >
-                  <el-icon :size="16"><Edit /></el-icon>
+                  <el-icon :size="15"><Edit /></el-icon>
                 </el-button>
               </el-tooltip>
               <el-tooltip content="删除" placement="top">
@@ -56,7 +58,7 @@
                   aria-label="删除路由规则"
                   @click="emit('deleteRedirect', row)"
                 >
-                  <el-icon :size="16"><Delete /></el-icon>
+                  <el-icon :size="15"><Delete /></el-icon>
                 </el-button>
               </el-tooltip>
             </template>
@@ -65,7 +67,7 @@
           <template #empty>
             <div class="table-empty-state expand-empty-state">
               <strong>暂无路由规则</strong>
-              <p>点击"添加路由规则"为该 Provider 配置模型映射</p>
+              <p>点击右上角“添加路由规则”为该提供商配置模型映射</p>
             </div>
           </template>
         </el-table>
@@ -108,22 +110,20 @@ function matchTypeLabel(matchType?: MatchType): string {
   }
 }
 
-function matchTypeTagType(matchType?: MatchType): '' | 'warning' | 'danger' {
+function matchTypeBadgeClass(matchType?: MatchType): string {
   switch (matchType) {
     case 'GLOB':
-      return 'warning'
+      return 'status-badge--warn'
     case 'REGEX':
-      return 'danger'
+      return 'status-badge--err'
     default:
-      return ''
+      return 'status-badge--info'
   }
 }
 
-/** 内联 Switch 切换启用/禁用（子表不走 confirm，由父组件处理） */
 function handleToggleSwitch(item: ModelRedirectConfigRsp, _newVal: boolean) {
   togglingIds.add(item.id)
   emit('toggleRedirect', item)
-  // 父组件 refreshExpandRow → 组件重渲染 → togglingIds 自然清空
 }
 
 async function loadRoutes(): Promise<void> {
@@ -157,24 +157,20 @@ defineExpose({ refresh })
 
 <style scoped>
 .action-icon-btn {
-  padding: 2px;
+  padding: 4px;
   border: none;
   background: transparent;
-  color: var(--text-secondary);
-  transition: color var(--transition-fast);
+  color: var(--ink-muted);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .action-icon-btn:hover {
-  color: var(--color-primary);
-  background: rgba(var(--color-primary-rgb), 0.06);
-}
-
-.action-icon-btn:focus-visible {
-  box-shadow: 0 0 0 2px rgba(var(--color-primary-rgb), 0.2);
+  color: var(--accent);
+  background: var(--accent-tint);
 }
 
 .action-icon-btn--danger:hover {
-  color: #dc2626;
-  background: rgba(239, 68, 68, 0.08);
+  color: var(--status-err);
+  background: var(--status-err-bg);
 }
 </style>

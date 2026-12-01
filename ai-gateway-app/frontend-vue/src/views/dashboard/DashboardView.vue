@@ -1,191 +1,110 @@
 <template>
   <ConsoleLayout>
-    <div class="dashboard-page">
-      <!-- ====== 顶部：系统状态 + 时间切换 ====== -->
-      <div class="dashboard-header">
-        <div class="dashboard-header__left">
-          <div class="dashboard-header__status">
-            <span
-              class="status-capsule"
-              :class="systemHealthy ? 'status-capsule--up' : 'status-capsule--down'"
-            >
-              <span class="status-capsule__dot" />
-              {{ systemHealthy ? '系统正常' : '系统异常' }}
-            </span>
-          </div>
-        </div>
-        <div class="dashboard-header__right">
-          <el-icon :size="18" class="dashboard-header__notify">
-            <Bell />
-          </el-icon>
-          <div class="period-switcher">
-            <button
-              v-for="opt in periodOptions"
-              :key="opt.value"
-              class="period-switcher__btn"
-              :class="{ 'period-switcher__btn--active': activePeriod === opt.value }"
-              :disabled="loading"
-              @click="switchPeriod(opt.value)"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
-        </div>
-      </div>
+    <div class="console-view">
+      <!-- Top Operational Status & Real-time Telemetry Strip -->
+      <div class="sheet telemetry-strip">
+        <div class="telemetry-items">
+          <span
+            class="status-badge"
+            :class="systemHealthy ? 'status-badge--ok' : 'status-badge--err'"
+          >
+            <span class="status-badge__dot" />
+            {{ systemHealthy ? '网关运行正常' : '网关状态异常' }}
+          </span>
+          <span class="telemetry-divider" />
 
-      <!-- ====== 实时指标卡片条 ====== -->
-      <div class="realtime-metrics-bar">
-        <!-- 实时请求 -->
-        <div class="realtime-metric" :class="{ 'realtime-metric--active': (realtime?.activeRequestCount ?? 0) > 0 }">
-          <div class="realtime-metric__icon" style="background: rgba(16,185,129,0.08); color: #10b981;">
-            <el-icon :size="18"><Odometer /></el-icon>
-            <span v-if="(realtime?.activeRequestCount ?? 0) > 0" class="realtime-metric__pulse" />
-          </div>
-          <div class="realtime-metric__info">
-            <span class="realtime-metric__label">实时请求</span>
+          <div class="telemetry-item">
+            <span class="telemetry-item__lbl">实时并发</span>
             <el-popover
-              placement="bottom"
-              :width="380"
+              placement="bottom-start"
+              :width="340"
               trigger="hover"
               :disabled="(realtime?.activeRequestCount ?? 0) === 0"
             >
               <template #reference>
-                <span class="realtime-metric__value">
+                <span
+                  class="telemetry-item__val num"
+                  :class="{ 'telemetry-item__val--active': (realtime?.activeRequestCount ?? 0) > 0 }"
+                >
                   {{ realtime?.activeRequestCount ?? 0 }}
-                  <span v-if="(realtime?.activeRequestCount ?? 0) > 0" class="realtime-metric__detail">
-                    ({{ realtime?.activeClientCount ?? 0 }} 客户端)
-                  </span>
                 </span>
               </template>
-              <!-- 活跃请求详情弹出框 -->
               <div class="active-requests-popover">
-                <div class="active-requests-popover__header">当前实时请求分布</div>
+                <div class="active-requests-popover__header">
+                  当前活跃请求分布（{{ realtime?.activeClientCount ?? 0 }} 个客户端）
+                </div>
                 <div v-if="realtime?.activeRequestGroups?.length" class="active-requests-popover__list">
                   <div
                     v-for="group in realtime.activeRequestGroups"
                     :key="group.providerCode + group.targetModel"
                     class="active-request-row"
                   >
-                    <span class="active-request-row__provider">{{ group.providerCode }}</span>
-                    <span class="active-request-row__model">{{ group.targetModel }}</span>
-                    <span class="active-request-row__count">{{ group.count }}</span>
+                    <span class="active-request-row__provider mono">{{ group.providerCode }}</span>
+                    <span class="active-request-row__model mono">{{ group.targetModel }}</span>
+                    <span class="active-request-row__count num">{{ group.count }}</span>
                   </div>
                 </div>
                 <div v-else class="active-requests-popover__empty">暂无活跃请求</div>
               </div>
             </el-popover>
           </div>
-        </div>
 
-        <!-- RPM -->
-        <div class="realtime-metric">
-          <div class="realtime-metric__icon" style="background: rgba(67,97,238,0.08); color: #4361ee;">
-            <el-icon :size="18"><Histogram /></el-icon>
+          <div class="telemetry-item">
+            <span class="telemetry-item__lbl">RPM</span>
+            <span class="telemetry-item__val num">{{ formatNumber(realtime?.rpm ?? 0) }}</span>
           </div>
-          <div class="realtime-metric__info">
-            <span class="realtime-metric__label">RPM</span>
-            <span class="realtime-metric__value">{{ formatNumber(realtime?.rpm ?? 0) }}</span>
+          <div class="telemetry-item">
+            <span class="telemetry-item__lbl">TPM</span>
+            <span class="telemetry-item__val num">{{ formatTokenCount(realtime?.tpm ?? 0) }}</span>
           </div>
-        </div>
-
-        <!-- TPM -->
-        <div class="realtime-metric">
-          <div class="realtime-metric__icon" style="background: rgba(6,182,212,0.08); color: #06b6d4;">
-            <el-icon :size="18"><TrendCharts /></el-icon>
-          </div>
-          <div class="realtime-metric__info">
-            <span class="realtime-metric__label">TPM</span>
-            <span class="realtime-metric__value">{{ formatTokenCount(realtime?.tpm ?? 0) }}</span>
-          </div>
-        </div>
-
-        <!-- 成功率 -->
-        <div class="realtime-metric">
-          <div class="realtime-metric__icon" style="background: rgba(16,185,129,0.08); color: #10b981;">
-            <el-icon :size="18"><CircleCheck /></el-icon>
-          </div>
-          <div class="realtime-metric__info">
-            <span class="realtime-metric__label">成功率</span>
-            <span class="realtime-metric__value" :class="(realtime?.successRate ?? 100) >= 99 ? 'text-success' : 'text-warning'">
-              {{ (realtime?.successRate ?? 100).toFixed(1) }}%
+          <div class="telemetry-item">
+            <span class="telemetry-item__lbl">活跃通道</span>
+            <span class="telemetry-item__val num">
+              {{ realtime?.activeProviders ?? 0 }} / {{ formatNumber(stats.providerCount) }}
             </span>
           </div>
-        </div>
-
-        <!-- 活跃通道 -->
-        <div class="realtime-metric">
-          <div class="realtime-metric__icon" style="background: rgba(139,92,246,0.08); color: #8b5cf6;">
-            <el-icon :size="18"><SetUp /></el-icon>
+          <div class="telemetry-item">
+            <span class="telemetry-item__lbl">缓存命中</span>
+            <span class="telemetry-item__val num">{{ formatTokenCount(stats.cacheTokens.current) }}</span>
           </div>
-          <div class="realtime-metric__info">
-            <span class="realtime-metric__label">活跃通道</span>
-            <span class="realtime-metric__value">{{ realtime?.activeProviders ?? 0 }}</span>
+          <div class="telemetry-item">
+            <span class="telemetry-item__lbl">重定向规则</span>
+            <span class="telemetry-item__val num">{{ formatNumber(stats.redirectCount) }}</span>
           </div>
         </div>
 
-        <!-- 缓存命中 -->
-        <div class="realtime-metric">
-          <div class="realtime-metric__icon" style="background: rgba(14,165,233,0.08); color: #0ea5e9;">
-            <el-icon :size="18"><Collection /></el-icon>
-          </div>
-          <div class="realtime-metric__info">
-            <span class="realtime-metric__label">缓存命中</span>
-            <span class="realtime-metric__value">{{ formatTokenCount(stats.cacheTokens.current) }}</span>
-          </div>
-        </div>
-
-        <!-- 提供商 -->
-        <div class="realtime-metric">
-          <div class="realtime-metric__icon" style="background: rgba(99,102,241,0.08); color: #6366f1;">
-            <el-icon :size="18"><OfficeBuilding /></el-icon>
-          </div>
-          <div class="realtime-metric__info">
-            <span class="realtime-metric__label">提供商</span>
-            <span class="realtime-metric__value">{{ formatNumber(stats.providerCount) }}</span>
-          </div>
-        </div>
-
-        <!-- 重定向规则 -->
-        <div class="realtime-metric">
-          <div class="realtime-metric__icon" style="background: rgba(245,158,11,0.08); color: #f59e0b;">
-            <el-icon :size="18"><Switch /></el-icon>
-          </div>
-          <div class="realtime-metric__info">
-            <span class="realtime-metric__label">重定向规则</span>
-            <span class="realtime-metric__value">{{ formatNumber(stats.redirectCount) }}</span>
-          </div>
+        <div class="segmented" role="tablist" aria-label="统计时间范围">
+          <button
+            v-for="opt in periodOptions"
+            :key="opt.value"
+            type="button"
+            class="segmented__item"
+            :class="{ 'is-active': activePeriod === opt.value }"
+            :disabled="loading"
+            @click="switchPeriod(opt.value)"
+          >
+            {{ opt.label }}
+          </button>
         </div>
       </div>
 
-      <!-- ====== 核心 KPI 卡片（第一行：5张核心指标） ====== -->
-      <div class="overview-section">
-        <div class="section-label">核心指标</div>
-        <div v-loading="loading" class="overview-grid overview-grid--primary">
-          <div
-            v-for="card in primaryCards"
-            :key="card.key"
-            class="overview-card overview-card--primary"
-            :style="{ '--card-accent': card.accent, '--card-accent-bg': card.accentBg }"
-          >
-            <div class="overview-card__deco" />
-            <div class="overview-card__top">
-              <div class="overview-card__icon-wrap">
-                <el-icon :size="20" :color="card.accent">
-                  <component :is="card.icon" />
-                </el-icon>
-              </div>
-              <span
-                v-if="!card.hideTrend"
-                class="overview-card__trend"
-                :class="trendClass(card.metric.changePercent)"
-              >
-                {{ trendText(card.metric.changePercent) }}
-              </span>
-            </div>
-            <div class="overview-card__value">{{ card.displayValue }}</div>
-            <div class="overview-card__sub">{{ card.subLabel }}</div>
-            <!-- 迷你趋势条 -->
-            <div v-if="card.sparklineData && card.sparklineData.length > 1" class="sparkline">
+      <!-- Unified 5-KPI Horizontal Strip -->
+      <div v-loading="loading" class="sheet kpi-strip">
+        <div v-for="card in primaryCards" :key="card.key" class="kpi-cell">
+          <div class="kpi-cell__top">
+            <span class="kpi-cell__label">{{ card.label }}</span>
+            <span
+              v-if="!card.hideTrend"
+              class="kpi-cell__delta"
+              :class="trendClass(card.metric.changePercent)"
+            >
+              {{ trendText(card.metric.changePercent) }}
+            </span>
+          </div>
+          <div class="kpi-cell__value num">{{ card.displayValue }}</div>
+          <div class="kpi-cell__foot">
+            <span class="kpi-cell__prev num">{{ card.subLabel }}</span>
+            <div v-if="card.sparklineData && card.sparklineData.length > 1" class="kpi-spark">
               <v-chart
                 class="sparkline-chart"
                 :option="buildSparklineOption(card.sparklineData, card.accent)"
@@ -196,17 +115,17 @@
         </div>
       </div>
 
-      <!-- ====== 图表区：2x2 网格 ====== -->
-      <div class="charts-section">
-        <!-- 请求量趋势 -->
-        <div class="chart-card">
-          <div class="chart-card__header">
-            <div class="chart-card__title">
-              <el-icon :size="16"><TrendCharts /></el-icon>
-              <span>请求量趋势</span>
+      <!-- 2x2 Charts Grid -->
+      <div class="grid-2">
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">请求量与成功率</span>
+            <div class="panel-head__meta">
+              <span class="legend-dot"><i style="background: #1d4ed8" />请求数</span>
+              <span class="legend-dot"><i style="background: #059669" />成功率</span>
             </div>
           </div>
-          <div class="chart-card__body">
+          <div class="chart-wrap">
             <v-chart
               v-if="trend && trend.labels.length"
               class="chart-instance"
@@ -217,15 +136,15 @@
           </div>
         </div>
 
-        <!-- Token / 费用趋势 -->
-        <div class="chart-card">
-          <div class="chart-card__header">
-            <div class="chart-card__title">
-              <el-icon :size="16"><Coin /></el-icon>
-              <span>Token & 费用趋势</span>
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">Token 消耗与费用</span>
+            <div class="panel-head__meta">
+              <span class="legend-dot"><i style="background: #1e293b" />Token</span>
+              <span class="legend-dot"><i style="background: #d97706" />费用 (USD)</span>
             </div>
           </div>
-          <div class="chart-card__body">
+          <div class="chart-wrap">
             <v-chart
               v-if="trend && trend.labels.length"
               class="chart-instance"
@@ -236,15 +155,14 @@
           </div>
         </div>
 
-        <!-- 提供商调用分布 -->
-        <div class="chart-card">
-          <div class="chart-card__header">
-            <div class="chart-card__title">
-              <el-icon :size="16"><OfficeBuilding /></el-icon>
-              <span>提供商调用分布</span>
-            </div>
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">提供商调用分布</span>
+            <span class="panel-head__meta num">
+              共 {{ formatNumber(totalDistCalls) }} 次调用
+            </span>
           </div>
-          <div class="chart-card__body">
+          <div class="chart-wrap">
             <v-chart
               v-if="providerDist && providerDist.items.length"
               class="chart-instance"
@@ -255,15 +173,12 @@
           </div>
         </div>
 
-        <!-- 缓存命中率趋势 -->
-        <div class="chart-card">
-          <div class="chart-card__header">
-            <div class="chart-card__title">
-              <el-icon :size="16"><Lightning /></el-icon>
-              <span>缓存命中率趋势</span>
-            </div>
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">Prompt 缓存命中率</span>
+            <span class="panel-head__meta num">均值 {{ avgCacheHitRate }}%</span>
           </div>
-          <div class="chart-card__body">
+          <div class="chart-wrap">
             <v-chart
               v-if="trend && trend.labels.length"
               class="chart-instance"
@@ -275,147 +190,128 @@
         </div>
       </div>
 
-      <!-- ====== 底部：双列表格区 ====== -->
-      <div class="tables-section">
-        <!-- 左侧：模型调用排行 -->
-        <div class="table-module">
-          <div class="table-module__header">
-            <div class="table-module__title">
-              <el-icon :size="16"><TrendCharts /></el-icon>
-              <span>模型调用排行</span>
-            </div>
+      <!-- Dual Bottom Tables -->
+      <div class="grid-2">
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">模型调用排行</span>
+            <span class="panel-head__meta">按调用次数降序</span>
           </div>
-          <div class="table-module__body">
-            <el-table :data="modelRank" size="default" class="dashboard-table" :show-header="true">
-              <el-table-column label="#" width="52" align="center">
-                <template #default="{ row }">
-                  <span class="rank-badge" :class="rankClass(row.rank)">{{ row.rank }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column
-                prop="modelName"
-                label="请求模型"
-                min-width="120"
-                show-overflow-tooltip
-                align="center"
-              />
-              <el-table-column
-                prop="targetModel"
-                label="目标模型"
-                min-width="120"
-                show-overflow-tooltip
-                align="center"
-              />
-              <el-table-column prop="callCount" label="调用次数" min-width="90" align="center">
-                <template #default="{ row }">{{ formatNumber(row.callCount) }}</template>
-              </el-table-column>
-              <el-table-column prop="tokenCount" label="Token" min-width="80" align="center">
-                <template #default="{ row }">{{ formatTokenCount(row.tokenCount) }}</template>
-              </el-table-column>
-              <el-table-column label="缓存 Token" min-width="80" align="center">
-                <template #default="{ row }">
-                  <span v-if="row.cachedTokens > 0" class="cache-highlight">
-                    {{ formatTokenCount(row.cachedTokens) }}
-                  </span>
-                  <span v-else class="text-muted">-</span>
-                </template>
-              </el-table-column>
-              <el-table-column prop="cost" label="费用" min-width="72" align="center">
-                <template #default="{ row }">${{ row.cost.toFixed(2) }}</template>
-              </el-table-column>
-            </el-table>
-          </div>
+          <el-table :data="modelRank" class="dashboard-table">
+            <el-table-column prop="modelName" label="请求模型" min-width="130" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="cell-primary mono">{{ row.modelName }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="targetModel" label="目标模型" min-width="130" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="mono" style="color: var(--ink-secondary)">{{ row.targetModel }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="callCount" label="调用次数" width="90" align="right">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.callCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="tokenCount" label="Token" width="84" align="right">
+              <template #default="{ row }">
+                <span class="num">{{ formatTokenCount(row.tokenCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="缓存" width="76" align="right">
+              <template #default="{ row }">
+                <span v-if="row.cachedTokens > 0" class="cache-highlight num">
+                  {{ formatTokenCount(row.cachedTokens) }}
+                </span>
+                <span v-else class="text-muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="cost" label="费用" width="76" align="right">
+              <template #default="{ row }">
+                <span class="num">${{ row.cost.toFixed(2) }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
         </div>
 
-        <!-- 右侧：最近请求 -->
-        <div class="table-module">
-          <div class="table-module__header">
-            <div class="table-module__title">
-              <el-icon :size="16"><Document /></el-icon>
-              <span>最近请求</span>
-            </div>
-            <router-link to="/request-log" class="table-module__link">
+        <div class="sheet">
+          <div class="panel-head">
+            <span class="panel-head__title">最近请求</span>
+            <router-link to="/request-log" class="panel-head__link">
               查看全部
               <el-icon :size="12"><ArrowRight /></el-icon>
             </router-link>
           </div>
-          <div class="table-module__body">
-            <el-table
-              :data="recentRequests"
-              size="default"
-              class="dashboard-table"
-              :show-header="true"
-            >
-              <el-table-column prop="time" label="时间" width="80" align="center" />
-              <el-table-column
-                prop="model"
-                label="模型"
-                min-width="130"
-                show-overflow-tooltip
-                align="center"
-              />
-              <el-table-column
-                prop="provider"
-                label="通道"
-                min-width="90"
-                show-overflow-tooltip
-                align="center"
-              />
-              <el-table-column prop="tokens" label="Token" width="72" align="center">
-                <template #default="{ row }">{{ formatTokenCount(row.tokens) }}</template>
-              </el-table-column>
-              <el-table-column prop="duration" label="耗时" width="72" align="center">
-                <template #default="{ row }">
-                  <span :class="{ 'duration-warn': row.duration > 5000 }">
-                    {{ formatMs(row.duration) }}
-                  </span>
-                </template>
-              </el-table-column>
-              <el-table-column label="状态" width="68" align="center">
-                <template #default="{ row }">
-                  <el-tag
-                    :type="statusTagType(row.status)"
-                    size="small"
-                    class="status-tag"
-                    effect="light"
-                  >
-                    {{ row.status === 'success' ? '成功' : '失败' }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-            </el-table>
-          </div>
+          <el-table :data="recentRequests" class="dashboard-table">
+            <el-table-column prop="time" label="时间" width="82">
+              <template #default="{ row }">
+                <span class="mono" style="color: var(--ink-muted); font-size: 12px">{{ row.time }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="模型 / 通道" min-width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="cell-primary mono">{{ row.model }}</span>
+                <span class="cell-sub">{{ row.provider }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="tokens" label="Token" width="78" align="right">
+              <template #default="{ row }">
+                <span class="num">{{ formatTokenCount(row.tokens) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="duration" label="耗时" width="76" align="right">
+              <template #default="{ row }">
+                <span class="num" :class="{ 'duration-warn': row.duration > 5000 }">
+                  {{ formatMs(row.duration) }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="72" align="right">
+              <template #default="{ row }">
+                <span
+                  class="status-badge"
+                  :class="row.status === 'success' ? 'status-badge--ok' : 'status-badge--err'"
+                >
+                  {{ row.status === 'success' ? '成功' : '失败' }}
+                </span>
+              </template>
+            </el-table-column>
+          </el-table>
         </div>
       </div>
 
-      <!-- ====== 错误分析（可折叠） ====== -->
-      <div v-if="errorSummary && errorSummary.totalErrors > 0" class="error-section">
+      <!-- Collapsible Error Summary -->
+      <div v-if="errorSummary && errorSummary.totalErrors > 0" class="sheet error-section">
         <el-collapse>
           <el-collapse-item>
             <template #title>
               <div class="error-section__title">
-                <el-icon :size="16" color="#ef4444"><Warning /></el-icon>
+                <el-icon :size="16" color="#b91c1c"><Warning /></el-icon>
                 <span>错误分析</span>
-                <el-tag type="danger" size="small" effect="light" class="error-count-tag">
+                <span class="status-badge status-badge--err">
                   {{ errorSummary.totalErrors }} 次错误
-                </el-tag>
+                </span>
               </div>
             </template>
             <div class="error-section__body">
               <div class="error-chart-wrapper">
-                <v-chart
-                  class="error-chart"
-                  :option="errorSummaryOption"
-                  autoresize
-                />
+                <v-chart class="error-chart" :option="errorSummaryOption" autoresize />
               </div>
-              <el-table :data="errorSummary.items" size="small" class="dashboard-table">
-                <el-table-column prop="errorCode" label="错误码" min-width="140" />
+              <el-table :data="errorSummary.items" size="small">
+                <el-table-column prop="errorCode" label="错误码" min-width="140">
+                  <template #default="{ row }">
+                    <span class="mono">{{ row.errorCode }}</span>
+                  </template>
+                </el-table-column>
                 <el-table-column prop="errorCount" label="次数" width="90" align="right">
-                  <template #default="{ row }">{{ formatNumber(row.errorCount) }}</template>
+                  <template #default="{ row }">
+                    <span class="num">{{ formatNumber(row.errorCount) }}</span>
+                  </template>
                 </el-table-column>
                 <el-table-column prop="percent" label="占比" width="90" align="right">
-                  <template #default="{ row }">{{ row.percent.toFixed(1) }}%</template>
+                  <template #default="{ row }">
+                    <span class="num">{{ row.percent.toFixed(1) }}%</span>
+                  </template>
                 </el-table-column>
               </el-table>
             </div>
@@ -429,32 +325,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import {
-  ArrowRight,
-  Bell,
-  CircleCheck,
-  Coin,
-  Collection,
-  Connection,
-  Document,
-  Histogram,
-  Lightning,
-  OfficeBuilding,
-  Odometer,
-  SetUp,
-  Switch,
-  Timer,
-  TrendCharts,
-  Warning,
-} from '@element-plus/icons-vue'
+import { ArrowRight, Warning } from '@element-plus/icons-vue'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
-import { LineChart, BarChart, PieChart } from 'echarts/charts'
+import { BarChart, LineChart, PieChart } from 'echarts/charts'
 import {
-  GridComponent,
-  TooltipComponent,
-  LegendComponent,
   DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
 } from 'echarts/components'
 import VChart from 'vue-echarts'
 import ConsoleLayout from '../../layout/ConsoleLayout.vue'
@@ -479,10 +358,16 @@ import type {
   RecentRequest,
 } from '../../types/dashboard'
 
-// 注册 ECharts 组件
-use([CanvasRenderer, LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent])
-
-// ==================== 状态 ====================
+use([
+  CanvasRenderer,
+  LineChart,
+  BarChart,
+  PieChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  DataZoomComponent,
+])
 
 const activePeriod = ref<DashboardPeriod>('7d')
 const systemHealthy = ref(true)
@@ -508,8 +393,8 @@ const realtime = ref<RealtimeMetrics | null>(null)
 
 const periodOptions: { label: string; value: DashboardPeriod }[] = [
   { label: '今天', value: 'today' },
-  { label: '近7天', value: '7d' },
-  { label: '近30天', value: '30d' },
+  { label: '近 7 天', value: '7d' },
+  { label: '近 30 天', value: '30d' },
 ]
 
 let realtimeTimer: ReturnType<typeof setInterval> | null = null
@@ -528,8 +413,6 @@ function onVisibilityChange() {
   }
 }
 
-// ==================== 格式化 ====================
-
 function formatNumber(n: number): string {
   return n.toLocaleString()
 }
@@ -545,7 +428,7 @@ function formatCost(n: number): string {
 }
 
 function formatMs(ms: number): string {
-  if (ms >= 1000) return (ms / 1000).toFixed(1) + 's'
+  if (ms >= 1000) return (ms / 1000).toFixed(2) + 's'
   return Math.round(ms) + 'ms'
 }
 
@@ -556,43 +439,37 @@ function trendText(pct: number): string {
 }
 
 function trendClass(pct: number): string {
-  if (pct > 0) return 'trend--up'
-  if (pct < 0) return 'trend--down'
-  return 'trend--flat'
+  if (pct > 0) return 'kpi-cell__delta--up'
+  if (pct < 0) return 'kpi-cell__delta--down'
+  return 'kpi-cell__delta--flat'
 }
-
-function rankClass(rank: number): string {
-  if (rank === 1) return 'rank-badge--gold'
-  if (rank === 2) return 'rank-badge--silver'
-  if (rank === 3) return 'rank-badge--bronze'
-  return ''
-}
-
-function statusTagType(status: string): string {
-  return status === 'success' ? 'success' : 'danger'
-}
-
-// ==================== 计算属性 ====================
 
 const periodPrevLabel = computed(() => {
   if (activePeriod.value === 'today') return '昨日'
-  if (activePeriod.value === '7d') return '前7天'
-  return '前30天'
+  if (activePeriod.value === '7d') return '前 7 天'
+  return '前 30 天'
 })
 
+const totalDistCalls = computed(
+  () => providerDist.value?.items.reduce((sum, item) => sum + item.requestCount, 0) ?? 0,
+)
 
+const avgCacheHitRate = computed(() => {
+  const rates = trend.value?.cacheHitRates ?? []
+  if (!rates.length) return '0.0'
+  return (rates.reduce((a, b) => a + b, 0) / rates.length).toFixed(1)
+})
 
 const primaryCards = computed(() => [
   {
     key: 'requests',
-    label: '请求数',
+    label: '请求总数',
     displayValue: formatNumber(stats.requests.current),
     subLabel: `${periodPrevLabel.value} ${formatNumber(stats.requests.previous)}`,
     metric: stats.requests,
-    icon: Connection,
-    accent: '#4361ee',
-    accentBg: 'rgba(67, 97, 238, 0.06)',
+    accent: '#1d4ed8',
     sparklineData: trend.value?.requestCounts ?? [],
+    hideTrend: false,
   },
   {
     key: 'cost',
@@ -600,10 +477,9 @@ const primaryCards = computed(() => [
     displayValue: formatCost(stats.cost.current),
     subLabel: `${periodPrevLabel.value} ${formatCost(stats.cost.previous)}`,
     metric: stats.cost,
-    icon: Coin,
-    accent: '#f59e0b',
-    accentBg: 'rgba(245, 158, 11, 0.06)',
+    accent: '#d97706',
     sparklineData: trend.value?.costs ?? [],
+    hideTrend: false,
   },
   {
     key: 'tokens',
@@ -611,10 +487,9 @@ const primaryCards = computed(() => [
     displayValue: formatTokenCount(stats.tokens.current),
     subLabel: `${periodPrevLabel.value} ${formatTokenCount(stats.tokens.previous)}`,
     metric: stats.tokens,
-    icon: TrendCharts,
-    accent: '#10b981',
-    accentBg: 'rgba(16, 185, 129, 0.06)',
+    accent: '#0f131a',
     sparklineData: trend.value?.tokenCounts ?? [],
+    hideTrend: false,
   },
   {
     key: 'duration',
@@ -622,9 +497,7 @@ const primaryCards = computed(() => [
     displayValue: formatMs(stats.avgResponseMs.current),
     subLabel: `${periodPrevLabel.value} ${formatMs(stats.avgResponseMs.previous)}`,
     metric: stats.avgResponseMs,
-    icon: Timer,
-    accent: '#8b5cf6',
-    accentBg: 'rgba(139, 92, 246, 0.06)',
+    accent: '#0369a1',
     sparklineData: [],
     hideTrend: true,
   },
@@ -634,37 +507,40 @@ const primaryCards = computed(() => [
     displayValue: stats.successRate.current.toFixed(1) + '%',
     subLabel: `${periodPrevLabel.value} ${stats.successRate.previous.toFixed(1)}%`,
     metric: stats.successRate,
-    icon: Lightning,
-    accent: '#06b6d4',
-    accentBg: 'rgba(6, 182, 212, 0.06)',
+    accent: '#059669',
     sparklineData: trend.value?.successRates ?? [],
+    hideTrend: false,
   },
 ])
 
-// ==================== ECharts 配置 ====================
-
 function buildSparklineOption(data: number[], color: string) {
   return {
-    grid: { left: 0, right: 0, top: 2, bottom: 2 },
+    grid: { left: 2, right: 2, top: 2, bottom: 2 },
     xAxis: { type: 'category', show: false, data: data.map((_, i) => i) },
     yAxis: { type: 'value', show: false },
     tooltip: { show: false },
-    series: [{
-      type: 'line',
-      data,
-      smooth: true,
-      symbol: 'none',
-      lineStyle: { width: 2, color },
-      areaStyle: {
-        color: {
-          type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
-          colorStops: [
-            { offset: 0, color: color + '40' },
-            { offset: 1, color: color + '05' },
-          ],
+    series: [
+      {
+        type: 'line',
+        data,
+        smooth: true,
+        symbol: 'none',
+        lineStyle: { width: 1.8, color },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: color + '28' },
+              { offset: 1, color: color + '04' },
+            ],
+          },
         },
       },
-    }],
+    ],
   }
 }
 
@@ -673,20 +549,37 @@ const requestTrendOption = computed(() => {
   const t = trend.value
   return {
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-    legend: { data: ['请求数', '成功率'], bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 11 } },
-    grid: { left: 10, right: 10, top: 30, bottom: 30, containLabel: true },
-    xAxis: { type: 'category', data: t.labels, axisLine: { lineStyle: { color: '#e2e8f0' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+    grid: { left: 12, right: 16, top: 24, bottom: 16, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: t.labels,
+      axisLine: { lineStyle: { color: '#e4e7ec' } },
+      axisTick: { show: false },
+      axisLabel: { color: '#667085', fontSize: 11 },
+    },
     yAxis: [
-      { type: 'value', name: '请求', nameTextStyle: { padding: [0, 0, 0, -20] }, axisLine: { show: false }, splitLine: { lineStyle: { color: '#f1f5f9' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
-      { type: 'value', name: '%', nameTextStyle: { padding: [0, -20, 0, 0] }, min: 0, max: 100, axisLine: { show: false }, splitLine: { show: false }, axisLabel: { color: '#94a3b8', fontSize: 11, formatter: '{value}%' } },
+      {
+        type: 'value',
+        axisLine: { show: false },
+        splitLine: { lineStyle: { color: '#eceef2' } },
+        axisLabel: { color: '#667085', fontSize: 11 },
+      },
+      {
+        type: 'value',
+        min: 0,
+        max: 100,
+        axisLine: { show: false },
+        splitLine: { show: false },
+        axisLabel: { color: '#667085', fontSize: 11, formatter: '{value}%' },
+      },
     ],
     series: [
       {
         name: '请求数',
         type: 'bar',
         data: t.requestCounts,
-        itemStyle: { color: '#4361ee', borderRadius: [4, 4, 0, 0] },
-        barMaxWidth: 24,
+        itemStyle: { color: '#1d4ed8', borderRadius: [3, 3, 0, 0] },
+        barMaxWidth: 22,
       },
       {
         name: '成功率',
@@ -696,8 +589,8 @@ const requestTrendOption = computed(() => {
         smooth: true,
         symbol: 'circle',
         symbolSize: 6,
-        itemStyle: { color: '#10b981' },
-        lineStyle: { width: 2 },
+        itemStyle: { color: '#059669' },
+        lineStyle: { width: 2.2 },
       },
     ],
   }
@@ -708,20 +601,35 @@ const tokenCostTrendOption = computed(() => {
   const t = trend.value
   return {
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
-    legend: { data: ['Token', '费用'], bottom: 0, icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 11 } },
-    grid: { left: 10, right: 10, top: 30, bottom: 30, containLabel: true },
-    xAxis: { type: 'category', data: t.labels, axisLine: { lineStyle: { color: '#e2e8f0' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+    grid: { left: 12, right: 16, top: 24, bottom: 16, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: t.labels,
+      axisLine: { lineStyle: { color: '#e4e7ec' } },
+      axisTick: { show: false },
+      axisLabel: { color: '#667085', fontSize: 11 },
+    },
     yAxis: [
-      { type: 'value', name: 'Token', nameTextStyle: { padding: [0, 0, 0, -20] }, axisLine: { show: false }, splitLine: { lineStyle: { color: '#f1f5f9' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
-      { type: 'value', name: '$', nameTextStyle: { padding: [0, -20, 0, 0] }, axisLine: { show: false }, splitLine: { show: false }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
+      {
+        type: 'value',
+        axisLine: { show: false },
+        splitLine: { lineStyle: { color: '#eceef2' } },
+        axisLabel: { color: '#667085', fontSize: 11 },
+      },
+      {
+        type: 'value',
+        axisLine: { show: false },
+        splitLine: { show: false },
+        axisLabel: { color: '#667085', fontSize: 11, formatter: '${value}' },
+      },
     ],
     series: [
       {
         name: 'Token',
         type: 'bar',
         data: t.tokenCounts,
-        itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] },
-        barMaxWidth: 24,
+        itemStyle: { color: '#1e293b', borderRadius: [3, 3, 0, 0] },
+        barMaxWidth: 22,
       },
       {
         name: '费用',
@@ -731,8 +639,8 @@ const tokenCostTrendOption = computed(() => {
         smooth: true,
         symbol: 'circle',
         symbolSize: 6,
-        itemStyle: { color: '#f59e0b' },
-        lineStyle: { width: 2 },
+        itemStyle: { color: '#d97706' },
+        lineStyle: { width: 2.2 },
       },
     ],
   }
@@ -741,17 +649,25 @@ const tokenCostTrendOption = computed(() => {
 const providerDistOption = computed(() => {
   if (!providerDist.value) return {}
   const items = providerDist.value.items
-  const colors = ['#4361ee', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4', '#ec4899', '#6366f1']
+  const colors = ['#1d4ed8', '#0f131a', '#059669', '#d97706', '#0369a1', '#64748b']
   return {
     tooltip: { trigger: 'item', formatter: '{b}: {c} 次 ({d}%)' },
-    legend: { orient: 'vertical', right: 10, top: 'center', icon: 'circle', itemWidth: 8, itemHeight: 8, textStyle: { fontSize: 11 } },
+    legend: {
+      orient: 'vertical',
+      right: 12,
+      top: 'center',
+      icon: 'roundRect',
+      itemWidth: 9,
+      itemHeight: 9,
+      textStyle: { fontSize: 12, color: '#475467' },
+    },
     series: [
       {
         type: 'pie',
-        radius: ['45%', '70%'],
-        center: ['35%', '50%'],
+        radius: ['52%', '74%'],
+        center: ['32%', '50%'],
         avoidLabelOverlap: false,
-        itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
+        itemStyle: { borderRadius: 4, borderColor: '#ffffff', borderWidth: 2 },
         label: { show: false },
         emphasis: { label: { show: true, fontSize: 13, fontWeight: 'bold' } },
         data: items.map((item, idx) => ({
@@ -768,26 +684,48 @@ const cacheHitRateOption = computed(() => {
   if (!trend.value) return {}
   const t = trend.value
   return {
-    tooltip: { trigger: 'axis', formatter: (params: unknown) => {
-      const p = params as Array<{ name: string; value: number }>
-      return `${p[0].name}<br/>命中率: ${p[0].value.toFixed(1)}%`
-    } },
-    grid: { left: 10, right: 10, top: 20, bottom: 20, containLabel: true },
-    xAxis: { type: 'category', data: t.labels, axisLine: { lineStyle: { color: '#e2e8f0' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
-    yAxis: { type: 'value', min: 0, max: 100, axisLine: { show: false }, splitLine: { lineStyle: { color: '#f1f5f9' } }, axisLabel: { color: '#94a3b8', fontSize: 11, formatter: '{value}%' } },
+    tooltip: {
+      trigger: 'axis',
+      formatter: (params: unknown) => {
+        const p = params as Array<{ name: string; value: number }>
+        return `${p[0].name}<br/>缓存命中率: ${p[0].value.toFixed(1)}%`
+      },
+    },
+    grid: { left: 12, right: 24, top: 20, bottom: 16, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: t.labels,
+      axisLine: { lineStyle: { color: '#e4e7ec' } },
+      axisTick: { show: false },
+      axisLabel: { color: '#667085', fontSize: 11 },
+    },
+    yAxis: {
+      type: 'value',
+      min: 0,
+      max: 100,
+      axisLine: { show: false },
+      splitLine: { lineStyle: { color: '#eceef2' } },
+      axisLabel: { color: '#667085', fontSize: 11, formatter: '{value}%' },
+    },
     series: [
       {
         type: 'line',
         data: t.cacheHitRates,
         smooth: true,
-        symbol: 'none',
-        lineStyle: { width: 2, color: '#06b6d4' },
+        symbol: 'circle',
+        symbolSize: 5,
+        itemStyle: { color: '#1d4ed8' },
+        lineStyle: { width: 2.2, color: '#1d4ed8' },
         areaStyle: {
           color: {
-            type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
             colorStops: [
-              { offset: 0, color: 'rgba(6, 182, 212, 0.25)' },
-              { offset: 1, color: 'rgba(6, 182, 212, 0.02)' },
+              { offset: 0, color: 'rgba(29, 78, 216, 0.16)' },
+              { offset: 1, color: 'rgba(29, 78, 216, 0.01)' },
             ],
           },
         },
@@ -799,12 +737,22 @@ const cacheHitRateOption = computed(() => {
 const errorSummaryOption = computed(() => {
   if (!errorSummary.value) return {}
   const items = errorSummary.value.items
-  const colors = ['#ef4444', '#f59e0b', '#f97316', '#eab308', '#84cc16', '#10b981', '#06b6d4']
+  const colors = ['#b91c1c', '#d97706', '#0369a1', '#475467']
   return {
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
     grid: { left: 10, right: 30, top: 10, bottom: 10, containLabel: true },
-    xAxis: { type: 'value', axisLine: { show: false }, splitLine: { lineStyle: { color: '#f1f5f9' } }, axisLabel: { color: '#94a3b8', fontSize: 11 } },
-    yAxis: { type: 'category', data: [...items].reverse().map(i => i.errorCode), axisLine: { lineStyle: { color: '#e2e8f0' } }, axisLabel: { color: '#64748b', fontSize: 12 } },
+    xAxis: {
+      type: 'value',
+      axisLine: { show: false },
+      splitLine: { lineStyle: { color: '#eceef2' } },
+      axisLabel: { color: '#667085', fontSize: 11 },
+    },
+    yAxis: {
+      type: 'category',
+      data: [...items].reverse().map((i) => i.errorCode),
+      axisLine: { lineStyle: { color: '#e4e7ec' } },
+      axisLabel: { color: '#475467', fontSize: 12 },
+    },
     series: [
       {
         type: 'bar',
@@ -812,14 +760,12 @@ const errorSummaryOption = computed(() => {
           value: item.errorCount,
           itemStyle: { color: colors[idx % colors.length], borderRadius: [0, 4, 4, 0] },
         })),
-        barMaxWidth: 20,
-        label: { show: true, position: 'right', formatter: '{c}', color: '#64748b', fontSize: 11 },
+        barMaxWidth: 18,
+        label: { show: true, position: 'right', formatter: '{c}', color: '#475467', fontSize: 11 },
       },
     ],
   }
 })
-
-// ==================== 数据加载 ====================
 
 async function loadAll() {
   const requestId = ++latestLoadRequestId
@@ -834,9 +780,7 @@ async function loadAll() {
       fetchProviderDistribution(period),
       fetchErrorSummary(period),
     ])
-    if (requestId !== latestLoadRequestId) {
-      return
-    }
+    if (requestId !== latestLoadRequestId) return
     Object.assign(stats, s)
     modelRank.value = rank
     recentRequests.value = recent
@@ -865,17 +809,14 @@ async function loadHealth() {
 
 async function loadRealtime() {
   try {
-    const res = await fetchRealtimeMetrics()
-    realtime.value = res
+    realtime.value = await fetchRealtimeMetrics()
   } catch {
-    // 静默失败，实时指标非关键
+    // 静默失败
   }
 }
 
 function switchPeriod(p: DashboardPeriod) {
-  if (activePeriod.value === p || loading.value) {
-    return
-  }
+  if (activePeriod.value === p || loading.value) return
   activePeriod.value = p
   loadAll()
 }
@@ -889,125 +830,263 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (realtimeTimer) {
-    clearInterval(realtimeTimer)
-  }
+  if (realtimeTimer) clearInterval(realtimeTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 
 <style scoped>
-/* 缓存 Token 高亮 */
+.telemetry-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 12px 18px;
+}
+
+.telemetry-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+
+.telemetry-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-subtle);
+}
+
+.telemetry-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.telemetry-item__lbl {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.telemetry-item__val {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.telemetry-item__val--active {
+  color: var(--accent);
+  cursor: pointer;
+  border-bottom: 1px dashed var(--accent);
+}
+
+/* Unified 5-KPI Horizontal Strip */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  overflow: hidden;
+}
+
+.kpi-cell {
+  padding: 18px 20px;
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: background-color var(--transition-fast);
+}
+
+.kpi-cell:last-child {
+  border-right: none;
+}
+
+.kpi-cell:hover {
+  background: var(--bg-subtle);
+}
+
+.kpi-cell__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kpi-cell__label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.kpi-cell__delta {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.kpi-cell__delta--up {
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+}
+
+.kpi-cell__delta--down {
+  background: var(--status-err-bg);
+  color: var(--status-err);
+}
+
+.kpi-cell__delta--flat {
+  background: var(--bg-inset);
+  color: var(--ink-muted);
+}
+
+.kpi-cell__value {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--ink-primary);
+}
+
+.kpi-cell__foot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.kpi-cell__prev {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.kpi-spark {
+  width: 82px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+.sparkline-chart {
+  width: 100%;
+  height: 100%;
+}
+
+/* 2x2 Grids */
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.grid-2 > * {
+  min-width: 0;
+}
+
+.legend-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-dot i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.chart-wrap {
+  padding: 12px 16px 14px;
+  height: 244px;
+}
+
+.chart-instance {
+  width: 100%;
+  height: 100%;
+}
+
+.chart-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.dashboard-table {
+  width: 100%;
+}
+
 .cache-highlight {
-  color: #0d9488;
+  color: var(--accent);
   font-weight: 600;
 }
 
-/* 次要文本 */
 .text-muted {
-  color: var(--text-placeholder);
+  color: var(--ink-muted);
 }
 
-.text-success {
-  color: #059669;
+.duration-warn {
+  color: var(--status-err);
+  font-weight: 600;
 }
 
-.text-warning {
-  color: #d97706;
-}
-
-/* 活跃请求弹出框 — 更精致 */
+/* Active Requests Popover */
 .active-requests-popover__header {
   font-size: 13px;
   font-weight: 700;
-  color: var(--text-primary);
-  margin-bottom: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border-light);
-  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .active-requests-popover__list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .active-request-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  padding: 6px 0;
-  transition: background var(--transition-fast);
-  border-radius: 6px;
-  padding: 6px 8px;
-  margin: 0 -8px;
-}
-
-.active-request-row:hover {
-  background: var(--gray-50);
+  padding: 5px 0;
+  font-size: 12.5px;
 }
 
 .active-request-row__provider {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-primary);
-  background: rgba(79, 70, 229, 0.08);
-  padding: 3px 10px;
-  border-radius: 6px;
-  min-width: 60px;
-  text-align: center;
+  font-weight: 600;
+  color: var(--ink-primary);
 }
 
 .active-request-row__model {
   flex: 1;
-  font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
 }
 
 .active-request-row__count {
-  font-size: 13px;
-  font-weight: 800;
-  color: #059669;
-  min-width: 24px;
-  text-align: right;
+  font-weight: 700;
+  color: var(--accent);
 }
 
 .active-requests-popover__empty {
-  font-size: 12px;
-  color: var(--text-placeholder);
+  font-size: 12.5px;
+  color: var(--ink-muted);
   text-align: center;
-  padding: 12px 0;
-  font-weight: 500;
+  padding: 10px 0;
 }
 
-/* 图表区特有 */
-.chart-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 260px;
-  color: var(--text-placeholder);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-/* 错误分析 */
+/* Error Summary */
 .error-section {
-  background: var(--bg-card);
-  border: 1px solid var(--border-light);
-  border-radius: 16px;
-  box-shadow: var(--shadow-card);
   overflow: hidden;
-  transition: box-shadow var(--transition-normal);
-}
-
-.error-section:hover {
-  box-shadow: var(--shadow-card-hover);
 }
 
 .error-section :deep(.el-collapse) {
@@ -1015,13 +1094,10 @@ onUnmounted(() => {
 }
 
 .error-section :deep(.el-collapse-item__header) {
-  padding: 16px 22px;
-  border-bottom: 1px solid var(--border-light);
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-primary);
-  background: linear-gradient(180deg, var(--bg-card) 0%, var(--gray-50) 100%);
-  letter-spacing: -0.01em;
+  padding: 0 20px;
+  height: 50px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
 .error-section :deep(.el-collapse-item__wrap) {
@@ -1036,22 +1112,16 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.error-count-tag {
-  margin-left: 8px;
+  font-size: 14px;
   font-weight: 700;
+  color: var(--ink-primary);
 }
 
 .error-section__body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 20px;
-  padding: 20px 22px;
-}
-
-.error-chart-wrapper {
-  min-height: 200px;
+  padding: 18px 20px;
 }
 
 .error-chart {
@@ -1059,60 +1129,35 @@ onUnmounted(() => {
   height: 200px;
 }
 
-/* 响应式 */
-@media (max-width: 1400px) {
-  .realtime-metrics-bar {
-    grid-template-columns: repeat(4, 1fr);
+@media (max-width: 1180px) {
+  .kpi-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .kpi-cell {
+    border-bottom: 1px solid var(--border-subtle);
   }
 }
 
-@media (max-width: 1280px) {
-  .charts-section {
-    grid-template-columns: 1fr;
-  }
-
+@media (max-width: 960px) {
+  .grid-2,
   .error-section__body {
     grid-template-columns: 1fr;
   }
-
-  .tables-section {
-    grid-template-columns: 1fr;
-  }
 }
 
-@media (max-width: 1024px) {
-  .overview-grid--primary {
-    grid-template-columns: repeat(3, 1fr);
+@media (max-width: 640px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .overview-grid--secondary {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-
-@media (max-width: 768px) {
-  .dashboard-header {
-    flex-direction: column;
-    align-items: stretch;
+  .kpi-cell:nth-child(2n) {
+    border-right: none;
   }
 
-  .dashboard-header__left {
-    flex-wrap: wrap;
-  }
-
-  .realtime-metrics-bar {
-    grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
-    padding: 14px;
-  }
-
-  .overview-grid--primary,
-  .overview-grid--secondary {
-    grid-template-columns: repeat(2, 1fr);
-  }
-
-  .error-section__body {
-    padding: 16px;
+  .kpi-cell:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    border-right: none;
   }
 }
 </style>
