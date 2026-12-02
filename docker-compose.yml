@@ -32,6 +32,9 @@ services:
       - JAVA_OPTS=${JAVA_OPTS:--Xms256m -Xmx512m}
       # Spring Profile
       - SPRING_PROFILES_ACTIVE=${SPRING_PROFILES_ACTIVE:-docker}
+    dns:
+      - 8.8.8.8
+      - 114.114.114.114
     networks:
       - ai-gateway-net
     healthcheck:
