@@ -24,9 +24,13 @@ public interface IProviderConfigService {
     void update(ProviderConfigUpdateReq req);
 
     /**
-     * 删除提供商配置
+     * 物理删除提供商配置及其全部 API Key。
+     *
+     * @param id            提供商配置主键
+     * @param cascadeRoutes 为 true 时一并物理删除引用该提供商的路由规则与 Auto 路由候选；
+     *                      为 false 时若存在引用则抛出 CONFIG_CONFLICT
      */
-    void delete(Long id);
+    void delete(Long id, boolean cascadeRoutes);
 
     /**
      * 切换提供商配置启用/禁用状态

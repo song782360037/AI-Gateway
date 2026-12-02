@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Mono;
@@ -77,9 +78,10 @@ public class ProviderConfigController {
      * @param id 提供商配置主键
      */
     @PostMapping("/delete/{id}")
-    public Mono<R<Void>> delete(@PathVariable Long id) {
-        // 阻塞型删除操作统一切线程执行。
-        return Mono.fromRunnable(() -> providerConfigService.delete(id))
+    public Mono<R<Void>> delete(@PathVariable Long id,
+                                @RequestParam(value = "cascadeRoutes", defaultValue = "true") boolean cascadeRoutes) {
+        // 阻塞型删除操作统一切线程执行。默认级联删除该提供商下的路由规则与 Auto 路由候选。
+        return Mono.fromRunnable(() -> providerConfigService.delete(id, cascadeRoutes))
                 .subscribeOn(Schedulers.boundedElastic())
                 .thenReturn(R.ok());
     }

@@ -141,6 +141,13 @@ public interface AutoRouteCandidateMapper {
             """)
     int softDeleteByConfigId(AutoRouteCandidateDO record);
 
+    /** 物理删除引用指定提供商的全部 Auto 路由候选（随提供商级联删除）。 */
+    @Delete("""
+            DELETE FROM auto_route_candidate
+            WHERE provider_code = #{providerCode}
+            """)
+    int deleteByProviderCode(@Param("providerCode") String providerCode);
+
     @Select("""
             SELECT id, config_id, provider_code, target_model, priority, weight,
                    supports_vision, supports_tools, supports_tool_choice_required, supports_reasoning,

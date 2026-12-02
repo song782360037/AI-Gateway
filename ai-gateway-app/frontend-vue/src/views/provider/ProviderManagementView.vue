@@ -213,7 +213,7 @@
                 <el-button
                   class="action-icon-btn action-icon-btn--danger"
                   aria-label="删除提供商"
-                  @click="removeProvider(row.id)"
+                  @click="removeProvider(row)"
                 >
                   <el-icon :size="16"><Delete /></el-icon>
                 </el-button>
@@ -510,12 +510,28 @@ async function submitProviderForm(payload: ProviderConfigAddReq | ProviderConfig
   }
 }
 
-async function removeProvider(id: number) {
+async function removeProvider(row: ProviderConfigRsp) {
+  // 物理删除：提供商及其 API Key 会被永久删除；默认级联删除该提供商下的路由规则与 Auto 路由候选
+  const ruleCount = redirectCountMap.value[row.id]
+  const rulesText =
+    ruleCount === undefined
+      ? '其下的路由规则'
+      : `其下的 ${ruleCount} 条路由规则`
+  const message =
+    `将永久删除提供商「${row.displayName || row.providerCode}」及其全部 API Key` +
+    (ruleCount === 0
+      ? '，该操作不可恢复，是否继续？'
+      : `，并一并删除${rulesText}与 Auto 路由候选。该操作不可恢复，是否继续？`)
   try {
-    await ElMessageBox.confirm('删除后将不可恢复，是否继续？', '删除提供商', { type: 'warning' })
-    await deleteProvider(id)
+    await ElMessageBox.confirm(message, '删除提供商', {
+      type: 'warning',
+      confirmButtonText: '永久删除',
+      confirmButtonClass: 'el-button--danger',
+    })
+    await deleteProvider(row.id, true)
     ElMessage.success('提供商删除成功')
     await loadProviders()
+    prefetchRedirectCounts().catch(() => {})
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
   }

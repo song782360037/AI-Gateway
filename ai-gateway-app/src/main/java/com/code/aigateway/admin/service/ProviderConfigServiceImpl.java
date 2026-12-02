@@ -1,6 +1,7 @@
 package com.code.aigateway.admin.service;
 
 import com.code.aigateway.admin.mapper.AutoRouteCandidateMapper;
+import com.code.aigateway.admin.mapper.ModelRedirectConfigMapper;
 import com.code.aigateway.admin.mapper.ProviderApiKeyMapper;
 import com.code.aigateway.admin.mapper.ProviderConfigMapper;
 import com.code.aigateway.admin.model.dataobject.ProviderApiKeyDO;
@@ -40,6 +41,7 @@ import java.util.stream.Collectors;
 public class ProviderConfigServiceImpl implements IProviderConfigService {
 
     private final ProviderConfigMapper providerConfigMapper;
+    private final ModelRedirectConfigMapper modelRedirectConfigMapper;
     private final ProviderApiKeyMapper providerApiKeyMapper;
     private final AutoRouteCandidateMapper autoRouteCandidateMapper;
     private final RuntimeConfigRefreshService runtimeConfigRefreshService;
@@ -118,26 +120,38 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
     }
 
     @Override
-    public void delete(Long id) {
+    public void delete(Long id, boolean cascadeRoutes) {
         ProviderConfigDO existing = providerConfigMapper.selectById(id);
         if (existing == null) {
             throw new BizException("CONFIG_NOT_FOUND", "提供商配置不存在，id: " + id);
         }
+        String providerCode = existing.getProviderCode();
 
-        // 删除前校验是否存在引用此 provider 的启用中重定向规则或 Auto 路由候选
-        int redirectCount = providerConfigMapper.existsEnabledRedirectByProviderCode(existing.getProviderCode());
-        if (redirectCount > 0) {
-            throw new BizException("CONFIG_CONFLICT",
-                    "当前提供商仍被 " + redirectCount + " 条启用中的重定向规则引用，请先停用或删除关联规则");
+        if (!cascadeRoutes) {
+            // 未选择级联时保留原有保护：存在引用则拒绝删除
+            int redirectCount = providerConfigMapper.existsEnabledRedirectByProviderCode(providerCode);
+            if (redirectCount > 0) {
+                throw new BizException("CONFIG_CONFLICT",
+                        "当前提供商仍被 " + redirectCount + " 条启用中的重定向规则引用，请先停用或删除关联规则，或选择级联删除");
+            }
+            validateNoEnabledAutoRouteCandidateReference(providerCode);
         }
-        validateNoEnabledAutoRouteCandidateReference(existing.getProviderCode());
 
+        // 物理删除：提供商、其全部 API Key，以及（级联时）引用它的路由规则与 Auto 路由候选，在同一事务内完成
         transactionTemplate.executeWithoutResult(status -> {
-            int rows = providerConfigMapper.softDeleteById(id);
-            if (rows <= 0) {
+            int providers = providerConfigMapper.hardDeleteById(id);
+            if (providers <= 0) {
                 throw new BizException("DB_ERROR", "删除提供商配置失败，id: " + id);
             }
-            log.info("[提供商配置] 删除成功，id: {}，providerCode: {}", id, existing.getProviderCode());
+            int keys = providerApiKeyMapper.deleteByProviderCode(providerCode);
+            int redirects = 0;
+            int autoCandidates = 0;
+            if (cascadeRoutes) {
+                redirects = modelRedirectConfigMapper.deleteByProviderCode(providerCode);
+                autoCandidates = autoRouteCandidateMapper.deleteByProviderCode(providerCode);
+            }
+            log.info("[提供商配置] 物理删除成功，id: {}，providerCode: {}，级联路由: {}，apiKeys: {}，redirectRules: {}，autoRouteCandidates: {}",
+                    id, providerCode, cascadeRoutes, keys, redirects, autoCandidates);
         });
 
         // 删除成功后必须刷新运行时快照，避免已删除配置继续参与路由。

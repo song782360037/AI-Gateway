@@ -82,6 +82,13 @@ public interface ModelRedirectConfigMapper {
             """)
     int softDeleteById(@Param("id") Long id);
 
+    /** 物理删除引用指定提供商的全部路由规则（随提供商级联删除，含已软删的规则）。 */
+    @Delete("""
+            DELETE FROM model_redirect_config
+            WHERE provider_code = #{providerCode}
+            """)
+    int deleteByProviderCode(@Param("providerCode") String providerCode);
+
     /**
      * 分页查询重定向配置，支持多条件动态筛选。
      */

@@ -129,6 +129,13 @@ public interface ProviderApiKeyMapper {
             """)
     int softDeleteById(@Param("id") Long id);
 
+    /** 物理删除指定提供商下的全部 Key（随提供商级联删除）。 */
+    @Delete("""
+            DELETE FROM provider_api_key
+            WHERE provider_code = #{providerCode}
+            """)
+    int deleteByProviderCode(@Param("providerCode") String providerCode);
+
     /**
      * 批量统计指定提供商下启用的 Key 数量（避免 N+1 查询）
      */

@@ -25,8 +25,12 @@ export function updateProvider(data: ProviderConfigUpdateReq) {
   return request.post<ProviderConfigUpdateReq, void>('/admin/provider-config/update', data)
 }
 
-export function deleteProvider(id: number) {
-  return request.post<never, void>(`/admin/provider-config/delete/${id}`)
+/**
+ * 物理删除提供商及其 API Key。
+ * @param cascadeRoutes 为 true（默认）时一并删除该提供商下的路由规则与 Auto 路由候选
+ */
+export function deleteProvider(id: number, cascadeRoutes = true) {
+  return request.post<never, void>(`/admin/provider-config/delete/${id}?cascadeRoutes=${cascadeRoutes}`)
 }
 
 export function toggleProvider(id: number, versionNo: number) {

@@ -127,10 +127,22 @@ class ProviderConfigControllerTest {
 
     @Test
     void delete_success() {
-        Mockito.doNothing().when(providerConfigService).delete(1L);
+        Mockito.doNothing().when(providerConfigService).delete(1L, true);
 
         webTestClient.post()
                 .uri("/admin/provider-config/delete/1")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.success").isEqualTo(true);
+    }
+
+    @Test
+    void delete_withoutCascade_passesFlagToService() {
+        Mockito.doNothing().when(providerConfigService).delete(1L, false);
+
+        webTestClient.post()
+                .uri("/admin/provider-config/delete/1?cascadeRoutes=false")
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()

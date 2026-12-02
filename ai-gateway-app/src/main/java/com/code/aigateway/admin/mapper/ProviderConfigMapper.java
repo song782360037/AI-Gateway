@@ -106,15 +106,15 @@ public interface ProviderConfigMapper {
     int updateById(ProviderConfigDO record);
 
     /**
-     * 逻辑删除配置，保留历史数据以便审计和回滚。
+     * 物理删除配置。
+     * <p>provider_code 上有 (provider_code, deleted) 唯一键，软删除会让同名编码无法二次删除，
+     * 且系统没有回收站入口，因此改为物理删除；历史请求日志只保存 provider_code 字符串，不受影响。</p>
      */
-    @Update("""
-            UPDATE provider_config
-            SET deleted = 1
+    @Delete("""
+            DELETE FROM provider_config
             WHERE id = #{id}
-              AND deleted = 0
             """)
-    int softDeleteById(@Param("id") Long id);
+    int hardDeleteById(@Param("id") Long id);
 
     /**
      * 仅更新启用状态（乐观锁），用于快速切换提供商开关。

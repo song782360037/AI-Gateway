@@ -111,6 +111,7 @@ Vue 3 + TypeScript + Pinia + Element Plus 前端（`frontend-vue/`），Maven �
 - 登录/初始化：`/admin/login`、`/admin/logout`、`/admin/bootstrap/status`、`/admin/bootstrap/setup`
 - 仪表盘：请求量、Token、成本、RPM/TPM、模型排行、最近请求、缓存 Token
 - Provider 配置管理：Provider CRUD、启用/禁用、连通性测试、排序、支持协议
+  - 删除 Provider 是**物理删除**（`provider_config.provider_code` 上有 `(provider_code, deleted)` 唯一键，软删会让同名编码无法二次删除），默认级联物理删除其 API Key、`model_redirect_config` 关联规则和 `auto_route_candidate` 关联候选；接口参数 `cascadeRoutes=false` 时保留"有引用则拒绝"的旧保护
 - 模型配置：智能路由、候选评分、模型支持管理
 - API Key 管理：生成、状态、过期、每日额度、RPM、小时限额、累计额度
 - 请求日志：链路追踪、重试/Failover/限流/错误详情

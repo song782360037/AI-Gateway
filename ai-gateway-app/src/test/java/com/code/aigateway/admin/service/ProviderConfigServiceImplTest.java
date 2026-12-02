@@ -1,6 +1,7 @@
 package com.code.aigateway.admin.service;
 
 import com.code.aigateway.admin.mapper.AutoRouteCandidateMapper;
+import com.code.aigateway.admin.mapper.ModelRedirectConfigMapper;
 import com.code.aigateway.admin.mapper.ProviderApiKeyMapper;
 import com.code.aigateway.admin.mapper.ProviderConfigMapper;
 import com.code.aigateway.admin.model.dataobject.ProviderConfigDO;
@@ -38,6 +39,7 @@ class ProviderConfigServiceImplTest {
 
     private ProviderConfigMapper providerConfigMapper;
     private AutoRouteCandidateMapper autoRouteCandidateMapper;
+    private ModelRedirectConfigMapper modelRedirectConfigMapper;
     private ProviderApiKeyMapper providerApiKeyMapper;
     private RuntimeConfigRefreshService runtimeConfigRefreshService;
     private TransactionTemplate transactionTemplate;
@@ -48,6 +50,7 @@ class ProviderConfigServiceImplTest {
         providerConfigMapper = Mockito.mock(ProviderConfigMapper.class);
         autoRouteCandidateMapper = Mockito.mock(AutoRouteCandidateMapper.class);
         providerApiKeyMapper = Mockito.mock(ProviderApiKeyMapper.class);
+        modelRedirectConfigMapper = Mockito.mock(ModelRedirectConfigMapper.class);
         runtimeConfigRefreshService = Mockito.mock(RuntimeConfigRefreshService.class);
 
         // 构造真实 TransactionTemplate，让 callback 直接执行（不走真实事务）
@@ -57,7 +60,7 @@ class ProviderConfigServiceImplTest {
         transactionTemplate = new TransactionTemplate(txManager);
 
         service = new ProviderConfigServiceImpl(
-                providerConfigMapper, providerApiKeyMapper, autoRouteCandidateMapper,
+                providerConfigMapper, modelRedirectConfigMapper, providerApiKeyMapper, autoRouteCandidateMapper,
                 runtimeConfigRefreshService, transactionTemplate, Mockito.mock(ApiKeyEncryptor.class));
     }
 
@@ -237,6 +240,68 @@ class ProviderConfigServiceImplTest {
             when(providerConfigMapper.selectById(1L)).thenReturn(existing);
 
             assertThrows(BizException.class, () -> service.update(req));
+        }
+    }
+
+    // ==================== delete ====================
+
+    @Nested
+    @DisplayName("delete - 物理删除")
+    class Delete {
+
+        @Test
+        @DisplayName("级联删除：提供商、API Key、路由规则、Auto 候选一并物理删除，并刷新运行时快照")
+        void delete_cascade_removesProviderKeysRulesAndCandidatesThenReloads() {
+            ProviderConfigDO existing = buildExistingDO();
+            when(providerConfigMapper.selectById(1L)).thenReturn(existing);
+            when(providerConfigMapper.hardDeleteById(1L)).thenReturn(1);
+            when(providerApiKeyMapper.deleteByProviderCode("test-provider")).thenReturn(2);
+            when(modelRedirectConfigMapper.deleteByProviderCode("test-provider")).thenReturn(3);
+            when(autoRouteCandidateMapper.deleteByProviderCode("test-provider")).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+
+            service.delete(1L, true);
+
+            verify(providerConfigMapper).hardDeleteById(1L);
+            verify(providerApiKeyMapper).deleteByProviderCode("test-provider");
+            verify(modelRedirectConfigMapper).deleteByProviderCode("test-provider");
+            verify(autoRouteCandidateMapper).deleteByProviderCode("test-provider");
+            verify(runtimeConfigRefreshService).reloadFromDb(any());
+        }
+
+        @Test
+        @DisplayName("非级联：存在启用中的路由规则时拒绝删除")
+        void delete_withoutCascade_rejectsWhenRedirectRulesExist() {
+            ProviderConfigDO existing = buildExistingDO();
+            when(providerConfigMapper.selectById(1L)).thenReturn(existing);
+            when(providerConfigMapper.existsEnabledRedirectByProviderCode("test-provider")).thenReturn(2);
+
+            assertThrows(BizException.class, () -> service.delete(1L, false));
+
+            verify(providerConfigMapper, Mockito.never()).hardDeleteById(Mockito.anyLong());
+        }
+
+        @Test
+        @DisplayName("非级联且无引用：只删除提供商与其 Key，不触碰路由规则")
+        void delete_withoutCascade_deletesOnlyProviderAndKeys() {
+            ProviderConfigDO existing = buildExistingDO();
+            when(providerConfigMapper.selectById(1L)).thenReturn(existing);
+            when(providerConfigMapper.hardDeleteById(1L)).thenReturn(1);
+            when(providerApiKeyMapper.deleteByProviderCode("test-provider")).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+
+            service.delete(1L, false);
+
+            verify(providerApiKeyMapper).deleteByProviderCode("test-provider");
+            verify(modelRedirectConfigMapper, Mockito.never()).deleteByProviderCode(Mockito.anyString());
+        }
+
+        @Test
+        @DisplayName("提供商不存在：抛出 CONFIG_NOT_FOUND")
+        void delete_notFound() {
+            when(providerConfigMapper.selectById(404L)).thenReturn(null);
+
+            assertThrows(BizException.class, () -> service.delete(404L, true));
         }
     }
 
