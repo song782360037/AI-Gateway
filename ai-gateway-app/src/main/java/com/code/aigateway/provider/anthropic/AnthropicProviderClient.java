@@ -5,6 +5,7 @@ import com.code.aigateway.core.capability.ReasoningSemanticMapper;
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.core.resilience.CircuitBreakerManager;
+import com.code.aigateway.core.stats.RequestStatsContext;
 import com.code.aigateway.sdk.model.UnifiedMessage;
 import com.code.aigateway.sdk.model.UnifiedOutput;
 import com.code.aigateway.sdk.model.UnifiedPart;
@@ -35,8 +36,10 @@ import org.springframework.web.reactive.function.client.WebClient;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -79,18 +82,37 @@ public class AnthropicProviderClient extends AbstractProviderClient {
 
     @Override
     protected WebClient buildWebClient(ProviderRuntimeConfig config, String correlationId) {
+        return buildWebClient(config, correlationId, null);
+    }
+
+    /**
+     * 构建 WebClient，并透传客户端声明的 Anthropic 协议头（anthropic-beta / anthropic-version）。
+     * <p>beta 特性由 anthropic-beta 头声明，不透传时客户端声明的 1M 上下文、interleaved thinking、
+     * context editing 等能力会静默失效。认证类头绝不透传。</p>
+     */
+    private WebClient buildWebClient(ProviderRuntimeConfig config, String correlationId, UnifiedRequest request) {
         // Anthropic 使用 x-api-key header 而非 Bearer Token
         WebClient.Builder builder = providerWebClientBuilder(config);
         // 先设置自定义请求头（优先级最低）
         com.code.aigateway.common.util.CustomHeaderUtils.applyCustomHeaders(builder, config.customHeaders(), "Provider客户端");
         // 再设置认证头（优先级最高，不可被自定义头覆盖）
         builder.defaultHeader("x-api-key", config.apiKey())
-               .defaultHeader("anthropic-version", resolveApiVersion())
+               .defaultHeader("anthropic-version", resolveApiVersion(request))
                .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
         if (correlationId != null && !correlationId.isBlank()) {
             builder.defaultHeader("X-Correlation-Id", correlationId);
         }
+        String beta = inboundHeader(request, "anthropic-beta");
+        if (beta != null) {
+            builder.defaultHeader("anthropic-beta", beta);
+        }
         return builder.build();
+    }
+
+    /** 读取入站协议头；无统计上下文（如内部调用）时返回 null。 */
+    private String inboundHeader(UnifiedRequest request, String name) {
+        RequestStatsContext statsContext = getStatsContext(request);
+        return statsContext == null ? null : statsContext.getInboundHeader(name);
     }
 
     /**
@@ -101,7 +123,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         ProviderRuntimeConfig config = resolveRuntimeConfig(request);
         Map<String, Object> requestBody = buildCountTokensBody(request);
 
-        return buildWebClient(config, extractCorrelationId(request))
+        return buildWebClient(config, extractCorrelationId(request), request)
                 .post()
                 .uri(COUNT_TOKENS_PATH)
                 .body(BodyInserters.fromValue(requestBody))
@@ -118,7 +140,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
     public Mono<UnifiedResponse> chat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, false);
         return withKeyDegradedRetry(request, config -> {
-            Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
+            Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request), request)
                     .post()
                     .uri(MESSAGES_PATH)
                     .body(BodyInserters.fromValue(requestBody))
@@ -146,7 +168,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         return withStreamKeyDegradedRetry(request, config -> {
             // 每次 Key 重试使用全新的状态跟踪器，避免残留脏数据
             AnthropicStreamState state = new AnthropicStreamState();
-            Flux<ServerSentEvent<String>> sseFlux = buildWebClient(config, extractCorrelationId(request))
+            Flux<ServerSentEvent<String>> sseFlux = buildWebClient(config, extractCorrelationId(request), request)
                     .post()
                     .uri(MESSAGES_PATH)
                     .body(BodyInserters.fromValue(requestBody))
@@ -226,6 +248,10 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         body.put("messages", buildMessages(request));
 
         // 生成配置
+        // 根据 thinkingCompatMode 决定是否使用简化模式：
+        // 第三方 Anthropic 兼容 API（如 MiMo）不支持 budget_tokens、summary、output_config 等扩展字段，
+        // 收到不认识的字段会返回 400 Param Incorrect
+        boolean simplified = isSimplifiedThinkingMode(request);
         if (request.getGenerationConfig() != null) {
             if (request.getGenerationConfig().getTemperature() != null) {
                 body.put("temperature", request.getGenerationConfig().getTemperature());
@@ -240,10 +266,6 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                 body.put("stop_sequences", request.getGenerationConfig().getStopSequences());
             }
             if (request.getGenerationConfig().getReasoning() != null) {
-                // 根据 thinkingCompatMode 决定是否使用简化模式
-                // 第三方 Anthropic 兼容 API（如 MiMo）不支持 budget_tokens、summary 等扩展字段，
-                // 收到不认识的字段会返回 400 Param Incorrect
-                boolean simplified = isSimplifiedThinkingMode(request);
                 Map<String, Object> thinking = reasoningSemanticMapper.toAnthropicThinking(
                         request.getGenerationConfig().getReasoning(), simplified);
                 if (thinking != null && !thinking.isEmpty()) {
@@ -252,13 +274,20 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             }
         }
 
-        // 工具定义
-        if (request.getTools() != null && !request.getTools().isEmpty()) {
+        // 工具定义：tool_choice=none 时不声明工具，保证任何上游都不会调用工具
+        boolean toolsDisabled = request.getToolChoice() != null && "none".equals(request.getToolChoice().getType());
+        if (!toolsDisabled && request.getTools() != null && !request.getTools().isEmpty()) {
             body.put("tools", buildTools(request.getTools()));
         }
         if (request.getToolChoice() != null) {
-            body.put("tool_choice", buildToolChoice(request.getToolChoice()));
+            Object toolChoice = buildToolChoice(request.getToolChoice());
+            if (toolChoice != null) {
+                body.put("tool_choice", toolChoice);
+            }
         }
+
+        // output_config：format（结构化输出）+ effort（推理强度，位于请求顶层而非 thinking 内部）
+        Map<String, Object> outputConfig = new LinkedHashMap<>();
         if (request.getResponseFormat() != null && "json_schema".equals(request.getResponseFormat().getType())) {
             Map<String, Object> formatInner = new LinkedHashMap<>();
             formatInner.put("type", "json_schema");
@@ -269,20 +298,51 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             }
             jsonSchema.put("schema", request.getResponseFormat().getSchema());
             formatInner.put("json_schema", jsonSchema);
-            Map<String, Object> outputConfig = new LinkedHashMap<>();
             outputConfig.put("format", formatInner);
+        }
+        if (request.getGenerationConfig() != null) {
+            String effort = reasoningSemanticMapper.toAnthropicEffort(request.getGenerationConfig().getReasoning(), simplified);
+            if (effort != null) {
+                outputConfig.put("effort", effort);
+            }
+        }
+        // 同协议：客户端原始 output_config 中的其他选项（如 effort）优先
+        if (!simplified && "anthropic".equals(request.getRequestProtocol()) && request.getNativeHistory() != null
+                && request.getNativeHistory().get("output_config") instanceof Map<?, ?> nativeOutputConfig) {
+            outputConfig.putAll(toStringMap(nativeOutputConfig));
+        }
+        if (!outputConfig.isEmpty()) {
             body.put("output_config", outputConfig);
         }
-        replayNativeInput(request, body);
+        replayNativeInput(request, body, simplified, toolsDisabled);
         return body;
     }
 
     /** 聊天与计数使用相同缓存断点；兼容模式只重写含思考块的消息。 */
     private void replayNativeInput(UnifiedRequest request, Map<String, Object> body) {
-        preserveNativeHistory(request, body, "anthropic", "cache_control", "tools", "system");
-        if (!isSimplifiedThinkingMode(request) || request.anthropicServerToolParam() != null) {
+        replayNativeInput(request, body, isSimplifiedThinkingMode(request),
+                request.getToolChoice() != null && "none".equals(request.getToolChoice().getType()));
+    }
+
+    private void replayNativeInput(UnifiedRequest request, Map<String, Object> body, boolean simplified, boolean toolsDisabled) {
+        preserveNativeHistory(request, body, "anthropic", "cache_control", "system", "metadata",
+                "service_tier", "context_management", "mcp_servers", "inference_geo");
+        if (!toolsDisabled) {
+            preserveNativeHistory(request, body, "anthropic", "tools");
+        }
+        if (!simplified || request.anthropicServerToolParam() != null) {
             preserveNativeHistory(request, body, "anthropic", "messages");
         }
+        if (!simplified) {
+            preserveNativeHistory(request, body, "anthropic", "thinking");
+        }
+    }
+
+    /** 将 Map<?, ?> 转为 Map<String, Object>，忽略非 String 键。 */
+    private static Map<String, Object> toStringMap(Map<?, ?> map) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        map.forEach((k, v) -> { if (k instanceof String key) result.put(key, v); });
+        return result;
     }
 
     /**
@@ -317,7 +377,93 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                 default -> log.warn("[Anthropic] 忽略不支持的角色: {}", msg.getRole());
             }
         }
+        repairToolPairing(messages);
         return messages;
+    }
+
+    /** 被中断、没有结果回传的工具调用所使用的占位结果文本。 */
+    private static final String INTERRUPTED_TOOL_RESULT =
+            "Tool execution was interrupted before a result was produced.";
+
+    /**
+     * 修复 tool_use / tool_result 配对，避免上游因不完整的工具序列返回 400。
+     * <ul>
+     *   <li>丢弃没有对应 tool_use 的 tool_result（孤儿结果，常见于客户端截断历史）</li>
+     *   <li>为没有 tool_result 的 tool_use 补一条 is_error 的占位结果（被中断的工具调用）</li>
+     * </ul>
+     * 占位结果会合并进紧随其后的 user 消息，保持 user/assistant 交替。未受影响的消息保持原始 wire 形式。
+     */
+    @SuppressWarnings("unchecked")
+    private void repairToolPairing(List<Map<String, Object>> messages) {
+        Set<String> openToolIds = new LinkedHashSet<>();
+        List<Map<String, Object>> repaired = new ArrayList<>();
+        boolean changed = false;
+        for (Map<String, Object> message : messages) {
+            String role = (String) message.get("role");
+            if ("assistant".equals(role)) {
+                changed |= flushPendingToolResults(repaired, openToolIds);
+                if (message.get("content") instanceof List<?> blocks) {
+                    for (Object block : blocks) {
+                        if (block instanceof Map<?, ?> map && "tool_use".equals(map.get("type"))
+                                && map.get("id") instanceof String id) {
+                            openToolIds.add(id);
+                        }
+                    }
+                }
+            } else if ("user".equals(role) && message.get("content") instanceof List<?> original) {
+                List<Object> kept = new ArrayList<>();
+                boolean droppedOrphan = false;
+                for (Object block : original) {
+                    if (block instanceof Map<?, ?> map && "tool_result".equals(map.get("type"))) {
+                        String id = map.get("tool_use_id") instanceof String value ? value : null;
+                        if (id == null || !openToolIds.remove(id)) {
+                            droppedOrphan = true;
+                            continue;
+                        }
+                    }
+                    kept.add(block);
+                }
+                if (droppedOrphan) {
+                    changed = true;
+                    if (kept.isEmpty()) {
+                        continue;
+                    }
+                    repaired.add(Map.of("role", role, "content", kept));
+                    continue;
+                }
+            }
+            repaired.add(message);
+        }
+        changed |= flushPendingToolResults(repaired, openToolIds);
+        if (changed) {
+            messages.clear();
+            messages.addAll(repaired);
+        }
+    }
+
+    /** 为仍未收到结果的 tool_use 补占位 tool_result；返回是否改动了消息列表。 */
+    @SuppressWarnings("unchecked")
+    private boolean flushPendingToolResults(List<Map<String, Object>> messages, Set<String> openToolIds) {
+        if (openToolIds.isEmpty()) {
+            return false;
+        }
+        List<Object> results = new ArrayList<>();
+        for (String id : openToolIds) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("type", "tool_result");
+            result.put("tool_use_id", id);
+            result.put("is_error", true);
+            result.put("content", INTERRUPTED_TOOL_RESULT);
+            results.add(result);
+        }
+        openToolIds.clear();
+        if (!messages.isEmpty() && "user".equals(messages.getLast().get("role"))
+                && messages.getLast().get("content") instanceof List<?> existing) {
+            ((List<Object>) existing).addAll(results);
+            return true;
+        }
+        messages.add(Map.of("role", "user", "content", results));
+        return true;
     }
 
     /** Keep adjacent fragments of one turn together, including user text after tool results. */
@@ -448,9 +594,13 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         // 第一阶段：重建 text / thinking 块（保证在 tool_use 之前）
         boolean hasThinking = rebuildTextAndThinkingBlocks(content, msg, simplifiedThinking);
 
-        // 跨协议兼容：注入最小 thinking 占位块（当存在 tool_calls 但缺少 thinking 时）
+        // 跨协议兼容：注入最小 thinking 占位块（当存在 tool_calls 但缺少 thinking 时）。
+        // 仅在简化兼容模式下注入：官方 Anthropic 会拒绝没有有效 signature 的 thinking 块，
+        // 而 OpenAI/Gemini 客户端的历史里不可能携带 Anthropic 签名，注入只会导致 400。
         boolean hasToolCalls = msg.getToolCalls() != null && !msg.getToolCalls().isEmpty();
-        injectThinkingIfRequired(content, hasToolCalls, hasThinking);
+        if (simplifiedThinking) {
+            injectThinkingIfRequired(content, hasToolCalls, hasThinking);
+        }
 
         // 第二阶段：tool_calls → tool_use content blocks（保证在 text/thinking 之后）
         buildToolUseBlocks(content, msg);
@@ -998,10 +1148,10 @@ public class AnthropicProviderClient extends AbstractProviderClient {
 
     // ==================== 工具方法 ====================
 
-    private String resolveApiVersion() {
-        // 优先从 YAML 配置读取 provider 版本
-        // 如果没有配置，使用默认值
-        return DEFAULT_ANTHROPIC_VERSION;
+    private String resolveApiVersion(UnifiedRequest request) {
+        // 优先使用客户端声明的 anthropic-version（透传），否则使用默认值
+        String inbound = inboundHeader(request, "anthropic-version");
+        return inbound != null ? inbound : DEFAULT_ANTHROPIC_VERSION;
     }
 
     /** Anthropic stop_reason → 统一 finishReason */

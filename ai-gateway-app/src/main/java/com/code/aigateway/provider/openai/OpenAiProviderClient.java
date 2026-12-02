@@ -6,6 +6,7 @@ import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
 import com.code.aigateway.core.resilience.CircuitBreakerManager;
 import com.code.aigateway.sdk.model.UnifiedMessage;
+import com.code.aigateway.sdk.model.UnifiedGenerationConfig;
 import com.code.aigateway.sdk.model.UnifiedOutput;
 import com.code.aigateway.sdk.model.UnifiedPart;
 import com.code.aigateway.sdk.model.UnifiedRequest;
@@ -316,7 +317,12 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 body.put("top_p", request.getGenerationConfig().getTopP());
             }
             if (request.getGenerationConfig().getMaxOutputTokens() != null) {
-                body.put("max_tokens", request.getGenerationConfig().getMaxOutputTokens());
+                // 沿用客户端声明最大输出 token 时的参数名：o 系列 / GPT-5 拒绝 max_tokens，
+                // 而部分第三方兼容上游只认识 max_tokens
+                Object param = request.getGenerationConfig().getMetadata() != null
+                        ? request.getGenerationConfig().getMetadata().get(UnifiedGenerationConfig.MAX_TOKENS_PARAM_KEY)
+                        : null;
+                body.put(param instanceof String name ? name : "max_tokens", request.getGenerationConfig().getMaxOutputTokens());
             }
             if (request.getGenerationConfig().getStopSequences() != null && !request.getGenerationConfig().getStopSequences().isEmpty()) {
                 body.put("stop", request.getGenerationConfig().getStopSequences());
@@ -364,9 +370,8 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             log.info("[OpenAI-Request] model={}, stream={}, 转发 tools 数量={}, toolChoice={}, messages数={}",
                     request.getModel(), stream, request.getTools().size(), request.getToolChoice(),
                     request.getMessages() != null ? request.getMessages().size() : 0);
-        } else {
-            log.warn("[OpenAI-Request] model={}, stream={}, 未检测到 tools, request.tools={}",
-                    request.getModel(), stream, request.getTools());
+        } else if (log.isDebugEnabled()) {
+            log.debug("[OpenAI-Request] model={}, stream={}, 未检测到 tools", request.getModel(), stream);
         }
         if (request.getToolChoice() != null) {
             body.put("tool_choice", buildToolChoice(request.getToolChoice()));
@@ -381,7 +386,10 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         if (request.getResponseFormat() != null) {
             body.put("response_format", buildResponseFormat(request.getResponseFormat()));
         }
-        preserveNativeHistory(request, body, "openai-chat", "messages");
+        // 同协议：网关没有统一表示的 OpenAI 专有参数原样回放，避免重建丢失
+        preserveNativeHistory(request, body, "openai-chat", "messages", "store", "service_tier", "prompt_cache_key",
+                "safety_identifier", "logit_bias", "prediction", "web_search_options", "audio", "modalities",
+                "verbosity", "metadata");
         return body;
     }
 
@@ -413,7 +421,62 @@ public class OpenAiProviderClient extends AbstractProviderClient {
 
             messages.add(map);
         }
+        repairToolPairing(messages);
         return messages;
+    }
+
+    /** 被中断、没有结果回传的工具调用所使用的占位结果文本。 */
+    private static final String INTERRUPTED_TOOL_RESULT =
+            "Tool execution was interrupted before a result was produced.";
+
+    /**
+     * 修复 tool_calls / tool 消息配对，避免上游因不完整的工具序列返回 400。
+     * <ul>
+     *   <li>丢弃没有对应 tool_call 的 tool 消息（孤儿结果，常见于客户端截断历史）</li>
+     *   <li>为没有 tool 消息的 tool_call 补一条占位结果（被中断的工具调用）</li>
+     * </ul>
+     */
+    private void repairToolPairing(List<Map<String, Object>> messages) {
+        Map<String, String> openCallIds = new LinkedHashMap<>();
+        List<Map<String, Object>> repaired = new ArrayList<>();
+        for (Map<String, Object> message : messages) {
+            String role = String.valueOf(message.get("role"));
+            if (!"tool".equals(role)) {
+                // tool 消息必须紧跟带 tool_calls 的 assistant 消息，占位结果要在下一条非 tool 消息之前补齐
+                flushPendingToolResults(repaired, openCallIds);
+            }
+            if ("assistant".equals(role)) {
+                if (message.get("tool_calls") instanceof List<?> calls) {
+                    for (Object call : calls) {
+                        if (call instanceof Map<?, ?> map && map.get("id") instanceof String id) {
+                            openCallIds.put(id, map.get("function") instanceof Map<?, ?> fn ? String.valueOf(fn.get("name")) : "");
+                        }
+                    }
+                }
+            } else if ("tool".equals(role)) {
+                if (!(message.get("tool_call_id") instanceof String id) || !openCallIds.containsKey(id)) {
+                    log.warn("[OpenAI] 丢弃没有对应 tool_call 的工具结果: toolCallId={}", message.get("tool_call_id"));
+                    continue;
+                }
+                openCallIds.remove(id);
+            }
+            repaired.add(message);
+        }
+        flushPendingToolResults(repaired, openCallIds);
+        messages.clear();
+        messages.addAll(repaired);
+    }
+
+    /** 为仍未收到结果的 tool_call 补占位 tool 消息。 */
+    private void flushPendingToolResults(List<Map<String, Object>> messages, Map<String, String> openCallIds) {
+        for (Map.Entry<String, String> call : openCallIds.entrySet()) {
+            Map<String, Object> tool = new LinkedHashMap<>();
+            tool.put("role", "tool");
+            tool.put("tool_call_id", call.getKey());
+            tool.put("content", INTERRUPTED_TOOL_RESULT);
+            messages.add(tool);
+        }
+        openCallIds.clear();
     }
 
     /**

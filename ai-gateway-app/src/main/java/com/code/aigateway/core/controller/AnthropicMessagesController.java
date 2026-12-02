@@ -39,6 +39,7 @@ public class AnthropicMessagesController {
         RequestStatsContext context = exchange.getAttribute(RequestStatsContext.ATTRIBUTE_KEY);
         if (context != null) {
             context.setRequestInfo(request);
+            captureProtocolHeaders(exchange, context);
         }
 
         if (Boolean.TRUE.equals(request.getStream())) {
@@ -52,4 +53,22 @@ public class AnthropicMessagesController {
         return chatGatewayService.chatWithStats(request, protocolAdapter, context)
                 .map(ResponseEntity::ok);
     }
+
+    /**
+     * 记录需要透传到 Anthropic 上游的协议头。
+     * <p>beta 特性（1M 上下文、interleaved thinking、context editing 等）由 anthropic-beta 头声明，
+     * 不透传时客户端声明的特性会静默失效。</p>
+     */
+    static void captureProtocolHeaders(ServerWebExchange exchange, RequestStatsContext context) {
+        org.springframework.http.HttpHeaders headers = exchange.getRequest().getHeaders();
+        for (String name : FORWARDED_HEADERS) {
+            String value = headers.getFirst(name);
+            if (value != null && !value.isBlank()) {
+                context.setInboundHeader(name, value);
+            }
+        }
+    }
+
+    /** 允许透传的 Anthropic 协议头，认证类头（x-api-key、authorization）绝不透传。 */
+    private static final String[] FORWARDED_HEADERS = {"anthropic-beta", "anthropic-version"};
 }

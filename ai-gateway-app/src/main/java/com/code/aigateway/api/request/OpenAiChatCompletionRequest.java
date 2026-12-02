@@ -8,6 +8,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.util.List;
 import java.util.Map;
@@ -22,8 +23,9 @@ import java.util.Map;
  * @author sst
  */
 @Data
+@EqualsAndHashCode(callSuper = true)
 @JsonIgnoreProperties(ignoreUnknown = true)
-public class OpenAiChatCompletionRequest implements StatsRequestInfo {
+public class OpenAiChatCompletionRequest extends ExtensibleRequest implements StatsRequestInfo {
 
     /**
      * 模型名称（必填）
@@ -142,8 +144,9 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
      * OpenAI 消息格式
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class OpenAiMessage {
+    public static class OpenAiMessage extends ExtensibleRequest {
 
         /**
          * 消息角色
@@ -188,8 +191,9 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
      * OpenAI 工具调用定义
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class OpenAiToolCall {
+    public static class OpenAiToolCall extends ExtensibleRequest {
 
         /**
          * 工具调用 ID
@@ -212,8 +216,9 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
      * 函数调用详情
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class FunctionCall {
+    public static class FunctionCall extends ExtensibleRequest {
 
         /**
          * 函数名称
@@ -230,8 +235,9 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
      * OpenAI 工具定义
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class OpenAiTool {
+    public static class OpenAiTool extends ExtensibleRequest {
 
         /**
          * 工具类型，通常为 "function"
@@ -248,8 +254,9 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
          * 函数定义详情
          */
         @Data
+        @EqualsAndHashCode(callSuper = true)
         @JsonIgnoreProperties(ignoreUnknown = true)
-        public static class FunctionDef {
+        public static class FunctionDef extends ExtensibleRequest {
 
             /**
              * 函数名称
@@ -277,8 +284,9 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
      * 结构化输出配置
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class OpenAiResponseFormat {
+    public static class OpenAiResponseFormat extends ExtensibleRequest {
 
         /**
          * 输出类型
@@ -297,8 +305,9 @@ public class OpenAiChatCompletionRequest implements StatsRequestInfo {
      * JSON Schema 规范定义
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class JsonSchemaSpec {
+    public static class JsonSchemaSpec extends ExtensibleRequest {
 
         /**
          * Schema 名称

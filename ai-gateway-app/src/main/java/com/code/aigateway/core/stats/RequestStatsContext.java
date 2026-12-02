@@ -6,6 +6,8 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -121,6 +123,22 @@ public class RequestStatsContext {
 
     /** 链路追踪详情对象（运行时临时使用，不持久化） */
     private transient TraceDetails traceDetails;
+
+    /** 入站请求中允许透传到上游的协议头（运行时临时使用，不持久化）。键为小写 header 名。 */
+    @Setter(AccessLevel.NONE)
+    private final transient Map<String, String> inboundHeaders = new ConcurrentHashMap<>();
+
+    /** 记录一个需要透传到上游的入站协议头。 */
+    public void setInboundHeader(String name, String value) {
+        if (name != null && value != null && !value.isBlank()) {
+            inboundHeaders.put(name.toLowerCase(), value);
+        }
+    }
+
+    /** 读取一个入站协议头，不存在时返回 null。 */
+    public String getInboundHeader(String name) {
+        return name == null ? null : inboundHeaders.get(name.toLowerCase());
+    }
 
     /** 是否已经完成过一次统计采集，使用 AtomicBoolean 保证线程安全 */
     private final AtomicBoolean collected = new AtomicBoolean(false);

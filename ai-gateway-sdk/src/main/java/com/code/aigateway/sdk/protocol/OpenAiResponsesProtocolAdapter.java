@@ -60,7 +60,10 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         unified.setResponseProtocol("openai-responses");
         unified.setModel(requireString(req, "model", "model is required"));
         unified.setStream(Boolean.TRUE.equals(req.get("stream")));
-        unified.setMetadata((Map<String, Object>) req.get("metadata"));
+        // 拷贝而非引用：路由层会向 unified.metadata 写入网关内部对象，不能污染客户端原始 metadata（同协议回放时会上行）
+        if (req.get("metadata") instanceof Map<?, ?> metadata) {
+            unified.setMetadata(toStringMap(metadata));
+        }
 
         // instructions → systemPrompt
         if (req.get("instructions") instanceof String instructions && !instructions.isBlank()) {
@@ -69,6 +72,12 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
 
         // 生成配置
         unified.setGenerationConfig(parseGenerationConfig(req));
+
+        // text.format（结构化输出）→ responseFormat
+        UnifiedResponseFormat textFormat = parseTextFormat(req.get("text"));
+        if (textFormat != null) {
+            unified.setResponseFormat(textFormat);
+        }
 
         // 解析输入消息
         List<UnifiedMessage> messages = new ArrayList<>();
@@ -800,6 +809,31 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         }
 
         return config;
+    }
+
+    /**
+     * 解析 text.format（Responses 的结构化输出配置）。
+     * <p>json_schema → {@code {type:"json_schema", name, strict, schema, description}}；json_object 原样；text 返回 null。</p>
+     */
+    @SuppressWarnings("unchecked")
+    private UnifiedResponseFormat parseTextFormat(Object text) {
+        if (!(text instanceof Map<?, ?> textMap) || !(textMap.get("format") instanceof Map<?, ?> formatMap)) {
+            return null;
+        }
+        Map<String, Object> format = toStringMap(formatMap);
+        String type = (String) format.get("type");
+        if (!"json_schema".equals(type) && !"json_object".equals(type)) {
+            return null;
+        }
+        UnifiedResponseFormat responseFormat = new UnifiedResponseFormat();
+        responseFormat.setType(type);
+        if ("json_schema".equals(type)) {
+            responseFormat.setName((String) format.get("name"));
+            responseFormat.setStrict((Boolean) format.get("strict"));
+            responseFormat.setSchema((Map<String, Object>) format.get("schema"));
+            responseFormat.setDescription((String) format.get("description"));
+        }
+        return responseFormat;
     }
 
     // ===================== 响应编码辅助方法 =====================

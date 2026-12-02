@@ -11,6 +11,7 @@ import com.code.aigateway.sdk.model.UnifiedPart;
 import com.code.aigateway.sdk.model.UnifiedReasoningConfig;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedResponse;
+import com.code.aigateway.sdk.model.UnifiedResponseFormat;
 import com.code.aigateway.sdk.model.UnifiedStreamEvent;
 import com.code.aigateway.sdk.model.UnifiedTool;
 import com.code.aigateway.sdk.model.UnifiedToolCall;
@@ -202,51 +203,118 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 body.put("safetySettings", safetyList);
             }
         }
-        preserveNativeHistory(request, body, "gemini", "contents", "systemInstruction");
+        // 同协议：tools / toolConfig / generationConfig 含大量网关未建模的原生选项（urlContext、speechConfig、
+        // responseModalities 等），直接回放客户端原始值，避免重建丢失
+        preserveNativeHistory(request, body, "gemini", "contents", "systemInstruction",
+                "tools", "toolConfig", "generationConfig", "labels");
         return body;
+    }
+
+    /** 被中断、没有结果回传的工具调用所使用的占位错误文本。 */
+    private static final String INTERRUPTED_TOOL_RESULT =
+            "Tool execution was interrupted before a result was produced.";
+
+    /** Gemini 对无法提供真实签名的历史 functionCall 接受的占位 thoughtSignature。 */
+    static final String SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
+
+    /** Gemini 3 起要求 functionCall part 携带 thoughtSignature，否则返回 MISSING_THOUGHT_SIGNATURE。 */
+    static boolean requiresThoughtSignature(String model) {
+        return modelVersionAtLeast(model, 3, 0);
+    }
+
+    /** 解析模型名中的 Gemini 主次版本号（如 gemini-2.5-flash → 2.5），无法识别时视为旧版本。 */
+    static boolean modelVersionAtLeast(String model, int major, int minor) {
+        if (model == null) {
+            return false;
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("(?i)gemini-+(\\d+)(?:\\.(\\d+))?").matcher(model);
+        if (!matcher.find()) {
+            return false;
+        }
+        int actualMajor = Integer.parseInt(matcher.group(1));
+        int actualMinor = matcher.group(2) == null ? 0 : Integer.parseInt(matcher.group(2));
+        return actualMajor > major || actualMajor == major && actualMinor >= minor;
     }
 
     /**
      * 构建消息内容列表。
      * Gemini 用 "model" 而非 "assistant"，"function" 而非 "tool"。
+     * <p>
+     * 同时修复工具配对：孤儿 functionResponse（没有对应 functionCall）直接丢弃，
+     * 未收到结果的 functionCall 补一条 error 占位 functionResponse，避免上游 400。
+     * </p>
      */
     private List<Map<String, Object>> buildContents(UnifiedRequest request) {
         if (request.getMessages() == null) {
             return List.of();
         }
+        boolean nativeInput = "gemini".equals(request.getRequestProtocol());
+        boolean signatureRequired = requiresThoughtSignature(request.getModel());
 
         List<Map<String, Object>> contents = new ArrayList<>();
-        Map<String, String> callNames = new LinkedHashMap<>();
+        // 当前 assistant 轮次中尚未收到结果的调用：id -> name
+        Map<String, String> unansweredCalls = new LinkedHashMap<>();
         List<Map<String, Object>> results = null;
         for (UnifiedMessage msg : request.getMessages()) {
-            if (!"tool".equals(msg.getRole())) results = null;
+            if (!"tool".equals(msg.getRole())) {
+                results = null;
+                flushUnansweredToolCalls(contents, unansweredCalls);
+            }
             switch (msg.getRole()) {
-                case "user" -> contents.add(buildContentBlock("user", msg));
+                case "user" -> contents.add(buildContentBlock("user", msg, signatureRequired));
                 case "assistant" -> {
-                    contents.add(buildContentBlock("model", msg));
+                    contents.add(buildContentBlock("model", msg, signatureRequired));
                     if (msg.getToolCalls() != null) {
                         for (UnifiedToolCall call : msg.getToolCalls()) {
-                            if (call.getId() != null) callNames.put(call.getId(), call.getToolName());
+                            if (call.getId() != null) unansweredCalls.put(call.getId(), call.getToolName());
                         }
                     }
                 }
                 case "tool" -> {
+                    boolean knownCall = msg.getToolCallId() != null && unansweredCalls.containsKey(msg.getToolCallId());
+                    String name = knownCall
+                            ? (msg.getToolName() != null ? msg.getToolName() : unansweredCalls.get(msg.getToolCallId()))
+                            : null;
+                    if (name == null || name.isBlank()) {
+                        log.warn("[Gemini] 丢弃没有对应 functionCall 的工具结果: toolCallId={}", msg.getToolCallId());
+                        continue;
+                    }
+                    unansweredCalls.remove(msg.getToolCallId());
                     if (results == null) {
                         results = new ArrayList<>();
                         contents.add(Map.of("role", "user", "parts", results));
                     }
-                    results.add(buildFunctionResponse(msg, callNames, "gemini".equals(request.getRequestProtocol())));
+                    results.add(buildFunctionResponse(msg, name, nativeInput));
                 }
                 default -> log.warn("[Gemini] 忽略不支持的角色: {}", msg.getRole());
             }
         }
+        flushUnansweredToolCalls(contents, unansweredCalls);
         return contents;
+    }
+
+    /** 为仍未收到结果的 functionCall 补占位 functionResponse。 */
+    private void flushUnansweredToolCalls(List<Map<String, Object>> contents, Map<String, String> unansweredCalls) {
+        if (unansweredCalls.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> parts = new ArrayList<>();
+        for (Map.Entry<String, String> call : unansweredCalls.entrySet()) {
+            Map<String, Object> function = new LinkedHashMap<>();
+            function.put("name", call.getValue());
+            function.put("id", call.getKey());
+            function.put("response", Map.of("error", INTERRUPTED_TOOL_RESULT));
+            parts.add(Map.of("functionResponse", function));
+        }
+        unansweredCalls.clear();
+        contents.add(Map.of("role", "user", "parts", parts));
     }
 
     /**
      * 构建普通内容块（user/model 角色）
      */
-    private Map<String, Object> buildContentBlock(String role, UnifiedMessage msg) {
+    private Map<String, Object> buildContentBlock(String role, UnifiedMessage msg, boolean signatureRequired) {
         List<Map<String, Object>> parts = new ArrayList<>();
 
         // 文本内容
@@ -256,12 +324,17 @@ public class GeminiProviderClient extends AbstractProviderClient {
                     parts.add(Map.of("text", part.getText()));
                 }
                 if ("thinking".equals(part.getType())) {
+                    // 只回放带签名的 thought part：跨协议的思考文本没有 thoughtSignature，
+                    // Gemini 3 会拒绝无签名的 thought part，且它对模型也没有价值
+                    String signature = part.getAttributes() == null ? null
+                            : (String) part.getAttributes().getOrDefault("thoughtSignature", part.getAttributes().get("thought_signature"));
+                    if (signature == null) {
+                        continue;
+                    }
                     Map<String, Object> thought = new LinkedHashMap<>();
                     thought.put("thought", true);
                     thought.put("text", part.getText() == null ? "" : part.getText());
-                    if (part.getAttributes() != null && part.getAttributes().get("thoughtSignature") != null) {
-                        thought.put("thoughtSignature", part.getAttributes().get("thoughtSignature"));
-                    }
+                    thought.put("thoughtSignature", signature);
                     parts.add(thought);
                 }
                 if ("image".equals(part.getType())) {
@@ -279,7 +352,12 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 if (tc.getId() != null) functionCall.put("id", tc.getId());
                 Map<String, Object> part = new LinkedHashMap<>();
                 part.put("functionCall", functionCall);
-                if (tc.getThoughtSignature() != null) part.put("thoughtSignature", tc.getThoughtSignature());
+                if (tc.getThoughtSignature() != null) {
+                    part.put("thoughtSignature", tc.getThoughtSignature());
+                } else if (signatureRequired) {
+                    // OpenAI/Anthropic 客户端的历史没有 Gemini 签名，使用官方接受的占位值跳过校验
+                    part.put("thoughtSignature", SKIP_THOUGHT_SIGNATURE);
+                }
                 parts.add(part);
             }
         }
@@ -294,12 +372,8 @@ public class GeminiProviderClient extends AbstractProviderClient {
     /**
      * 构建 functionResponse 块（tool 角色映射）
      */
-    private Map<String, Object> buildFunctionResponse(UnifiedMessage msg, Map<String, String> callNames, boolean nativeInput) {
+    private Map<String, Object> buildFunctionResponse(UnifiedMessage msg, String name, boolean nativeInput) {
         String text = extractTextContent(msg);
-        String name = msg.getToolName() != null ? msg.getToolName() : callNames.get(msg.getToolCallId());
-        if (name == null || name.isBlank()) {
-            throw new GatewayException(ErrorCode.INVALID_REQUEST, "missing function name for tool result");
-        }
         Map<String, Object> function = new LinkedHashMap<>();
         function.put("name", name);
         if (msg.getToolCallId() != null) function.put("id", msg.getToolCallId());
@@ -363,16 +437,31 @@ public class GeminiProviderClient extends AbstractProviderClient {
                     config.put("thinkingConfig", geminiThinkingConfig);
                 }
             }
-            if (request.getGenerationConfig().getResponseFormat() != null) {
-                String responseType = request.getGenerationConfig().getResponseFormat().getType();
+            // 结构化输出：Gemini 入站放在 generationConfig.responseFormat，其他协议放在 request.responseFormat
+            UnifiedResponseFormat responseFormat = request.getGenerationConfig().getResponseFormat() != null
+                    ? request.getGenerationConfig().getResponseFormat() : request.getResponseFormat();
+            if (responseFormat != null) {
+                String responseType = responseFormat.getType();
                 if ("json_object".equals(responseType)) {
                     config.put("responseMimeType", "application/json");
                 } else if ("json_schema".equals(responseType)) {
                     config.put("responseMimeType", "application/json");
-                    if (request.getGenerationConfig().getResponseFormat().getSchema() != null) {
-                        config.put("responseSchema", request.getGenerationConfig().getResponseFormat().getSchema());
+                    if (responseFormat.getSchema() != null) {
+                        // Gemini 2.5+ 的 responseJsonSchema 接受标准 JSON Schema；更早的模型只认识
+                        // OpenAPI 子集的 responseSchema，且会拒绝未知字段
+                        boolean supportsJsonSchema = modelVersionAtLeast(request.getModel(), 2, 5);
+                        config.put(supportsJsonSchema ? "responseJsonSchema" : "responseSchema", responseFormat.getSchema());
                     }
                 }
+            }
+            if (request.getGenerationConfig().getSeed() != null) {
+                config.put("seed", request.getGenerationConfig().getSeed());
+            }
+            if (request.getGenerationConfig().getFrequencyPenalty() != null) {
+                config.put("frequencyPenalty", request.getGenerationConfig().getFrequencyPenalty());
+            }
+            if (request.getGenerationConfig().getPresencePenalty() != null) {
+                config.put("presencePenalty", request.getGenerationConfig().getPresencePenalty());
             }
             if (request.getGenerationConfig().getN() != null) {
                 config.put("candidateCount", request.getGenerationConfig().getN());

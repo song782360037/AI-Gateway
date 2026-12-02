@@ -16,6 +16,7 @@ import com.code.aigateway.sdk.model.UnifiedToolChoice;
 
 import com.code.aigateway.provider.ProviderType;
 import com.code.aigateway.provider.util.ProviderTestUtil;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -650,10 +651,22 @@ class GeminiProviderClientTest {
         UnifiedMessage toolMsg = new UnifiedMessage();
         toolMsg.setRole("tool");
         toolMsg.setToolName("get_weather");
+        toolMsg.setToolCallId("call_1");
         toolMsg.setParts(List.of(toolResult));
 
+        // 工具结果必须对应一个 functionCall，否则会被配对修复视为孤儿结果丢弃
+        UnifiedToolCall call = new UnifiedToolCall();
+        call.setId("call_1");
+        call.setType("function");
+        call.setToolName("get_weather");
+        call.setArgumentsJson("{}");
+        UnifiedMessage modelMsg = new UnifiedMessage();
+        modelMsg.setRole("assistant");
+        modelMsg.setParts(List.of());
+        modelMsg.setToolCalls(List.of(call));
+
         UnifiedRequest request = buildTextRequest(false);
-        request.setMessages(List.of(userMsg, toolMsg));
+        request.setMessages(List.of(userMsg, modelMsg, toolMsg));
 
         StepVerifier.create(providerClient.chat(request))
                 .assertNext(response -> assertEquals("stop", response.getFinishReason()))
@@ -1060,6 +1073,157 @@ class GeminiProviderClientTest {
     }
 
     // ==================== 辅助方法 ====================
+
+    // ==================== 签名占位 / 工具配对修复 / 结构化输出 / 原生回放 ====================
+
+    @Test
+    void gemini3HistoryGetsPlaceholderSignatureAndToolPairingIsRepaired() throws Exception {
+        UnifiedToolCall a = new UnifiedToolCall();
+        a.setId("a");
+        a.setType("function");
+        a.setToolName("lookup");
+        a.setArgumentsJson("{}");
+        UnifiedToolCall b = new UnifiedToolCall();
+        b.setId("b");
+        b.setType("function");
+        b.setToolName("lookup");
+        b.setArgumentsJson("{}");
+
+        UnifiedMessage user = new UnifiedMessage();
+        user.setRole("user");
+        user.setParts(List.of(textPart("look")));
+        UnifiedMessage model = new UnifiedMessage();
+        model.setRole("assistant");
+        model.setParts(List.of());
+        model.setToolCalls(List.of(a, b));
+        UnifiedMessage resultA = new UnifiedMessage();
+        resultA.setRole("tool");
+        resultA.setToolCallId("a");
+        resultA.setParts(List.of(textPart("1")));
+        UnifiedMessage orphan = new UnifiedMessage();
+        orphan.setRole("tool");
+        orphan.setToolCallId("missing");
+        orphan.setParts(List.of(textPart("stale")));
+
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"done"}]}}]}
+                    """);
+        });
+        UnifiedRequest request = buildTextRequest(false);
+        request.setRequestProtocol("openai-chat");
+        request.setModel("gemini-3-pro-preview");
+        request.setMessages(List.of(user, model, resultA, orphan));
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(request))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode outbound = objectMapper.readTree(requestBody.get());
+        // Gemini 3：没有签名的 functionCall 使用占位 thoughtSignature
+        assertEquals(GeminiProviderClient.SKIP_THOUGHT_SIGNATURE, outbound.at("/contents/1/parts/0/thoughtSignature").asText());
+        assertEquals(GeminiProviderClient.SKIP_THOUGHT_SIGNATURE, outbound.at("/contents/1/parts/1/thoughtSignature").asText());
+        // 孤儿结果被丢弃，只为 a 回传结果
+        assertEquals(1, outbound.at("/contents/2/parts").size());
+        assertEquals("a", outbound.at("/contents/2/parts/0/functionResponse/id").asText());
+        // 未回传结果的 b 由占位 functionResponse 补齐
+        assertEquals("b", outbound.at("/contents/3/parts/0/functionResponse/id").asText());
+        assertTrue(outbound.at("/contents/3/parts/0/functionResponse/response/error").isTextual());
+    }
+
+    @Test
+    void olderGeminiHistoryDoesNotGetPlaceholderSignature() throws Exception {
+        UnifiedToolCall a = new UnifiedToolCall();
+        a.setId("a");
+        a.setType("function");
+        a.setToolName("lookup");
+        a.setArgumentsJson("{}");
+        UnifiedMessage model = new UnifiedMessage();
+        model.setRole("assistant");
+        model.setParts(List.of());
+        model.setToolCalls(List.of(a));
+        UnifiedMessage resultA = new UnifiedMessage();
+        resultA.setRole("tool");
+        resultA.setToolCallId("a");
+        resultA.setParts(List.of(textPart("1")));
+
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"done"}]}}]}
+                    """);
+        });
+        UnifiedRequest request = buildTextRequest(false);
+        request.setRequestProtocol("openai-chat");
+        request.setMessages(List.of(model, resultA));
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        JsonNode outbound = objectMapper.readTree(requestBody.get());
+        assertTrue(outbound.at("/contents/0/parts/0/thoughtSignature").isMissingNode());
+    }
+
+    @Test
+    void jsonSchemaFromOtherProtocolsUsesResponseJsonSchemaAndSeed() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"{\\"a\\":1}"}]}}]}
+                    """);
+        });
+        UnifiedRequest request = buildTextRequest(false);
+        request.setRequestProtocol("openai-chat");
+        request.setModel("gemini-2.5-flash");
+        com.code.aigateway.sdk.model.UnifiedResponseFormat format = new com.code.aigateway.sdk.model.UnifiedResponseFormat();
+        format.setType("json_schema");
+        format.setName("answer");
+        format.setSchema(Map.of("type", "object", "additionalProperties", false));
+        request.setResponseFormat(format);
+        request.getGenerationConfig().setSeed(42);
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        JsonNode outbound = objectMapper.readTree(requestBody.get());
+        assertEquals("application/json", outbound.at("/generationConfig/responseMimeType").asText());
+        assertEquals("object", outbound.at("/generationConfig/responseJsonSchema/type").asText());
+        assertTrue(outbound.at("/generationConfig/responseSchema").isMissingNode());
+        assertEquals(42, outbound.at("/generationConfig/seed").intValue());
+    }
+
+    @Test
+    void nativeGeminiToolsAndGenerationConfigAreReplayedForSameProtocol() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"done"}]}}]}
+                    """);
+        });
+        UnifiedRequest request = buildTextRequest(false);
+        request.setRequestProtocol("gemini");
+        request.setNativeHistory(new java.util.LinkedHashMap<>(Map.of(
+                "tools", List.of(Map.of("urlContext", Map.of())),
+                "generationConfig", Map.of("thinkingConfig", Map.of("thinkingBudget", 0)))));
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        JsonNode outbound = objectMapper.readTree(requestBody.get());
+        assertTrue(outbound.at("/tools/0/urlContext").isObject());
+        // 原生 thinkingConfig 原样回放，不再被网关改写成 thinking_level=high
+        assertEquals(0, outbound.at("/generationConfig/thinkingConfig/thinkingBudget").intValue());
+        assertTrue(outbound.at("/generationConfig/thinkingConfig/thinking_level").isMissingNode());
+    }
+
+    private static UnifiedPart textPart(String text) {
+        UnifiedPart part = new UnifiedPart();
+        part.setType("text");
+        part.setText(text);
+        return part;
+    }
 
     private GeminiProviderClient newProviderClient(int timeoutSeconds) {
         return newProviderClientWithRetry(timeoutSeconds, 0, 1000, 30000);

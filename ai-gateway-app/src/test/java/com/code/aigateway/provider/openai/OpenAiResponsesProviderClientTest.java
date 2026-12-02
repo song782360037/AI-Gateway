@@ -475,6 +475,33 @@ class OpenAiResponsesProviderClientTest {
                 .verifyComplete();
     }
 
+    @Test
+    void streamChat_trailingDoneSentinelFromCompatibleUpstream_isIgnored() {
+        // sub2api 等兼容上游会在 response.completed 之后追加 Chat 风格的 [DONE]，它不是 JSON
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, """
+                    event: response.output_text.delta
+                    data: {"type":"response.output_text.delta","delta":"你好"}
+
+                    event: response.completed
+                    data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}
+
+                    data: [DONE]
+
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.streamChat(buildBasicRequest(true)))
+                .assertNext(event -> assertEquals("text_delta", event.getType()))
+                .assertNext(event -> {
+                    assertEquals("done", event.getType());
+                    assertEquals("stop", event.getFinishReason());
+                })
+                .verifyComplete();
+    }
+
     // ==================== 4. 流式工具调用 ====================
 
     @Test

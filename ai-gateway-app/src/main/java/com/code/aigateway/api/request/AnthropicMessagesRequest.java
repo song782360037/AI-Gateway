@@ -8,6 +8,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -20,8 +21,9 @@ import java.util.Map;
  * </p>
  */
 @Data
+@EqualsAndHashCode(callSuper = true)
 @JsonIgnoreProperties(ignoreUnknown = true)
-public class AnthropicMessagesRequest implements StatsRequestInfo {
+public class AnthropicMessagesRequest extends ExtensibleRequest implements StatsRequestInfo {
 
     /** 模型名称（必填） */
     @NotBlank
@@ -98,8 +100,9 @@ public class AnthropicMessagesRequest implements StatsRequestInfo {
     // ===================== 消息格式 =====================
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class Message {
+    public static class Message extends ExtensibleRequest {
         /** 消息角色：user 或 assistant */
         private String role;
         /** 消息内容（字符串或 ContentBlock 数组） */
@@ -107,8 +110,9 @@ public class AnthropicMessagesRequest implements StatsRequestInfo {
     }
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class Thinking {
+    public static class Thinking extends ExtensibleRequest {
         /** thinking 类型，通常为 enabled */
         private String type;
         /** thinking 预算 token 数 */

@@ -428,10 +428,12 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         String name = (String) fr.get("name");
         String id = (String) fr.get("id");
         if (id == null || id.isBlank()) {
+            // Gemini REST 的 functionResponse.id 是可选字段；同名函数并行调用时客户端通常只回传 name，
+            // 按调用顺序（FIFO）配对，而不是直接拒绝请求
             List<String> matches = pending.entrySet().stream().filter(e -> Objects.equals(e.getValue(), name))
                     .map(Map.Entry::getKey).toList();
-            if (matches.size() != 1) {
-                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "functionResponse needs an unambiguous call id", path);
+            if (matches.isEmpty()) {
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "functionResponse does not match a pending call", path);
             }
             id = matches.getFirst();
         }
@@ -509,7 +511,11 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
                 t.setName(name);
                 t.setDescription((String) decl.get("description"));
                 t.setType("function");
-                t.setInputSchema((Map<String, Object>) decl.get("parameters"));
+                // Gemini 3 支持 parametersJsonSchema（标准 JSON Schema），与 parameters 二选一
+                Object parameters = decl.get("parameters") != null ? decl.get("parameters") : decl.get("parametersJsonSchema");
+                if (parameters instanceof Map<?, ?>) {
+                    t.setInputSchema((Map<String, Object>) parameters);
+                }
                 result.add(t);
             }
         }
@@ -553,7 +559,8 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         if (mode == null) return null;
 
         UnifiedToolChoice choice = new UnifiedToolChoice();
-        if ("AUTO".equalsIgnoreCase(mode)) {
+        if ("AUTO".equalsIgnoreCase(mode) || "VALIDATED".equalsIgnoreCase(mode)) {
+            // VALIDATED 仅约束参数按 schema 校验，调用策略与 AUTO 相同
             choice.setType("auto");
         } else if ("NONE".equalsIgnoreCase(mode)) {
             choice.setType("none");
@@ -622,24 +629,38 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         return config;
     }
 
-    /** 解析 Gemini thinking_config / thinking_level / thinking_mode */
+    /**
+     * 解析 Gemini thinkingConfig。
+     * <p>
+     * Gemini REST 规范使用 camelCase（thinkingBudget / includeThoughts / thinkingLevel / thinkingMode），
+     * 同时兼容 snake_case 变体。语义上 budget=0 表示显式关闭思考（Gemini 2.5 Flash），-1 表示动态预算。
+     * </p>
+     */
     private void parseGeminiThinkingConfig(Map<String, Object> req, UnifiedGenerationConfig config) {
-        // Gemini 3/3.1 的 thinking_config 对象
-        if (req.get("thinkingConfig") instanceof Map<?, ?> tcMap) {
+        Object configObj = req.getOrDefault("thinkingConfig", req.get("thinking_config"));
+        if (configObj instanceof Map<?, ?> tcMap) {
             Map<String, Object> tc = toStringMap(tcMap);
+            Integer budget = intOrNull(firstNonNull(tc, "thinkingBudget", "thinking_budget"));
+            String level = firstNonNull(tc, "thinkingLevel", "thinking_level", "thinkingMode", "thinking_mode")
+                    instanceof String s && !s.isBlank() ? normalizeThinkingMode(s) : null;
+            Boolean includeThoughts = firstNonNull(tc, "includeThoughts", "include_thoughts") instanceof Boolean b ? b : null;
+
             UnifiedReasoningConfig reasoning = new UnifiedReasoningConfig();
-            reasoning.setEnabled(true);
-            if (tc.get("thinking_budget") instanceof Number n) {
-                reasoning.setBudgetTokens(n.intValue());
+            if (budget != null && budget == 0) {
+                // 显式关闭：不能因为存在 thinkingConfig 对象就反向开启思考
+                reasoning.setEnabled(false);
+                config.setReasoning(reasoning);
+                return;
             }
-            if (tc.get("thinking_level") instanceof String level && !level.isBlank()) {
+            reasoning.setEnabled(true);
+            if (budget != null && budget > 0) {
+                reasoning.setBudgetTokens(budget);
+            }
+            if (level != null) {
                 reasoning.setEffort(level);
             }
-            if (tc.get("thinking_mode") instanceof String mode && !mode.isBlank()) {
-                reasoning.setEffort(mode);
-            }
-            if (tc.containsKey("include_thoughts")) {
-                reasoning.setSummary(Boolean.TRUE.equals(tc.get("include_thoughts")) ? "auto" : null);
+            if (includeThoughts != null) {
+                reasoning.setSummary(includeThoughts ? "auto" : null);
             }
             config.setReasoning(reasoning);
             return;
@@ -648,7 +669,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         if (req.get("thinking_mode") instanceof String mode && !mode.isBlank()) {
             UnifiedReasoningConfig reasoning = new UnifiedReasoningConfig();
             reasoning.setEnabled(true);
-            reasoning.setEffort(mode);
+            reasoning.setEffort(normalizeThinkingMode(mode));
             config.setReasoning(reasoning);
             return;
         }
@@ -656,17 +677,44 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         if (req.get("thinking_level") instanceof String level && !level.isBlank()) {
             UnifiedReasoningConfig reasoning = new UnifiedReasoningConfig();
             reasoning.setEnabled(true);
-            reasoning.setEffort(level);
+            reasoning.setEffort(normalizeThinkingMode(level));
             config.setReasoning(reasoning);
             return;
         }
         // Gemini 旧版 thinking_budget + include_thoughts
-        if (req.get("thinkingBudget") instanceof Number n) {
+        if (req.get("thinkingBudget") instanceof Number n || req.get("thinking_budget") instanceof Number) {
+            Object raw = firstNonNull(req, "thinkingBudget", "thinking_budget");
+            int budget = ((Number) raw).intValue();
             UnifiedReasoningConfig reasoning = new UnifiedReasoningConfig();
-            reasoning.setEnabled(true);
-            reasoning.setBudgetTokens(n.intValue());
+            reasoning.setEnabled(budget != 0);
+            if (budget > 0) {
+                reasoning.setBudgetTokens(budget);
+            }
             config.setReasoning(reasoning);
         }
+    }
+
+    /** Gemini 3.1 的 thinkingMode（minimal/thinking）归一到统一的 effort 空间。 */
+    private static String normalizeThinkingMode(String value) {
+        return switch (value.trim().toLowerCase()) {
+            case "minimal" -> "low";
+            case "thinking" -> "high";
+            default -> value.trim();
+        };
+    }
+
+    private static Object firstNonNull(Map<String, Object> map, String... keys) {
+        for (String key : keys) {
+            Object value = map.get(key);
+            if (value != null) {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    private static Integer intOrNull(Object value) {
+        return value instanceof Number n ? n.intValue() : null;
     }
 
     // ===================== 响应编码辅助方法 =====================
@@ -704,6 +752,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             case "error" -> "OTHER";
             // Anthropic/OpenAI 原生 stop_reason 若已透传到 Unified，按语义归一
             case "end_turn" -> "STOP";
+            case "stop_sequence", "pause_turn" -> "STOP";
             case "tool_use" -> "STOP";
             case "max_tokens" -> "MAX_TOKENS";
             case "refusal_stop" -> "SAFETY";

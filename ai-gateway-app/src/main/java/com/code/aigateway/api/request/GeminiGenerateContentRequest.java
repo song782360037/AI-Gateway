@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.util.List;
 import java.util.Map;
@@ -19,8 +20,9 @@ import java.util.Map;
  * </p>
  */
 @Data
+@EqualsAndHashCode(callSuper = true)
 @JsonIgnoreProperties(ignoreUnknown = true)
-public class GeminiGenerateContentRequest implements StatsRequestInfo {
+public class GeminiGenerateContentRequest extends ExtensibleRequest implements StatsRequestInfo {
 
     /** 模型名称（从 URL 路径注入） */
     private String model;
@@ -57,15 +59,17 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     // ===================== 内容格式 =====================
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class Content {
+    public static class Content extends ExtensibleRequest {
         private String role;
         private List<Part> parts;
     }
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class Part {
+    public static class Part extends ExtensibleRequest {
         private String text;
         private Boolean thought;
         @JsonAlias("thought_signature")
@@ -84,24 +88,27 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
 
     /** Gemini inlineData：base64 编码的多模态数据 */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class InlineData {
+    public static class InlineData extends ExtensibleRequest {
         private String mimeType;
         private String data;
     }
 
     /** Gemini fileData：通过 URI 引用的文件 */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class FileData {
+    public static class FileData extends ExtensibleRequest {
         private String mimeType;
         @JsonProperty("fileUri")
         private String fileUri;
     }
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class FunctionCall {
+    public static class FunctionCall extends ExtensibleRequest {
         private String id;
         private String name;
         private Object args;
@@ -114,8 +121,9 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     }
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class FunctionResponse {
+    public static class FunctionResponse extends ExtensibleRequest {
         private String id;
         private String name;
         private Object response;
@@ -125,16 +133,18 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     // ===================== 系统指令 =====================
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class SystemInstruction {
+    public static class SystemInstruction extends ExtensibleRequest {
         private List<Part> parts;
     }
 
     // ===================== 生成配置 =====================
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class GenerationConfig {
+    public static class GenerationConfig extends ExtensibleRequest {
         @JsonProperty("maxOutputTokens")
         private Integer maxOutputTokens;
         private Double temperature;
@@ -152,8 +162,9 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     // ===================== 工具定义 =====================
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class Tool {
+    public static class Tool extends ExtensibleRequest {
         private Map<String, Object> googleSearch;
         private Map<String, Object> codeExecution;
         private Map<String, Object> retrieval;
@@ -162,8 +173,9 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     }
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class FunctionDeclaration {
+    public static class FunctionDeclaration extends ExtensibleRequest {
         private String name;
         private String description;
         private Map<String, Object> parameters;
@@ -172,15 +184,17 @@ public class GeminiGenerateContentRequest implements StatsRequestInfo {
     // ===================== 工具配置 =====================
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class ToolConfig {
+    public static class ToolConfig extends ExtensibleRequest {
         @JsonAlias("function_calling_config")
         private FunctionCallingConfig functionCallingConfig;
     }
 
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class FunctionCallingConfig {
+    public static class FunctionCallingConfig extends ExtensibleRequest {
         private String mode;
         @JsonAlias("allowed_function_names")
         private List<String> allowedFunctionNames;

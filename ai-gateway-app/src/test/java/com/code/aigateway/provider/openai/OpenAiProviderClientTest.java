@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -728,6 +729,120 @@ class OpenAiProviderClientTest {
                 .expectErrorSatisfies(error -> assertEquals(ErrorCode.PROVIDER_RESPONSE_TOO_LARGE,
                         ((GatewayException) error).getErrorCode())).verify();
         assertEquals(2, attempts.get());
+    }
+
+    // ==================== max_tokens 参数名 / 工具配对修复 / 同协议透传 ====================
+
+    @Test
+    void chat_requestBody_keepsMaxCompletionTokensWhenClientUsedIt() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, "{\"id\":\"r\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequest(false);
+        request.getGenerationConfig().setMetadata(new java.util.LinkedHashMap<>(Map.of(
+                UnifiedGenerationConfig.MAX_TOKENS_PARAM_KEY, "max_completion_tokens")));
+
+        StepVerifier.create(providerClient.chat(request))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode body = objectMapper.readTree(requestBody.get());
+        assertEquals(256, body.get("max_completion_tokens").intValue());
+        assertTrue(!body.has("max_tokens"), "max_tokens 不应与 max_completion_tokens 同时出现");
+    }
+
+    @Test
+    void chat_requestBody_defaultsToMaxTokensForOtherProtocols() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, "{\"id\":\"r\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.chat(buildRequest(false)))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode body = objectMapper.readTree(requestBody.get());
+        assertEquals(256, body.get("max_tokens").intValue());
+        assertTrue(!body.has("max_completion_tokens"));
+    }
+
+    @Test
+    void chat_requestBody_dropsOrphanToolResultsAndCompletesUnansweredCalls() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, "{\"id\":\"r\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedMessage user = new UnifiedMessage();
+        user.setRole("user");
+        user.setParts(List.of(textPart("查一下")));
+
+        com.code.aigateway.sdk.model.UnifiedToolCall call = new com.code.aigateway.sdk.model.UnifiedToolCall();
+        call.setId("call_a");
+        call.setType("function");
+        call.setToolName("lookup");
+        call.setArgumentsJson("{}");
+
+        UnifiedMessage assistant = new UnifiedMessage();
+        assistant.setRole("assistant");
+        assistant.setParts(List.of());
+        assistant.setToolCalls(List.of(call));
+
+        UnifiedMessage orphan = new UnifiedMessage();
+        orphan.setRole("tool");
+        orphan.setToolCallId("call_unknown");
+        orphan.setParts(List.of(textPart("stale")));
+
+        UnifiedRequest request = buildRequest(false);
+        request.setMessages(List.of(user, assistant, orphan));
+
+        StepVerifier.create(providerClient.chat(request))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode messages = objectMapper.readTree(requestBody.get()).get("messages");
+        // system, user, assistant, 为未回传结果的 call_a 补的占位 tool 消息；孤儿结果被丢弃
+        assertEquals(4, messages.size());
+        assertEquals("tool", messages.get(3).get("role").asText());
+        assertEquals("call_a", messages.get(3).get("tool_call_id").asText());
+    }
+
+    @Test
+    void chat_requestBody_replaysOpenAiOnlyFieldsForSameProtocol() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, "{\"id\":\"r\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequest(false);
+        request.setRequestProtocol("openai-chat");
+        request.setNativeHistory(new java.util.LinkedHashMap<>(Map.of(
+                "store", false,
+                "prompt_cache_key", "cache-key-1",
+                "messages", List.of(Map.of("role", "user", "content", "hi")))));
+
+        StepVerifier.create(providerClient.chat(request))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode body = objectMapper.readTree(requestBody.get());
+        assertFalse(body.get("store").asBoolean());
+        assertEquals("cache-key-1", body.get("prompt_cache_key").asText());
+        assertEquals("hi", body.get("messages").get(0).get("content").asText());
+    }
+
+    private static UnifiedPart textPart(String text) {
+        UnifiedPart part = new UnifiedPart();
+        part.setType("text");
+        part.setText(text);
+        return part;
     }
 
     private OpenAiProviderClient newProviderClient(int timeoutSeconds) {

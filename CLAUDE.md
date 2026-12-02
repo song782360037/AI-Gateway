@@ -162,3 +162,8 @@ Provider API Key 使用 AES-256-GCM 加密存储（`provider_config.api_key_ciph
 - Auto Route 配置和传统模型重定向规则是两套数据结构，候选评分字段在 `auto_route_candidate`。
 - `GatewayException` + `ErrorCode` 用于网关链路异常，`BizException` 用于 Admin 模块业务异常，两者的异常处理器分别处理。
 - `GlobalExceptionHandler` 根据 `ProtocolResolver` 解析的协议，调用对应 `ProtocolAdapter.buildError()` 返回协议格式错误。
+- 入站 DTO 继承 `api/request/ExtensibleRequest`：未声明的字段由 `@JsonAnySetter` 收集、`@JsonAnyGetter` 在 `convertValue` 时写回顶层，SDK 解析器直接读 Map。DTO 只声明统计/校验必需字段，**不要**改成 `Map`/`JsonNode` 直通，也不要移除 `ignoreUnknown`。
+- `AbstractSdkProtocolAdapter.NATIVE_PASSTHROUGH_KEYS` 列出同协议时原样回放的顶层字段（messages/system/input/tools/generationConfig/text 等）；各 Provider 的 `preserveNativeHistory(...)` 只回放自己协议认识的部分，跨协议一律走统一模型重建。
+- `unified.metadata` 是客户端 metadata 的**拷贝**，路由层会往里写网关内部对象；回放时必须从 `nativeHistory` 取原始值。
+- 对 Anthropic 上游只在 `thinkingCompatMode=simplified` 时注入无签名 thinking 占位块；Gemini 3 上游对无签名的历史 functionCall 注入 `GeminiProviderClient.SKIP_THOUGHT_SIGNATURE`。
+- 三个聊天 Provider 都有工具配对修复（孤儿 tool_result 丢弃、未应答 tool_call 补 is_error 占位结果），改消息构建逻辑时保持该行为。

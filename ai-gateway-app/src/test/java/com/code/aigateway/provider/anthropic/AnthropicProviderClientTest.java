@@ -726,9 +726,10 @@ class AnthropicProviderClientTest {
         assertEquals("请帮我查询天气", messages.get(0).get("content").asText());
         assertEquals("assistant", messages.get(1).get("role").asText());
         assertTrue(messages.get(1).get("content").isArray());
-        // content[0]=text, content[1]=thinking(兼容注入), content[2]=tool_use
+        // content[0]=text, content[1..2]=tool_use：非简化兼容模式不再注入无签名的 thinking 占位块
+        assertEquals(3, messages.get(1).get("content").size());
         assertEquals("text", messages.get(1).get("content").get(0).get("type").asText());
-        assertEquals("thinking", messages.get(1).get("content").get(1).get("type").asText());
+        assertEquals("tool_use", messages.get(1).get("content").get(1).get("type").asText());
         assertEquals("tool_use", messages.get(1).get("content").get(2).get("type").asText());
         assertEquals("user", messages.get(2).get("role").asText());
         assertEquals(3, messages.get(2).get("content").size());
@@ -743,9 +744,10 @@ class AnthropicProviderClientTest {
     // ==================== 8. 跨协议兼容：thinking 块注入 ====================
 
     @Test
-    void chat_requestBody_openAiFormatWithoutThinking_injectsThinkingBeforeToolUse() throws Exception {
-        // 模拟 OpenAI 格式请求：assistant 消息只有 text + tool_calls，无 thinking 块
-        // 路由到 Anthropic 兼容 Provider 时需注入 thinking 块
+    void chat_requestBody_openAiFormatWithoutThinking_doesNotInjectUnsignedThinkingAndCompletesPairing() throws Exception {
+        // 模拟 OpenAI 格式请求：assistant 消息只有 text + tool_calls，无 thinking 块。
+        // 官方 Anthropic 会拒绝无签名的 thinking 块，因此不再注入占位块；
+        // 未回传结果的 tool_use 由配对修复补一条 is_error 的占位 tool_result
         startServer(exchange -> {
             captureRequest(exchange);
             writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
@@ -786,17 +788,66 @@ class AnthropicProviderClientTest {
 
         JsonNode body = objectMapper.readTree(requestBody.get());
         JsonNode messages = body.get("messages");
-        assertEquals(2, messages.size());
-        // messages[0]=user, messages[1]=assistant
+        // messages[0]=user, messages[1]=assistant, messages[2]=user（补占位 tool_result）
+        assertEquals(3, messages.size());
         JsonNode assistantContent = messages.get(1).get("content");
         assertTrue(assistantContent.isArray());
-        // content[0]=text, content[1]=thinking(兼容注入), content[2]=tool_use
-        assertEquals(3, assistantContent.size());
+        // content[0]=text, content[1]=tool_use — 无 thinking 占位块
+        assertEquals(2, assistantContent.size());
         assertEquals("text", assistantContent.get(0).get("type").asText());
-        assertEquals("thinking", assistantContent.get(1).get("type").asText());
-        assertEquals("", assistantContent.get(1).get("thinking").asText());
-        assertEquals("tool_use", assistantContent.get(2).get("type").asText());
-        assertEquals("call_openai_1", assistantContent.get(2).get("id").asText());
+        assertEquals("tool_use", assistantContent.get(1).get("type").asText());
+        assertEquals("call_openai_1", assistantContent.get(1).get("id").asText());
+        JsonNode completed = messages.get(2).get("content");
+        assertEquals("tool_result", completed.get(0).get("type").asText());
+        assertEquals("call_openai_1", completed.get(0).get("tool_use_id").asText());
+        assertTrue(completed.get(0).get("is_error").asBoolean());
+    }
+
+    @Test
+    void chat_requestBody_simplifiedCompatMode_injectsThinkingBeforeToolUse() throws Exception {
+        // 简化兼容模式（第三方 Anthropic 兼容 API，如 DeepSeek/MiMo）要求 tool_use 所在消息包含 thinking 块，
+        // 仅在该模式下注入占位块
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {
+                      "id": "msg_compat_simplified",
+                      "type": "message",
+                      "role": "assistant",
+                      "model": "deepseek-chat",
+                      "content": [{"type":"text","text":"ok"}],
+                      "stop_reason": "end_turn",
+                      "usage": {"input_tokens": 10, "output_tokens": 2}
+                    }
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedToolCall toolCall = new UnifiedToolCall();
+        toolCall.setId("call_simplified");
+        toolCall.setType("function");
+        toolCall.setToolName("search");
+        toolCall.setArgumentsJson("{}");
+
+        UnifiedMessage assistantMsg = new UnifiedMessage();
+        assistantMsg.setRole("assistant");
+        assistantMsg.setParts(null);
+        assistantMsg.setToolCalls(List.of(toolCall));
+
+        UnifiedRequest request = buildCompatTestRequest("deepseek-chat", assistantMsg, "查一下");
+        request.setMetadata(new java.util.HashMap<>(Map.of(
+                com.code.aigateway.provider.AbstractProviderClient.META_THINKING_COMPAT_MODE, "simplified")));
+
+        StepVerifier.create(providerClient.chat(request))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode messages = objectMapper.readTree(requestBody.get()).get("messages");
+        JsonNode assistantContent = messages.get(1).get("content");
+        // content[0]=thinking(兼容注入), content[1]=tool_use
+        assertEquals(2, assistantContent.size());
+        assertEquals("thinking", assistantContent.get(0).get("type").asText());
+        assertEquals("tool_use", assistantContent.get(1).get("type").asText());
     }
 
     @Test
@@ -845,8 +896,8 @@ class AnthropicProviderClientTest {
 
         JsonNode body = objectMapper.readTree(requestBody.get());
         JsonNode messages = body.get("messages");
-        assertEquals(2, messages.size());
-        // messages[0]=user, messages[1]=assistant
+        // messages[0]=user, messages[1]=assistant, messages[2]=user（补占位 tool_result）
+        assertEquals(3, messages.size());
         JsonNode assistantContent = messages.get(1).get("content");
         // content[0]=thinking(原始), content[1]=text, content[2]=tool_use — 无重复注入
         assertEquals(3, assistantContent.size());
@@ -857,7 +908,7 @@ class AnthropicProviderClientTest {
     }
 
     @Test
-    void chat_requestBody_noPartsWithToolCalls_injectsThinking() throws Exception {
+    void chat_requestBody_noPartsWithToolCalls_keepsToolUseWithoutInjection() throws Exception {
         // OpenAI 格式：assistant 消息只有 tool_calls 无 parts
         startServer(exchange -> {
             captureRequest(exchange);
@@ -894,11 +945,107 @@ class AnthropicProviderClientTest {
 
         JsonNode body = objectMapper.readTree(requestBody.get());
         JsonNode assistantContent = body.get("messages").get(1).get("content");
-        // content[0]=thinking(注入), content[1]=tool_use — 无 text 块
-        assertEquals(2, assistantContent.size());
-        assertEquals("thinking", assistantContent.get(0).get("type").asText());
-        assertEquals("tool_use", assistantContent.get(1).get("type").asText());
-        assertEquals("call_no_parts", assistantContent.get(1).get("id").asText());
+        // content[0]=tool_use — 无 text 块，也不注入无签名的 thinking 占位块
+        assertEquals(1, assistantContent.size());
+        assertEquals("tool_use", assistantContent.get(0).get("type").asText());
+        assertEquals("call_no_parts", assistantContent.get(0).get("id").asText());
+    }
+
+    // ==================== 8b. effort 位置 / tool_choice=none / 孤儿 tool_result ====================
+
+    @Test
+    void chat_requestBody_effortGoesToTopLevelOutputConfig() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {"id":"msg_effort","type":"message","role":"assistant","model":"claude-sonnet-4-6",
+                     "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+                     "usage":{"input_tokens":1,"output_tokens":1}}
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildBasicRequest(false);
+        request.getGenerationConfig().setReasoningEffort("high");
+
+        StepVerifier.create(providerClient.chat(request))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode body = objectMapper.readTree(requestBody.get());
+        // effort 是请求顶层 output_config 的字段，不属于 thinking 对象
+        assertEquals("high", body.at("/output_config/effort").asText());
+        assertEquals("adaptive", body.at("/thinking/type").asText());
+        assertTrue(!body.get("thinking").has("output_config"));
+    }
+
+    @Test
+    void chat_requestBody_toolChoiceNoneOmitsTools() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {"id":"msg_none","type":"message","role":"assistant","model":"claude-sonnet-4-6",
+                     "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+                     "usage":{"input_tokens":1,"output_tokens":1}}
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequestWithTools(false);
+        request.getToolChoice().setType("none");
+        request.getToolChoice().setToolName(null);
+
+        StepVerifier.create(providerClient.chat(request))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode body = objectMapper.readTree(requestBody.get());
+        assertTrue(!body.has("tools"), "tool_choice=none 时不应声明工具");
+        assertTrue(!body.has("tool_choice"));
+    }
+
+    @Test
+    void chat_requestBody_dropsOrphanToolResult() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {"id":"msg_orphan","type":"message","role":"assistant","model":"claude-sonnet-4-6",
+                     "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",
+                     "usage":{"input_tokens":1,"output_tokens":1}}
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedToolCall call = new UnifiedToolCall();
+        call.setId("call_a");
+        call.setType("function");
+        call.setToolName("lookup");
+        call.setArgumentsJson("{}");
+
+        UnifiedMessage assistantMsg = new UnifiedMessage();
+        assistantMsg.setRole("assistant");
+        assistantMsg.setParts(List.of());
+        assistantMsg.setToolCalls(List.of(call));
+
+        UnifiedMessage orphan = new UnifiedMessage();
+        orphan.setRole("tool");
+        orphan.setToolCallId("call_unknown");
+        orphan.setParts(List.of(textPart("stale")));
+
+        UnifiedRequest request = buildCompatTestRequest("claude-sonnet-4-6", assistantMsg, "查一下");
+        request.setMessages(List.of(request.getMessages().getFirst(), assistantMsg, orphan));
+
+        StepVerifier.create(providerClient.chat(request))
+                .assertNext(response -> assertEquals("stop", response.getFinishReason()))
+                .verifyComplete();
+
+        JsonNode messages = objectMapper.readTree(requestBody.get()).get("messages");
+        // user, assistant, 为 call_a 补的占位 tool_result；孤儿结果被丢弃
+        assertEquals(3, messages.size());
+        JsonNode results = messages.get(2).get("content");
+        assertEquals(1, results.size());
+        assertEquals("call_a", results.get(0).get("tool_use_id").asText());
+        assertTrue(results.get(0).get("is_error").asBoolean());
     }
 
     // ==================== 9. 工具定义构建 ====================

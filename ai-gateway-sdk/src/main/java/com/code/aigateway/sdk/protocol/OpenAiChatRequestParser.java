@@ -22,6 +22,9 @@ class OpenAiChatRequestParser {
     private static final Set<String> STRING_TOOL_CHOICES = Set.of("auto", "none", "required");
     private static final Set<String> RESPONSE_FORMAT_TYPES = Set.of("text", "json_object", "json_schema");
 
+    /** generationConfig.metadata 键：客户端声明最大输出 token 时使用的参数名。 */
+    private static final String MAX_TOKENS_PARAM_KEY = UnifiedGenerationConfig.MAX_TOKENS_PARAM_KEY;
+
     private final ObjectMapper objectMapper;
 
     OpenAiChatRequestParser(ObjectMapper objectMapper) {
@@ -41,7 +44,10 @@ class OpenAiChatRequestParser {
         unified.setResponseProtocol("openai-chat");
         unified.setModel(ProtocolUtils.requireString(req, "model", "model is required"));
         unified.setStream(Boolean.TRUE.equals(req.get("stream")));
-        unified.setMetadata((Map<String, Object>) req.get("metadata"));
+        // 拷贝而非引用：路由层会向 unified.metadata 写入网关内部对象，不能污染客户端原始 metadata（同协议回放时会上行）
+        if (req.get("metadata") instanceof Map<?, ?> metadata) {
+            unified.setMetadata(ProtocolUtils.toStringMap(metadata));
+        }
 
         // stream_options 存入 metadata（不做深层解析）
         if (req.get("stream_options") instanceof Map<?, ?> streamOpts) {
@@ -240,12 +246,18 @@ class OpenAiChatRequestParser {
         UnifiedGenerationConfig config = new UnifiedGenerationConfig();
         config.setTemperature(req.get("temperature") instanceof Number n ? n.doubleValue() : null);
         config.setTopP(req.get("top_p") instanceof Number n ? n.doubleValue() : null);
-        // 优先使用 max_completion_tokens
+        // 优先使用 max_completion_tokens，并记住客户端使用的字段名，出站时沿用同名参数
+        //（o 系列 / GPT-5 拒绝 max_tokens，而部分第三方兼容上游只认识 max_tokens）
         Object maxTokens = req.get("max_completion_tokens");
-        if (!(maxTokens instanceof Number)) {
+        boolean completionKey = maxTokens instanceof Number;
+        if (!completionKey) {
             maxTokens = req.get("max_tokens");
         }
         config.setMaxOutputTokens(maxTokens instanceof Number n ? n.intValue() : null);
+        if (maxTokens instanceof Number) {
+            config.setMetadata(new java.util.LinkedHashMap<>());
+            config.getMetadata().put(MAX_TOKENS_PARAM_KEY, completionKey ? "max_completion_tokens" : "max_tokens");
+        }
 
         // reasoning_effort（OpenAI Chat Completions 原生格式）
         String reasoningEffort = (String) req.get("reasoning_effort");

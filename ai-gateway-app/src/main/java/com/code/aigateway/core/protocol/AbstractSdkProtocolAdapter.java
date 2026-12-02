@@ -45,13 +45,34 @@ public abstract class AbstractSdkProtocolAdapter implements ProtocolAdapter {
 
     // ==================== SDK ProtocolAdapter 方法委托 ====================
 
+    /**
+     * 入站请求中由网关原样保留、仅在"请求协议 == 上游协议"时回放的顶层字段。
+     * <p>
+     * 消息与系统提示之外的这些字段（如 OpenAI 的 {@code store}、Responses 的 {@code text.format}、
+     * Anthropic 的 {@code mcp_servers}、Gemini 的 {@code generationConfig}）没有统一的中间表示，
+     * 跨协议时由各 Provider 按统一模型重建，同协议时直接使用原始值，避免重建导致的丢失。
+     * </p>
+     */
+    static final List<String> NATIVE_PASSTHROUGH_KEYS = List.of(
+            "messages", "system", "input", "instructions", "contents", "systemInstruction",
+            // OpenAI Chat / Responses 共有
+            "store", "service_tier", "prompt_cache_key", "safety_identifier", "metadata",
+            // OpenAI Chat 专有
+            "logit_bias", "prediction", "web_search_options", "audio", "modalities", "verbosity",
+            // OpenAI Responses 专有
+            "text", "include", "truncation", "conversation", "background", "max_tool_calls", "top_logprobs",
+            // Anthropic 专有
+            "thinking", "output_config", "context_management", "mcp_servers", "inference_geo",
+            // Gemini 专有
+            "tools", "toolConfig", "generationConfig", "labels");
+
     @Override
     public UnifiedRequest parse(Object rawRequest) {
         Map<String, Object> input = requestMapper.convertValue(rawRequest, new TypeReference<>() {});
         UnifiedRequest parsed = sdkAdapter().parse(input);
         Map<String, Object> history = parsed.getNativeHistory() == null
                 ? new LinkedHashMap<>() : new LinkedHashMap<>(parsed.getNativeHistory());
-        for (String key : List.of("messages", "system", "input", "instructions", "contents", "systemInstruction")) {
+        for (String key : NATIVE_PASSTHROUGH_KEYS) {
             if (input.containsKey(key)) {
                 history.put(key, input.get(key));
             }

@@ -21,8 +21,8 @@ import java.util.Set;
  */
 class AnthropicRequestParser {
 
-    /** Anthropic 允许的字符串 tool_choice 值 */
-    private static final Set<String> STRING_TOOL_CHOICES = Set.of("auto", "any");
+    /** Anthropic 允许的字符串 tool_choice 值（none 表示本轮不调用任何工具） */
+    private static final Set<String> STRING_TOOL_CHOICES = Set.of("auto", "any", "none");
 
     private final ObjectMapper objectMapper;
 
@@ -47,7 +47,10 @@ class AnthropicRequestParser {
         unified.setResponseProtocol("anthropic");
         unified.setModel(ProtocolUtils.requireString(req, "model", "model is required"));
         unified.setStream(Boolean.TRUE.equals(req.get("stream")));
-        unified.setMetadata((Map<String, Object>) req.get("metadata"));
+        // 拷贝而非引用：路由层会向 unified.metadata 写入网关内部对象，不能污染客户端原始 metadata（同协议回放时会上行）
+        if (req.get("metadata") instanceof Map<?, ?> metadata) {
+            unified.setMetadata(toStringMap(metadata));
+        }
         unified.setSystemPrompt(extractSystemPrompt(req.get("system")));
 
         // 生成配置
@@ -71,7 +74,7 @@ class AnthropicRequestParser {
         if (unified.anthropicServerToolParam() != null) nativeFields.put("messages", messages);
         unified.setNativeHistory(nativeFields);
 
-        // 解析 output_config.format（JSON Schema 输出）
+        // 解析 output_config：format（JSON Schema 输出）与 effort（推理强度，位于请求顶层而非 thinking 内部）
         if (req.get("output_config") instanceof Map<?, ?> outputConfig) {
             Map<String, Object> oc = toStringMap(outputConfig);
             if (oc.get("format") instanceof Map<?, ?> formatMap) {
@@ -86,6 +89,9 @@ class AnthropicRequestParser {
                     responseFormat.setStrict((Boolean) jsMap.get("strict"));
                     unified.setResponseFormat(responseFormat);
                 }
+            }
+            if (oc.get("effort") instanceof String effort && !effort.isBlank()) {
+                applyTopLevelEffort(unified.getGenerationConfig(), effort);
             }
         }
 
@@ -389,7 +395,7 @@ class AnthropicRequestParser {
         UnifiedToolChoice choice = new UnifiedToolChoice();
         if (toolChoiceObj instanceof String str) {
             if (!STRING_TOOL_CHOICES.contains(str)) {
-                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "tool_choice must be auto or any", "tool_choice");
+                throw new ProtocolException(ErrorCode.INVALID_REQUEST, "tool_choice must be auto, any or none", "tool_choice");
             }
             choice.setType(str);
             return choice;
@@ -440,6 +446,26 @@ class AnthropicRequestParser {
         }
 
         return config;
+    }
+
+    /**
+     * 应用请求顶层 output_config.effort。
+     * <p>显式 thinking.type=disabled 时忽略 effort；否则即使未传 thinking 也启用推理并记录强度，
+     * 与 Anthropic 对 adaptive 模型"仅指定 effort 即可开启思考"的语义一致。</p>
+     */
+    private void applyTopLevelEffort(UnifiedGenerationConfig config, String effort) {
+        UnifiedReasoningConfig reasoning = config.getReasoning();
+        if (reasoning == null) {
+            reasoning = new UnifiedReasoningConfig();
+            reasoning.setEnabled(true);
+            reasoning.setSummary("auto");
+            config.setReasoning(reasoning);
+        } else if (Boolean.FALSE.equals(reasoning.getEnabled())) {
+            return;
+        } else if (reasoning.getEnabled() == null) {
+            reasoning.setEnabled(true);
+        }
+        reasoning.setEffort(effort);
     }
 
     /** 解析 Anthropic thinking 配置（支持 enabled / adaptive / disabled） */

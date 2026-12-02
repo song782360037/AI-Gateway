@@ -122,10 +122,9 @@ class ReasoningSemanticMapperTest {
             Map<String, Object> thinking = mapper.toAnthropicThinking(r);
             assertThat(thinking).isNotNull();
             assertThat(thinking.get("type")).isEqualTo("adaptive");
-            @SuppressWarnings("unchecked")
-            Map<String, Object> outputConfig = (Map<String, Object>) thinking.get("output_config");
-            assertThat(outputConfig).isNotNull();
-            assertThat(outputConfig.get("effort")).isEqualTo("high");
+            // effort 位于请求顶层 output_config，而非 thinking 对象内部
+            assertThat(thinking).doesNotContainKey("output_config");
+            assertThat(mapper.toAnthropicEffort(r, false)).isEqualTo("high");
         }
 
         @Test

@@ -10,6 +10,7 @@ import com.code.aigateway.sdk.model.UnifiedOutput;
 import com.code.aigateway.sdk.model.UnifiedPart;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedResponse;
+import com.code.aigateway.sdk.model.UnifiedResponseFormat;
 import com.code.aigateway.sdk.model.UnifiedStreamEvent;
 import com.code.aigateway.sdk.model.UnifiedReasoningConfig;
 import com.code.aigateway.sdk.model.UnifiedTool;
@@ -205,15 +206,30 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
             }
         }
 
-        // 工具定义
-        if (request.getTools() != null && !request.getTools().isEmpty()) {
+        // 工具定义：tool_choice=none 时不声明工具，保证任何上游都不会调用工具
+        boolean toolsDisabled = request.getToolChoice() != null && "none".equals(request.getToolChoice().getType());
+        if (!toolsDisabled && request.getTools() != null && !request.getTools().isEmpty()) {
             body.put("tools", buildTools(request.getTools()));
         }
         if (request.getToolChoice() != null) {
-            body.put("tool_choice", buildToolChoice(request.getToolChoice()));
+            Object toolChoice = buildToolChoice(request.getToolChoice());
+            if (toolChoice != null) {
+                body.put("tool_choice", toolChoice);
+            }
         }
-        preserveNativeHistory(request, body, "openai-responses", "input", "instructions", "tool_choice");
-        if ("openai-responses".equals(request.getRequestProtocol()) && request.getNativeHistory() != null
+        // 结构化输出：其他协议的 response_format 映射为 Responses 的 text.format
+        //（同协议时下方原生回放会直接使用客户端的 text 字段）
+        if (request.getResponseFormat() != null) {
+            body.put("text", Map.of("format", buildTextFormat(request.getResponseFormat())));
+        }
+        // 同协议：网关没有统一表示的 Responses 专有参数原样回放，避免重建丢失
+        preserveNativeHistory(request, body, "openai-responses", "input", "instructions", "text",
+                "include", "truncation", "store", "conversation", "service_tier", "prompt_cache_key",
+                "safety_identifier", "background", "max_tool_calls", "top_logprobs", "metadata");
+        if (!toolsDisabled) {
+            preserveNativeHistory(request, body, "openai-responses", "tool_choice");
+        }
+        if (!toolsDisabled && "openai-responses".equals(request.getRequestProtocol()) && request.getNativeHistory() != null
                 && request.getNativeHistory().get("tools") instanceof List<?> tools) {
             // Preserve native tool options; normalize the legacy nested function shorthand.
             body.put("tools", tools.stream().map(tool -> {
@@ -422,10 +438,33 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
 
     private Object buildToolChoice(UnifiedToolChoice choice) {
         if (choice.getType() == null) return null;
+        if ("none".equals(choice.getType())) {
+            // tool_choice=none 时不声明工具，保证任何上游都不会调用工具
+            return null;
+        }
         if (!"specific".equals(choice.getType())) {
             return choice.getType();
         }
         return Map.of("type", "function", "name", choice.getToolName());
+    }
+
+    /** 将统一的 response_format 编码为 Responses 的 text.format。 */
+    private static Map<String, Object> buildTextFormat(UnifiedResponseFormat format) {
+        Map<String, Object> textFormat = new LinkedHashMap<>();
+        textFormat.put("type", format.getType());
+        if ("json_schema".equals(format.getType())) {
+            textFormat.put("name", format.getName() != null ? format.getName() : "response");
+            if (format.getStrict() != null) {
+                textFormat.put("strict", format.getStrict());
+            }
+            if (format.getSchema() != null) {
+                textFormat.put("schema", format.getSchema());
+            }
+            if (format.getDescription() != null) {
+                textFormat.put("description", format.getDescription());
+            }
+        }
+        return textFormat;
     }
 
     // ==================== 响应解析 ====================
@@ -572,7 +611,9 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
     private Flux<UnifiedStreamEvent> parseStreamEvent(ServerSentEvent<String> event, OpenAiResponsesStreamParser state,
                                                        boolean nativeStream) {
         String data = event.data();
-        if (data == null || data.isBlank()) {
+        // 官方 Responses API 不发送 [DONE]，但 sub2api 等兼容上游会在 response.completed 之后追加，
+        // 该终止符不是 JSON，必须跳过而不是当作流解析错误
+        if (data == null || data.isBlank() || "[DONE]".equals(data.trim())) {
             return Flux.empty();
         }
 

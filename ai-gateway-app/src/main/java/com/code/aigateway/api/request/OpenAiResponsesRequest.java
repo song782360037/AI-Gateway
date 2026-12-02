@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.util.List;
 import java.util.Map;
@@ -23,8 +24,9 @@ import java.util.Map;
  * </p>
  */
 @Data
+@EqualsAndHashCode(callSuper = true)
 @JsonIgnoreProperties(ignoreUnknown = true)
-public class OpenAiResponsesRequest implements StatsRequestInfo {
+public class OpenAiResponsesRequest extends ExtensibleRequest implements StatsRequestInfo {
 
     /** 模型名称（必填） */
     @NotBlank
@@ -86,8 +88,9 @@ public class OpenAiResponsesRequest implements StatsRequestInfo {
      * Responses API 输入项（联合类型）
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class InputItem {
+    public static class InputItem extends ExtensibleRequest {
 
         /** 项类型：message、function_call、function_call_output */
         private String type;
@@ -125,8 +128,9 @@ public class OpenAiResponsesRequest implements StatsRequestInfo {
      * </p>
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class ToolDef {
+    public static class ToolDef extends ExtensibleRequest {
 
         /** 工具类型：function */
         private String type;
@@ -152,8 +156,9 @@ public class OpenAiResponsesRequest implements StatsRequestInfo {
      * 函数定义
      */
     @Data
+    @EqualsAndHashCode(callSuper = true)
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public static class FunctionDef {
+    public static class FunctionDef extends ExtensibleRequest {
 
         /** 函数名称 */
         private String name;

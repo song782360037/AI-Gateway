@@ -11,6 +11,12 @@ import java.util.Map;
 @Data
 public class UnifiedGenerationConfig {
 
+    /**
+     * {@link #metadata} 键：客户端声明最大输出 token 时使用的参数名（max_tokens / max_completion_tokens）。
+     * <p>由 OpenAI Chat 解析器写入，OpenAI 兼容上游出站时沿用，避免 o 系列 / GPT-5 拒绝 max_tokens。</p>
+     */
+    public static final String MAX_TOKENS_PARAM_KEY = "max_tokens_param";
+
     /** 温度参数（0-2） */
     private Double temperature;
 

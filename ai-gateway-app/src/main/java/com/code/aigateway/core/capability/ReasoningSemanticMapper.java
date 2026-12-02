@@ -112,10 +112,10 @@ public class ReasoningSemanticMapper {
         }
 
         // 完整模式：输出所有 Anthropic 原生 thinking 字段
-        // 有 effort 时优先使用 adaptive 模式（Claude 4.6+），budgetTokens 仅作为 enabled 模式的 fallback
+        // 有 effort 时优先使用 adaptive 模式（Claude 4.6+），budgetTokens 仅作为 enabled 模式的 fallback。
+        // effort 不属于 thinking 对象，而是请求顶层的 output_config.effort，由 toAnthropicEffort 单独输出。
         if (reasoning.getEffort() != null && !reasoning.getEffort().isBlank()) {
             thinking.put("type", "adaptive");
-            thinking.put("output_config", Map.of("effort", reasoning.getEffort()));
         } else {
             thinking.put("type", "enabled");
             thinking.put("budget_tokens", toAnthropicBudgetTokens(reasoning));
@@ -133,6 +133,18 @@ public class ReasoningSemanticMapper {
             thinking.put("display", reasoning.getDisplayMode());
         }
         return thinking;
+    }
+
+    /**
+     * 将统一语义映射为 Anthropic 请求顶层的 output_config.effort。
+     * <p>仅在 thinking 已启用且配置了 effort 时返回值；简化模式下第三方兼容 API 不认识该字段，返回 null。</p>
+     */
+    public String toAnthropicEffort(UnifiedReasoningConfig reasoning, boolean simplified) {
+        if (simplified || reasoning == null || !Boolean.TRUE.equals(reasoning.getEnabled())) {
+            return null;
+        }
+        String effort = reasoning.getEffort();
+        return effort == null || effort.isBlank() ? null : effort;
     }
 
     /**
