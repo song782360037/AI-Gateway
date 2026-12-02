@@ -56,9 +56,10 @@ FROM eclipse-temurin:21-jre-alpine
 # 设置工作目录
 WORKDIR /app
 
-# 设置时区为上海时间，并安装必要工具（合并 RUN 减少镜像层数）
+# 设置时区为上海时间，并安装必要工具（apk 使用阿里云镜像加速，合并 RUN 减少镜像层数）
 ENV TZ=Asia/Shanghai
-RUN apk add --no-cache tzdata curl && \
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories && \
+    apk add --no-cache tzdata curl && \
     ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && \
     echo $TZ > /etc/timezone
 
