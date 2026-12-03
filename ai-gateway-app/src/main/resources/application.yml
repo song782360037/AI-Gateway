@@ -113,6 +113,10 @@ gateway:
   http-client:
     max-connections: 500
     connect-timeout-ms: 30000
+    remote-image: # 跨协议请求中 http(s) 图片 URL 的内联拉取（Gemini 上游使用）
+      enabled: true
+      max-bytes: 5242880     # 单张图片上限 5MB
+      timeout-ms: 10000
 
 # 优雅停机
 server:
