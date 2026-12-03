@@ -118,8 +118,18 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         List<Map<String, Object>> outputItems = new ArrayList<>();
 
         // thinking 编码为 reasoning output item（summary_text）
-        List<UnifiedPart> thinkingParts = response.collectThinkingParts();
-        if (!thinkingParts.isEmpty()) {
+        // 不能用 collectThinkingParts()：它会过滤掉没有文本的 redacted_thinking
+        List<UnifiedPart> thinkingParts = new ArrayList<>();
+        if (response.getOutputs() != null) {
+            for (UnifiedOutput output : response.getOutputs()) {
+                if (output.getParts() == null) continue;
+                for (UnifiedPart part : output.getParts()) {
+                    if (UnifiedPart.TYPE_THINKING.equals(part.getType())) thinkingParts.add(part);
+                }
+            }
+        }
+        boolean anySigned = thinkingParts.stream().anyMatch(OpenAiResponsesProtocolAdapter::hasThinkingSignature);
+        if (!thinkingParts.isEmpty() && !anySigned) {
             Map<String, Object> reasoningItem = new LinkedHashMap<>();
             reasoningItem.put("type", "reasoning");
             reasoningItem.put("id", "rs_" + response.getId());
@@ -133,6 +143,23 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             }
             reasoningItem.put("summary", summaries);
             outputItems.add(reasoningItem);
+        } else {
+            // 带签名的 thinking（来自 Anthropic 上游）：每个块单独一个 reasoning item，签名放进 encrypted_content 以便回放
+            int i = 0;
+            for (UnifiedPart tp : thinkingParts) {
+                Map<String, Object> reasoningItem = new LinkedHashMap<>();
+                reasoningItem.put("type", "reasoning");
+                reasoningItem.put("id", "rs_" + response.getId() + "_" + i++);
+                Map<String, Object> summary = new LinkedHashMap<>();
+                summary.put("type", "summary_text");
+                summary.put("text", tp.getText() != null ? tp.getText() : "");
+                reasoningItem.put("summary", List.of(summary));
+                String encrypted = toEncryptedContent(tp);
+                if (encrypted != null) {
+                    reasoningItem.put("encrypted_content", encrypted);
+                }
+                outputItems.add(reasoningItem);
+            }
         }
 
         // 文本内容编码为 output_text item
@@ -217,12 +244,31 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             events.addAll(encodeTextDeltaEvent(event, ctx));
         } else if ("thinking_delta".equals(event.getType())) {
             events.addAll(encodeThinkingDeltaEvent(event, ctx));
+        } else if ("signature_delta".equals(event.getType())) {
+            events.addAll(encodeSignatureDeltaEvent(event, ctx));
         } else if ("tool_call".equals(event.getType())) {
             events.addAll(encodeToolCallStreamEvent(event, ctx));
         } else if ("tool_call_delta".equals(event.getType())) {
             events.addAll(encodeToolCallDeltaStreamEvent(event, ctx));
         }
         return events;
+    }
+
+    private static boolean hasThinkingSignature(UnifiedPart part) {
+        return toEncryptedContent(part) != null;
+    }
+
+    /** thinking part → encrypted_content 信封；没有签名/脱敏数据时返回 null */
+    private static String toEncryptedContent(UnifiedPart part) {
+        if (part.getAttributes() == null) {
+            return null;
+        }
+        if (ThinkingSignatureEnvelope.KIND_REDACTED.equals(part.getAttributes().get("anthropic_type"))
+                && part.getAttributes().get("data") instanceof String data) {
+            return ThinkingSignatureEnvelope.encode(ThinkingSignatureEnvelope.KIND_REDACTED, data);
+        }
+        return part.getAttributes().get("signature") instanceof String signature
+                ? ThinkingSignatureEnvelope.encode(ThinkingSignatureEnvelope.KIND_THINKING, signature) : null;
     }
 
     /** Assign a monotonically increasing sequence across all events of one response. */
@@ -310,6 +356,26 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
 
         events.add(streamEvent("response.output_text.delta", delta, ctx));
 
+        return events;
+    }
+
+    /** signature_delta：把 Anthropic 签名放进当前 reasoning item 的 encrypted_content（在 output_item.done 前生效） */
+    private List<EncodedEvent> encodeSignatureDeltaEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        StreamEncodeContext.ResponsesStreamState state = ctx.responses();
+        String signature = event.getContentBlock() != null && event.getContentBlock().get("signature") instanceof String s
+                ? s : null;
+        if (signature == null) {
+            return List.of();
+        }
+        List<EncodedEvent> events = new ArrayList<>();
+        if (!state.isReasoningBlockOpen()) {
+            events.addAll(encodeThinkingDeltaEvent(UnifiedStreamEvent.thinkingDelta(""), ctx));
+        }
+        int idx = state.getReasoningOutputItemIndex();
+        if (idx >= 0 && idx < ctx.responses().output.items.size()) {
+            ctx.responses().output.items.get(idx).put("encrypted_content",
+                    ThinkingSignatureEnvelope.encode(ThinkingSignatureEnvelope.KIND_THINKING, signature));
+        }
         return events;
     }
 
@@ -609,7 +675,21 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         } else if ("reasoning".equals(type)) {
             UnifiedPart part = new UnifiedPart();
             part.setType("thinking");
-            part.setAttributes(Map.of("responses_reasoning", new LinkedHashMap<>(item)));
+            Map<String, Object> attributes = new LinkedHashMap<>();
+            attributes.put("responses_reasoning", new LinkedHashMap<>(item));
+            if (item.get("encrypted_content") instanceof String encrypted) {
+                ThinkingSignatureEnvelope.Decoded decoded = ThinkingSignatureEnvelope.decode(encrypted);
+                if (decoded != null) {
+                    attributes.put("anthropic_type", decoded.redacted() ? ThinkingSignatureEnvelope.KIND_REDACTED
+                            : ThinkingSignatureEnvelope.KIND_THINKING);
+                    if (decoded.redacted()) {
+                        attributes.put("data", decoded.payload());
+                    } else {
+                        attributes.put("signature", decoded.payload());
+                    }
+                }
+            }
+            part.setAttributes(attributes);
             if (item.get("summary") instanceof List<?> summary) {
                 part.setText(summary.stream().filter(Map.class::isInstance).map(Map.class::cast)
                         .map(block -> block.get("text")).filter(String.class::isInstance)
