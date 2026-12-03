@@ -1,5 +1,6 @@
 package com.code.aigateway.provider.anthropic;
 
+import com.code.aigateway.core.protocol.ToolSchemaSanitizer;
 import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
 import com.code.aigateway.sdk.error.ErrorCode;
@@ -763,7 +764,7 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                 toolDef.put("description", tool.getDescription());
             }
             if (tool.getInputSchema() != null) {
-                toolDef.put("input_schema", tool.getInputSchema());
+                toolDef.put("input_schema", ToolSchemaSanitizer.sanitize(tool.getInputSchema(), ToolSchemaSanitizer.Target.ANTHROPIC));
             }
             if (tool.getStrict() != null) {
                 toolDef.put("strict", tool.getStrict());

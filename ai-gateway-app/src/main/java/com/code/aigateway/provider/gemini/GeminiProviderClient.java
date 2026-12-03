@@ -1,5 +1,6 @@
 package com.code.aigateway.provider.gemini;
 
+import com.code.aigateway.core.protocol.ToolSchemaSanitizer;
 import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
 import com.code.aigateway.sdk.error.ErrorCode;
@@ -450,7 +451,10 @@ public class GeminiProviderClient extends AbstractProviderClient {
                         // Gemini 2.5+ 的 responseJsonSchema 接受标准 JSON Schema；更早的模型只认识
                         // OpenAPI 子集的 responseSchema，且会拒绝未知字段
                         boolean supportsJsonSchema = modelVersionAtLeast(request.getModel(), 2, 5);
-                        config.put(supportsJsonSchema ? "responseJsonSchema" : "responseSchema", responseFormat.getSchema());
+                        Map<String, Object> schema = supportsJsonSchema
+                                ? responseFormat.getSchema()
+                                : ToolSchemaSanitizer.sanitize(responseFormat.getSchema(), ToolSchemaSanitizer.Target.GEMINI);
+                        config.put(supportsJsonSchema ? "responseJsonSchema" : "responseSchema", schema);
                     }
                 }
             }
@@ -502,7 +506,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
                     func.put("description", tool.getDescription());
                 }
                 if (tool.getInputSchema() != null) {
-                    func.put("parameters", tool.getInputSchema());
+                    func.put("parameters", ToolSchemaSanitizer.sanitize(tool.getInputSchema(), ToolSchemaSanitizer.Target.GEMINI));
                 }
                 declarations.add(func);
             }
