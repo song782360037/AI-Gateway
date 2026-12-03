@@ -197,7 +197,7 @@ class AbstractProviderClientKeyRetryTest {
             ).expectNext("ok").verifyComplete();
 
             // 验证 metadata 被更新为降级后的 Key prefix
-            String updatedPrefix = (String) request.getMetadata().get("usedApiKeyPrefix");
+            String updatedPrefix = (String) request.getInternalContext().get("usedApiKeyPrefix");
             assertNotNull(updatedPrefix);
             assertNotEquals("sk-key-a***aaa", updatedPrefix);
         }
