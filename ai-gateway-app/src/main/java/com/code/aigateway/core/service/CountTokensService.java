@@ -103,7 +103,7 @@ public class CountTokensService {
 
         // 注入 thinking 兼容模式，供 Provider Client 的 isSimplifiedThinkingMode 读取
         if (route.getThinkingCompatMode() != null) {
-            req.getMetadata().put(AbstractProviderClient.META_THINKING_COMPAT_MODE, route.getThinkingCompatMode());
+            req.getInternalContext().put(AbstractProviderClient.META_THINKING_COMPAT_MODE, route.getThinkingCompatMode());
         }
     }
 }

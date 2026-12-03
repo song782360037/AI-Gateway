@@ -72,12 +72,12 @@ class AbstractProviderClientKeyRetryTest {
         ctx.setProviderTimeoutSeconds(60);
         request.setExecutionContext(ctx);
 
-        // 设置 metadata
-        Map<String, Object> metadata = new HashMap<>();
-        metadata.put("providerKeyEntries", keys);
-        metadata.put("keySelectionStrategy", strategy);
-        metadata.put("statsContext", new RequestStatsContext());
-        request.setMetadata(metadata);
+        // 设置网关内部上下文（候选 Key、Key 选择策略、统计上下文）
+        Map<String, Object> internalContext = new HashMap<>();
+        internalContext.put("providerKeyEntries", keys);
+        internalContext.put("keySelectionStrategy", strategy);
+        internalContext.put("statsContext", new RequestStatsContext());
+        request.setInternalContext(internalContext);
 
         return request;
     }
@@ -109,7 +109,7 @@ class AbstractProviderClientKeyRetryTest {
             ctx.setProviderBaseUrl("https://api.example.com");
             ctx.setProviderTimeoutSeconds(60);
             request.setExecutionContext(ctx);
-            request.setMetadata(new HashMap<>());
+            request.setInternalContext(new HashMap<>());
 
             StepVerifier.create(
                     client.withKeyDegradedRetry(request, config -> Mono.just("ok"))

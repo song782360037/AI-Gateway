@@ -138,11 +138,12 @@ public abstract class AbstractGatewayService {
                                      String correlationId, RequestStatsContext context) {
         applyBasicRouteContext(unifiedRequest, routeResult, correlationId);
         // 传递多 Key 信息到 metadata，供 ProviderClient Key 降级重试使用
-        unifiedRequest.getMetadata().put(GatewayMetadataKeys.PROVIDER_KEY_ENTRIES, routeResult.getProviderKeyEntries());
-        unifiedRequest.getMetadata().put(GatewayMetadataKeys.KEY_SELECTION_STRATEGY, routeResult.getKeySelectionStrategy());
-        unifiedRequest.getMetadata().put(GatewayMetadataKeys.USED_API_KEY_PREFIX, routeResult.getUsedApiKeyPrefix());
-        unifiedRequest.getMetadata().put(GatewayMetadataKeys.THINKING_COMPAT_MODE, routeResult.getThinkingCompatMode());
-        unifiedRequest.getMetadata().put(GatewayMetadataKeys.STATS_CONTEXT, context);
+        // 内部对象（候选 Key 含解密后的明文）只能放在 internalContext，与客户端 metadata 严格分离
+        unifiedRequest.getInternalContext().put(GatewayMetadataKeys.PROVIDER_KEY_ENTRIES, routeResult.getProviderKeyEntries());
+        unifiedRequest.getInternalContext().put(GatewayMetadataKeys.KEY_SELECTION_STRATEGY, routeResult.getKeySelectionStrategy());
+        unifiedRequest.getInternalContext().put(GatewayMetadataKeys.USED_API_KEY_PREFIX, routeResult.getUsedApiKeyPrefix());
+        unifiedRequest.getInternalContext().put(GatewayMetadataKeys.THINKING_COMPAT_MODE, routeResult.getThinkingCompatMode());
+        unifiedRequest.getInternalContext().put(GatewayMetadataKeys.STATS_CONTEXT, context);
     }
 
     /**
@@ -155,6 +156,9 @@ public abstract class AbstractGatewayService {
         req.setModel(routeResult.getTargetModel());
         if (req.getMetadata() == null) {
             req.setMetadata(new HashMap<>());
+        }
+        if (req.getInternalContext() == null) {
+            req.setInternalContext(new HashMap<>());
         }
         req.setExecutionContext(buildExecutionContext(routeResult, correlationId));
     }

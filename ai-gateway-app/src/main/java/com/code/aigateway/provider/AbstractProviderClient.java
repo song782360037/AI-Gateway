@@ -425,8 +425,8 @@ public abstract class AbstractProviderClient implements ProviderClient {
 
     @SuppressWarnings("unchecked")
     private List<ProviderKeyEntry> getProviderKeyEntries(UnifiedRequest request) {
-        if (request.getMetadata() == null) return null;
-        Object value = request.getMetadata().get(META_PROVIDER_KEY_ENTRIES);
+        if (request.getInternalContext() == null) return null;
+        Object value = request.getInternalContext().get(META_PROVIDER_KEY_ENTRIES);
         if (value instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof ProviderKeyEntry) {
             return (List<ProviderKeyEntry>) list;
         }
@@ -435,8 +435,8 @@ public abstract class AbstractProviderClient implements ProviderClient {
 
     /** 从 metadata 获取 Key 选择策略枚举 */
     private KeySelectionStrategy getKeySelectionStrategy(UnifiedRequest request) {
-        if (request.getMetadata() == null) return KeySelectionStrategy.ROUND_ROBIN;
-        Object strategy = request.getMetadata().get(GatewayMetadataKeys.KEY_SELECTION_STRATEGY);
+        if (request.getInternalContext() == null) return KeySelectionStrategy.ROUND_ROBIN;
+        Object strategy = request.getInternalContext().get(GatewayMetadataKeys.KEY_SELECTION_STRATEGY);
         if (strategy instanceof KeySelectionStrategy kss) return kss;
         return strategy != null ? KeySelectionStrategy.from(strategy.toString()) : KeySelectionStrategy.ROUND_ROBIN;
     }
@@ -484,10 +484,10 @@ public abstract class AbstractProviderClient implements ProviderClient {
 
         // 更新 metadata 中的 usedApiKeyPrefix，用于统计采集。
         // 安全说明：request 对象为单请求隔离，不会跨请求共享，因此此处修改是安全的。
-        if (request.getMetadata() != null) {
-            request.getMetadata().put(GatewayMetadataKeys.USED_API_KEY_PREFIX, nextKey.apiKeyPrefix());
+        if (request.getInternalContext() != null) {
+            request.getInternalContext().put(GatewayMetadataKeys.USED_API_KEY_PREFIX, nextKey.apiKeyPrefix());
             // 同步更新统计上下文，确保日志记录的是实际使用的 Key 标识
-            Object statsCtx = request.getMetadata().get(GatewayMetadataKeys.STATS_CONTEXT);
+            Object statsCtx = request.getInternalContext().get(GatewayMetadataKeys.STATS_CONTEXT);
             if (statsCtx instanceof RequestStatsContext ctx) {
                 ctx.setProviderApiKeyMasked(nextKey.apiKeyPrefix());
                 ctx.setProviderKeyId(nextKey.id());
@@ -720,8 +720,8 @@ public abstract class AbstractProviderClient implements ProviderClient {
      * 从请求 metadata 中安全提取 RequestStatsContext，metadata 为 null 时返回 null。
      */
     protected RequestStatsContext getStatsContext(UnifiedRequest request) {
-        if (request.getMetadata() == null) return null;
-        return (RequestStatsContext) request.getMetadata().get(GatewayMetadataKeys.STATS_CONTEXT);
+        if (request.getInternalContext() == null) return null;
+        return (RequestStatsContext) request.getInternalContext().get(GatewayMetadataKeys.STATS_CONTEXT);
     }
 
     /**
@@ -732,10 +732,10 @@ public abstract class AbstractProviderClient implements ProviderClient {
      * </p>
      */
     protected boolean isSimplifiedThinkingMode(UnifiedRequest request) {
-        if (request.getMetadata() == null) {
+        if (request.getInternalContext() == null) {
             return false;
         }
-        Object mode = request.getMetadata().get(META_THINKING_COMPAT_MODE);
+        Object mode = request.getInternalContext().get(META_THINKING_COMPAT_MODE);
         return "simplified".equals(mode != null ? mode.toString() : null);
     }
 

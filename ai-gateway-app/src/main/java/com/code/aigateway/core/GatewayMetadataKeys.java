@@ -1,8 +1,9 @@
 package com.code.aigateway.core;
 
 /**
- * Gateway 请求 metadata key 常量。
- * 用于 UnifiedRequest.getMetadata() 的存取，统一管理避免拼写错误。
+ * 网关内部上下文 key 常量。
+ * 用于 UnifiedRequest.getInternalContext() 的存取，统一管理避免拼写错误。
+ * <p>internalContext 永不序列化、不上行；客户端声明的协议元数据放在 UnifiedRequest.getMetadata()。</p>
  */
 public final class GatewayMetadataKeys {
 

@@ -202,7 +202,7 @@ public class ChatGatewayService extends AbstractGatewayService {
         // 将 thinking 兼容模式写入 metadata，供 Provider Client 读取
         // 不写入 SDK 的 ProviderExecutionContext，保持 SDK 官方语义
         if (routeResult.getThinkingCompatMode() != null) {
-            unifiedRequest.getMetadata().put(AbstractProviderClient.META_THINKING_COMPAT_MODE, routeResult.getThinkingCompatMode());
+            unifiedRequest.getInternalContext().put(AbstractProviderClient.META_THINKING_COMPAT_MODE, routeResult.getThinkingCompatMode());
         }
     }
 

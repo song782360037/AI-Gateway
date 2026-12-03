@@ -835,7 +835,7 @@ class AnthropicProviderClientTest {
         assistantMsg.setToolCalls(List.of(toolCall));
 
         UnifiedRequest request = buildCompatTestRequest("deepseek-chat", assistantMsg, "查一下");
-        request.setMetadata(new java.util.HashMap<>(Map.of(
+        request.setInternalContext(new java.util.HashMap<>(Map.of(
                 com.code.aigateway.provider.AbstractProviderClient.META_THINKING_COMPAT_MODE, "simplified")));
 
         StepVerifier.create(providerClient.chat(request))

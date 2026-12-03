@@ -69,8 +69,20 @@ public class UnifiedRequest {
     /** Emit the optional Chat Completions usage chunk. */
     private boolean includeStreamUsage;
 
-    /** 元数据（扩展字段，如 statsContext 等 App 层特有对象） */
+    /**
+     * 客户端协议元数据（Anthropic metadata.user_id、OpenAI stream_options、Gemini safetySettings 等）。
+     * <p>同协议回放时可能上行给上游，因此只能放客户端自己声明的字段。</p>
+     */
     private Map<String, Object> metadata;
+
+    /**
+     * 网关内部运行时上下文（App 层：候选 Key、Key 选择策略、统计上下文、thinking 兼容模式等）。
+     * <p>永不序列化、永不参与协议转换；与 {@link #metadata} 严格分离，避免内部对象（含解密后的 Key）
+     * 随客户端 metadata 上行到上游。</p>
+     */
+    @JsonIgnore
+    @ToString.Exclude
+    private Map<String, Object> internalContext;
 
     /** Embedding 输入（String / List<String> / List<int[]>），非 Embedding 请求为 null */
     private Object embeddingInput;
@@ -111,7 +123,9 @@ public class UnifiedRequest {
         /** Provider 请求超时时间（秒） */
         private Integer providerTimeoutSeconds;
 
-        /** Provider 运行时 API Key */
+        /** Provider 运行时 API Key（永不序列化） */
+        @JsonIgnore
+        @ToString.Exclude
         private String providerApiKey;
 
         /** 请求链路追踪 ID */
