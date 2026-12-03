@@ -162,6 +162,29 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             }
         }
 
+        // Anthropic 服务端工具块 → Responses 内置工具调用 item（web_search_call / code_interpreter_call）
+        for (UnifiedPart part : collectParts(response)) {
+            if (!UnifiedPart.TYPE_SERVER_TOOL_USE.equals(part.getType()) || part.getAttributes() == null) {
+                continue;
+            }
+            Map<String, Object> attrs = part.getAttributes();
+            Object input = attrs.get("input");
+            String query = input instanceof Map<?, ?> m && m.get("query") != null ? String.valueOf(m.get("query")) : "";
+            String code = input instanceof Map<?, ?> m && m.get("code") != null ? String.valueOf(m.get("code")) : "";
+            boolean codeExecution = "code_execution".equals(attrs.get("name"));
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("type", codeExecution ? "code_interpreter_call" : "web_search_call");
+            item.put("id", attrs.get("id") != null ? attrs.get("id") : "ws_" + response.getId());
+            item.put("status", "completed");
+            if (codeExecution) {
+                item.put("code", code);
+                item.put("results", List.of());
+            } else {
+                item.put("action", Map.of("type", "search", "query", query));
+            }
+            outputItems.add(item);
+        }
+
         // 文本内容编码为 output_text item
         String text = response.collectText();
         if (text != null && !text.isEmpty()) {
@@ -246,12 +269,26 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             events.addAll(encodeThinkingDeltaEvent(event, ctx));
         } else if ("signature_delta".equals(event.getType())) {
             events.addAll(encodeSignatureDeltaEvent(event, ctx));
+        } else if (UnifiedStreamEvent.TYPE_CONTENT_BLOCK.equals(event.getType())
+                && event.getContentBlock() != null
+                && UnifiedPart.TYPE_SERVER_TOOL_USE.equals(event.getContentBlock().get("type"))) {
+            events.addAll(encodeServerToolCallEvent(event, ctx));
         } else if ("tool_call".equals(event.getType())) {
             events.addAll(encodeToolCallStreamEvent(event, ctx));
         } else if ("tool_call_delta".equals(event.getType())) {
             events.addAll(encodeToolCallDeltaStreamEvent(event, ctx));
         }
         return events;
+    }
+
+    private static List<UnifiedPart> collectParts(UnifiedResponse response) {
+        List<UnifiedPart> parts = new ArrayList<>();
+        if (response.getOutputs() != null) {
+            for (UnifiedOutput output : response.getOutputs()) {
+                if (output.getParts() != null) parts.addAll(output.getParts());
+            }
+        }
+        return parts;
     }
 
     private static boolean hasThinkingSignature(UnifiedPart part) {
@@ -356,6 +393,30 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
 
         events.add(streamEvent("response.output_text.delta", delta, ctx));
 
+        return events;
+    }
+
+    /** server_tool_use 块（Anthropic 流式聚合后的完整块）→ web_search_call / code_interpreter_call item */
+    private List<EncodedEvent> encodeServerToolCallEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        List<EncodedEvent> events = closeOpenBlocks(ctx);
+        Map<String, Object> block = event.getContentBlock();
+        Object input = block.get("input");
+        boolean codeExecution = "code_execution".equals(block.get("name"));
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", codeExecution ? "code_interpreter_call" : "web_search_call");
+        item.put("id", block.get("id") != null ? block.get("id") : "ws_" + ctx.getResponseId());
+        item.put("status", "completed");
+        if (codeExecution) {
+            item.put("code", input instanceof Map<?, ?> m && m.get("code") != null ? m.get("code") : "");
+            item.put("results", List.of());
+        } else {
+            item.put("action", Map.of("type", "search", "query",
+                    input instanceof Map<?, ?> m && m.get("query") != null ? String.valueOf(m.get("query")) : ""));
+        }
+        int idx = ctx.responses().nextOutputItemIndex();
+        ctx.responses().output.open(idx, item);
+        events.add(streamEvent("response.output_item.added", Map.of("item", item, "output_index", idx), ctx));
+        events.add(buildOutputItemDone(idx, item, ctx));
         return events;
     }
 
@@ -672,6 +733,39 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
 
             msg.setParts(parseMessageContent(item.get("output"), paramPath + ".output"));
             result.add(msg);
+        } else if ("web_search_call".equals(type) || "code_interpreter_call".equals(type)) {
+            // OpenAI 内置工具调用 → Anthropic 风格的 server_tool_use + *_tool_result 块（结果内容 OpenAI 不返回，置空）
+            UnifiedMessage msg = assistantTurn(result);
+            boolean code = "code_interpreter_call".equals(type);
+            String id = item.get("id") instanceof String s ? s : "srvtoolu_" + result.size();
+            String name = code ? "code_execution" : "web_search";
+            Map<String, Object> input = new LinkedHashMap<>();
+            if (code) {
+                input.put("code", String.valueOf(item.getOrDefault("code", "")));
+            } else {
+                Object action = item.get("action");
+                Object query = action instanceof Map<?, ?> m ? m.get("query") : null;
+                input.put("query", query != null ? String.valueOf(query) : "");
+            }
+            Map<String, Object> use = new LinkedHashMap<>();
+            use.put("type", UnifiedPart.TYPE_SERVER_TOOL_USE);
+            use.put("id", id);
+            use.put("name", name);
+            use.put("input", input);
+            Map<String, Object> result2 = new LinkedHashMap<>();
+            result2.put("type", code ? UnifiedPart.TYPE_CODE_EXECUTION_TOOL_RESULT : UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT);
+            result2.put("tool_use_id", id);
+            result2.put("content", List.of());
+            UnifiedPart usePart = new UnifiedPart();
+            usePart.setType(UnifiedPart.TYPE_SERVER_TOOL_USE);
+            usePart.setAttributes(use);
+            UnifiedPart resultPart = new UnifiedPart();
+            resultPart.setType(code ? UnifiedPart.TYPE_CODE_EXECUTION_TOOL_RESULT : UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT);
+            resultPart.setAttributes(result2);
+            List<UnifiedPart> parts = new ArrayList<>(msg.getParts());
+            parts.add(usePart);
+            parts.add(resultPart);
+            msg.setParts(parts);
         } else if ("reasoning".equals(type)) {
             UnifiedPart part = new UnifiedPart();
             part.setType("thinking");
@@ -827,6 +921,12 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
                 t.setStrict((Boolean) tool.get("strict"));
                 t.setInputSchema((Map<String, Object>) tool.get("parameters"));
                 result.add(t);
+            } else if (isServerTool(toolType)) {
+                // 内置工具：映射为跨协议的服务端工具类别，供 Anthropic/Gemini 上游转换为各自的内置工具
+                UnifiedTool t = new UnifiedTool();
+                t.setType(toolType);
+                t.setToolCategory(toServerToolCategory(toolType));
+                result.add(t);
             } else if (toolType != null && !toolType.isBlank() && !"function".equals(toolType)) {
                 UnifiedTool nativeTool = new UnifiedTool();
                 nativeTool.setType(toolType);
@@ -837,6 +937,15 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             }
         }
         return result;
+    }
+
+    /** Responses 内置工具 → 服务端工具类别（与 AnthropicProtocolAdapter 使用的类别一致） */
+    private static boolean isServerTool(String type) {
+        return "web_search".equals(type) || "web_search_preview".equals(type) || "code_interpreter".equals(type);
+    }
+
+    private static String toServerToolCategory(String type) {
+        return "code_interpreter".equals(type) ? "server_code_execution" : "server_web_search";
     }
 
     /** 解析工具选择 */

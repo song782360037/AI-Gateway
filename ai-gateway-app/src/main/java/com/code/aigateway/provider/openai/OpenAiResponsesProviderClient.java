@@ -416,6 +416,15 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
     private List<Map<String, Object>> buildTools(List<UnifiedTool> tools) {
         List<Map<String, Object>> result = new ArrayList<>();
         for (UnifiedTool tool : tools) {
+            // 跨协议的内置工具：Anthropic web_search / Gemini googleSearch 等 → Responses 内置工具
+            if ("server_web_search".equals(tool.getToolCategory())) {
+                result.add(new LinkedHashMap<>(Map.of("type", "web_search")));
+                continue;
+            }
+            if ("server_code_execution".equals(tool.getToolCategory())) {
+                result.add(new LinkedHashMap<>(Map.of("type", "code_interpreter", "container", Map.of("type", "auto"))));
+                continue;
+            }
             if (tool.getName() == null || tool.getName().isBlank()) {
                 continue;
             }

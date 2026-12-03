@@ -622,21 +622,35 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             return hasThinking;
         }
 
+        // 第一遍：thinking 与服务端工具块（Anthropic 要求 thinking 在前，且 *_tool_result 必须紧随对应的 server_tool_use）
         for (UnifiedPart part : msg.getParts()) {
-            if ("text".equals(part.getType())) {
-                if (part.getText() != null && !part.getText().isEmpty()) {
-                    Map<String, Object> block = new LinkedHashMap<>();
-                    block.put("type", "text");
-                    block.put("text", part.getText());
-                    attachCacheControl(block, part);
-                    content.add(block);
+            if (isServerToolPart(part)) {
+                // 服务端工具块（来自 Anthropic 历史或 Responses 的 web_search_call）：attributes 即原始块，原样回放
+                if (part.getAttributes() != null) {
+                    content.add(new LinkedHashMap<>(part.getAttributes()));
                 }
             } else if ("thinking".equals(part.getType())) {
                 hasThinking = true;
                 content.add(buildThinkingBlock(part, simplifiedThinking));
             }
         }
+        // 第二遍：文本块
+        for (UnifiedPart part : msg.getParts()) {
+            if ("text".equals(part.getType()) && part.getText() != null && !part.getText().isEmpty()) {
+                Map<String, Object> block = new LinkedHashMap<>();
+                block.put("type", "text");
+                block.put("text", part.getText());
+                attachCacheControl(block, part);
+                content.add(block);
+            }
+        }
         return hasThinking;
+    }
+
+    private static boolean isServerToolPart(UnifiedPart part) {
+        return UnifiedPart.TYPE_SERVER_TOOL_USE.equals(part.getType())
+                || UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT.equals(part.getType())
+                || UnifiedPart.TYPE_CODE_EXECUTION_TOOL_RESULT.equals(part.getType());
     }
 
     /**

@@ -1103,6 +1103,65 @@ class AnthropicProviderClientTest {
 
     // ==================== 辅助方法 ====================
 
+    @Test
+    void replaysServerToolBlocksAndEmitsWebSearchToolForResponsesHistory() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, "application/json", """
+                    {"id":"m","model":"claude","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildBasicRequest(false);
+        UnifiedTool webSearch = new UnifiedTool();
+        webSearch.setType("web_search");
+        webSearch.setToolCategory("server_web_search");
+        request.setTools(new java.util.ArrayList<>(List.of(webSearch)));
+
+        UnifiedPart serverToolUse = new UnifiedPart();
+        serverToolUse.setType(UnifiedPart.TYPE_SERVER_TOOL_USE);
+        Map<String, Object> useBlock = new java.util.LinkedHashMap<>();
+        useBlock.put("type", "server_tool_use");
+        useBlock.put("id", "srvtoolu_1");
+        useBlock.put("name", "web_search");
+        useBlock.put("input", Map.of("query", "weather"));
+        serverToolUse.setAttributes(useBlock);
+        UnifiedPart searchResult = new UnifiedPart();
+        searchResult.setType(UnifiedPart.TYPE_WEB_SEARCH_TOOL_RESULT);
+        Map<String, Object> resultBlock = new java.util.LinkedHashMap<>();
+        resultBlock.put("type", "web_search_tool_result");
+        resultBlock.put("tool_use_id", "srvtoolu_1");
+        resultBlock.put("content", List.of());
+        searchResult.setAttributes(resultBlock);
+        UnifiedPart text = new UnifiedPart();
+        text.setType("text");
+        text.setText("It is sunny");
+
+        UnifiedMessage assistant = new UnifiedMessage();
+        assistant.setRole("assistant");
+        assistant.setParts(List.of(text, serverToolUse, searchResult));
+        UnifiedMessage user = new UnifiedMessage();
+        user.setRole("user");
+        UnifiedPart hi = new UnifiedPart();
+        hi.setType("text");
+        hi.setText("hi");
+        user.setParts(List.of(hi));
+        request.setMessages(List.of(user, assistant, user));
+
+        providerClient.chat(request).block(Duration.ofSeconds(5));
+
+        var body = objectMapper.readTree(requestBody.get());
+        assertEquals("web_search_20250305", body.path("tools").get(0).path("type").asText());
+        var content = body.path("messages").get(1).path("content");
+        // 顺序：server_tool_use → web_search_tool_result 紧邻，然后才是文本
+        assertEquals("server_tool_use", content.get(0).path("type").asText());
+        assertEquals("weather", content.get(0).path("input").path("query").asText());
+        assertEquals("web_search_tool_result", content.get(1).path("type").asText());
+        assertEquals("srvtoolu_1", content.get(1).path("tool_use_id").asText());
+        assertEquals("It is sunny", content.get(2).path("text").asText());
+    }
+
     private AnthropicProviderClient newProviderClient(int timeoutSeconds) {
         GatewayProperties props = new GatewayProperties();
         GatewayProperties.ProviderProperties providerProps = new GatewayProperties.ProviderProperties();
