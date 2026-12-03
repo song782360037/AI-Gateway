@@ -1,5 +1,6 @@
 package com.code.aigateway.core.router;
 
+import com.code.aigateway.core.trace.TraceDetails;
 import com.code.aigateway.provider.ProviderType;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Builder;
@@ -95,4 +96,40 @@ public class RouteResult {
      */
     @JsonIgnore
     private Long providerKeyId;
+
+    /**
+     * 本次请求选中的 API Key 备注（供链路追踪展示）。
+     */
+    @JsonIgnore
+    private String usedApiKeyRemark;
+
+    /**
+     * 本次请求 Key 选择原因说明。
+     */
+    @JsonIgnore
+    private String keySelectionReason;
+
+    /**
+     * 候选所属 Provider 优先级（供链路追踪记录排序依据）。
+     */
+    @JsonIgnore
+    private Integer providerPriority;
+
+    /**
+     * 候选权重（Auto 路由使用）。
+     */
+    @JsonIgnore
+    private Integer candidateWeight;
+
+    /**
+     * Auto 路由评分明细快照。
+     */
+    @JsonIgnore
+    private TraceDetails.AutoScoreSnapshot autoScore;
+
+    /**
+     * 该候选被选入执行链的原因摘要。
+     */
+    @JsonIgnore
+    private String routeSelectionReason;
 }

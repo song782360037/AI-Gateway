@@ -11,6 +11,7 @@ import com.code.aigateway.core.resilience.CircuitBreakerManager;
 import com.code.aigateway.core.router.ProviderKeyEntry;
 import com.code.aigateway.core.router.KeySelectionStrategy;
 import com.code.aigateway.core.stats.RequestStatsContext;
+import com.code.aigateway.core.trace.TraceDetails;
 import com.code.aigateway.sdk.model.UnifiedMessage;
 import com.code.aigateway.sdk.model.UnifiedPart;
 import com.code.aigateway.sdk.model.UnifiedRequest;
@@ -226,14 +227,17 @@ public abstract class AbstractProviderClient implements ProviderClient {
                 .maxBackoff(Duration.ofMillis(config.maxIntervalMs()))
                 .filter(this::isRetryableError)
                 .doBeforeRetry(signal -> {
+                    int attempt = (int) signal.totalRetries() + 1;
+                    long baseBackoffMs = computeBackoffMs(config.initialIntervalMs(), config.maxIntervalMs(), attempt - 1);
                     if (statsContext != null) {
                         statsContext.incrementRetryCount();
                         statsContext.setTerminalStage("UPSTREAM");
+                        statsContext.recordRetryEvent(buildRetryEvent(attempt, config.maxRetries(), signal.failure(), baseBackoffMs));
                     }
                     log.warn(
                             "[Provider重试] 提供商: {}, 第{}次重试(共{}次), 失败原因: {}",
                             config.providerName(),
-                            signal.totalRetries() + 1,
+                            attempt,
                             config.maxRetries(),
                             signal.failure().getMessage()
                     );
@@ -253,18 +257,55 @@ public abstract class AbstractProviderClient implements ProviderClient {
                 .maxBackoff(Duration.ofMillis(config.maxIntervalMs()))
                 .filter(error -> !firstTokenReceived.get() && isRetryableError(error))
                 .doBeforeRetry(signal -> {
+                    int attempt = (int) signal.totalRetries() + 1;
+                    long baseBackoffMs = computeBackoffMs(config.initialIntervalMs(), config.maxIntervalMs(), attempt - 1);
                     if (statsContext != null) {
                         statsContext.incrementRetryCount();
                         statsContext.setTerminalStage("STREAMING");
+                        statsContext.recordRetryEvent(buildRetryEvent(attempt, config.maxRetries(), signal.failure(), baseBackoffMs));
                     }
                     log.warn(
                             "[Provider流式重试] 提供商: {}, 第{}次重试(共{}次), 首 token 前失败, 原因: {}",
                             config.providerName(),
-                            signal.totalRetries() + 1,
+                            attempt,
                             config.maxRetries(),
                             signal.failure().getMessage()
                     );
                 });
+    }
+
+    /** 计算 Reactor Retry.backoff 的名义退避间隔（不含随机抖动），仅用于链路追踪记录 */
+    private long computeBackoffMs(long initialMs, long maxMs, int retryIndex) {
+        if (initialMs <= 0) {
+            return 0L;
+        }
+        int shift = Math.min(retryIndex, 20);
+        long computed = initialMs << shift;
+        return maxMs > 0 ? Math.min(computed, maxMs) : computed;
+    }
+
+    private TraceDetails.RetryEvent buildRetryEvent(int attempt, int maxRetries, Throwable failure, long baseBackoffMs) {
+        String errorCode = null;
+        Integer httpStatus = null;
+        String reason = failure != null ? failure.getMessage() : "unknown";
+        if (failure instanceof GatewayException gw) {
+            errorCode = gw.getErrorCode() != null ? gw.getErrorCode().name() : null;
+            httpStatus = gw.getUpstreamHttpStatus();
+        } else if (failure != null) {
+            errorCode = failure.getClass().getSimpleName();
+        }
+        if (reason != null && reason.length() > 160) {
+            reason = reason.substring(0, 160) + "...";
+        }
+        return TraceDetails.RetryEvent.builder()
+                .attempt(attempt)
+                .maxRetries(maxRetries)
+                .errorCode(errorCode)
+                .httpStatus(httpStatus)
+                .reason(reason)
+                .baseBackoffMs(baseBackoffMs)
+                .timestamp(System.currentTimeMillis())
+                .build();
     }
 
     // ==================== 错误处理 ====================
@@ -334,12 +375,15 @@ public abstract class AbstractProviderClient implements ProviderClient {
         }
 
         Set<Long> usedKeyIds = initUsedKeyIds(allKeys, request);
+        ProviderKeyEntry initialKey = findCurrentKey(allKeys, request.getExecutionContext() != null
+                ? request.getExecutionContext().getProviderApiKey() : null);
 
         int maxRetries = Math.min(MAX_KEY_DEGRADATION_RETRIES, allKeys.size() - 1);
+        long callStart = System.currentTimeMillis();
 
         return callFunction.apply(resolveRuntimeConfig(request))
                 .onErrorResume(ex -> isKeyDegradableError(ex)
-                        ? degradedRetryMono(request, allKeys, usedKeyIds, callFunction, ex, 0, maxRetries)
+                        ? degradedRetryMono(request, allKeys, usedKeyIds, initialKey, callStart, callFunction, ex, 0, maxRetries)
                         : Mono.error(ex));
     }
 
@@ -357,15 +401,18 @@ public abstract class AbstractProviderClient implements ProviderClient {
         }
 
         Set<Long> usedKeyIds = initUsedKeyIds(allKeys, request);
+        ProviderKeyEntry initialKey = findCurrentKey(allKeys, request.getExecutionContext() != null
+                ? request.getExecutionContext().getProviderApiKey() : null);
 
         int maxRetries = Math.min(MAX_KEY_DEGRADATION_RETRIES, allKeys.size() - 1);
+        long callStart = System.currentTimeMillis();
 
         return callFunction.apply(resolveRuntimeConfig(request))
                 .onErrorResume(ex -> {
                     if (firstTokenReceived.get() || !isKeyDegradableError(ex)) {
                         return reactor.core.publisher.Flux.error(ex);
                     }
-                    return degradedRetryFlux(request, allKeys, usedKeyIds, callFunction, firstTokenReceived, ex, 0, maxRetries);
+                    return degradedRetryFlux(request, allKeys, usedKeyIds, initialKey, callStart, callFunction, firstTokenReceived, ex, 0, maxRetries);
                 });
     }
 
@@ -390,17 +437,20 @@ public abstract class AbstractProviderClient implements ProviderClient {
     private <T> Mono<T> degradedRetryMono(UnifiedRequest request,
                                            List<ProviderKeyEntry> allKeys,
                                            Set<Long> usedKeyIds,
+                                           ProviderKeyEntry previousKey,
+                                           long previousCallStart,
                                            java.util.function.Function<ProviderRuntimeConfig, Mono<T>> callFunction,
                                            Throwable lastError,
                                            int depth,
                                            int maxRetries) {
         if (depth >= maxRetries) return Mono.error(lastError);
-        ProviderKeyEntry nextKey = pickNextKey(request, allKeys, usedKeyIds, "");
+        ProviderKeyEntry nextKey = pickNextKey(request, allKeys, usedKeyIds, previousKey, previousCallStart, depth + 1, lastError, "");
         if (nextKey == null) return Mono.error(lastError);
 
+        long nextCallStart = System.currentTimeMillis();
         return callFunction.apply(resolveRuntimeConfig(request, nextKey.apiKey()))
                 .onErrorResume(ex -> canDegradeRetry(ex, null)
-                        ? degradedRetryMono(request, allKeys, usedKeyIds, callFunction, ex, depth + 1, maxRetries)
+                        ? degradedRetryMono(request, allKeys, usedKeyIds, nextKey, nextCallStart, callFunction, ex, depth + 1, maxRetries)
                         : Mono.error(ex));
     }
 
@@ -408,18 +458,21 @@ public abstract class AbstractProviderClient implements ProviderClient {
             UnifiedRequest request,
             List<ProviderKeyEntry> allKeys,
             Set<Long> usedKeyIds,
+            ProviderKeyEntry previousKey,
+            long previousCallStart,
             java.util.function.Function<ProviderRuntimeConfig, reactor.core.publisher.Flux<T>> callFunction,
             AtomicBoolean firstTokenReceived,
             Throwable lastError,
             int depth,
             int maxRetries) {
         if (depth >= maxRetries) return reactor.core.publisher.Flux.error(lastError);
-        ProviderKeyEntry nextKey = pickNextKey(request, allKeys, usedKeyIds, "-流式");
+        ProviderKeyEntry nextKey = pickNextKey(request, allKeys, usedKeyIds, previousKey, previousCallStart, depth + 1, lastError, "-流式");
         if (nextKey == null) return reactor.core.publisher.Flux.error(lastError);
 
+        long nextCallStart = System.currentTimeMillis();
         return callFunction.apply(resolveRuntimeConfig(request, nextKey.apiKey()))
                 .onErrorResume(ex -> canDegradeRetry(ex, firstTokenReceived)
-                        ? degradedRetryFlux(request, allKeys, usedKeyIds, callFunction, firstTokenReceived, ex, depth + 1, maxRetries)
+                        ? degradedRetryFlux(request, allKeys, usedKeyIds, nextKey, nextCallStart, callFunction, firstTokenReceived, ex, depth + 1, maxRetries)
                         : reactor.core.publisher.Flux.error(ex));
     }
 
@@ -456,6 +509,10 @@ public abstract class AbstractProviderClient implements ProviderClient {
     private ProviderKeyEntry pickNextKey(UnifiedRequest request,
                                           List<ProviderKeyEntry> allKeys,
                                           Set<Long> usedKeyIds,
+                                          ProviderKeyEntry previousKey,
+                                          long previousCallStart,
+                                          int step,
+                                          Throwable lastError,
                                           String streamTag) {
         List<ProviderKeyEntry> remaining = allKeys.stream()
                 .filter(k -> !usedKeyIds.contains(k.id()))
@@ -486,11 +543,30 @@ public abstract class AbstractProviderClient implements ProviderClient {
         // 安全说明：request 对象为单请求隔离，不会跨请求共享，因此此处修改是安全的。
         if (request.getInternalContext() != null) {
             request.getInternalContext().put(GatewayMetadataKeys.USED_API_KEY_PREFIX, nextKey.apiKeyPrefix());
-            // 同步更新统计上下文，确保日志记录的是实际使用的 Key 标识
+            // 同步更新统计上下文，确保日志记录的是实际使用的 Key 标识与降级事件
             Object statsCtx = request.getInternalContext().get(GatewayMetadataKeys.STATS_CONTEXT);
             if (statsCtx instanceof RequestStatsContext ctx) {
                 ctx.setProviderApiKeyMasked(nextKey.apiKeyPrefix());
                 ctx.setProviderKeyId(nextKey.id());
+                long now = System.currentTimeMillis();
+                Integer httpStatus = lastError instanceof GatewayException gw && gw.getUpstreamHttpStatus() != null
+                        ? gw.getUpstreamHttpStatus() : 429;
+                String reason = lastError != null && lastError.getMessage() != null && !lastError.getMessage().isBlank()
+                        ? lastError.getMessage() : "上游返回 HTTP 429 限流，自动切换同通道备用 Key";
+                if (reason.length() > 160) {
+                    reason = reason.substring(0, 160) + "...";
+                }
+                ctx.recordKeyDegradation(TraceDetails.KeyDegradationEvent.builder()
+                        .step(step)
+                        .fromKeyMasked(previousKey != null ? previousKey.apiKeyPrefix() : null)
+                        .fromKeyRemark(previousKey != null ? previousKey.remark() : null)
+                        .toKeyMasked(nextKey.apiKeyPrefix())
+                        .toKeyRemark(nextKey.remark())
+                        .httpStatus(httpStatus)
+                        .reason(reason)
+                        .durationMs(Math.max(0L, now - previousCallStart))
+                        .timestamp(now)
+                        .build());
             }
         }
 

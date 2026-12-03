@@ -36,4 +36,13 @@ public interface ModelRouter {
     default List<RouteResult> routeAll(UnifiedRequest request) {
         return List.of(route(request));
     }
+
+    /**
+     * 返回候选路由列表及完整的路由决策追踪元数据。
+     * 默认实现回退到 {@link #routeAll(UnifiedRequest)}，保持与测试 Mock / 简单路由器兼容。
+     */
+    default RoutePlan routePlan(UnifiedRequest request) {
+        List<RouteResult> results = routeAll(request);
+        return RoutePlan.of(results, null);
+    }
 }

@@ -15,8 +15,15 @@ public record ProviderKeyEntry(
         @JsonIgnore String apiKey,
         /** API Key 脱敏标识（前8后4格式），用于日志记录 */
         String apiKeyPrefix,
+        /** 备注名称，用于链路追踪与预演可读展示 */
+        String remark,
         /** 权重（用于加权随机策略） */
         int weight,
         /** 排序号（用于 FALLBACK 策略） */
         int sortOrder
-) {}
+) {
+    /** 兼容旧构造器（不含备注） */
+    public ProviderKeyEntry(long id, String apiKey, String apiKeyPrefix, int weight, int sortOrder) {
+        this(id, apiKey, apiKeyPrefix, null, weight, sortOrder);
+    }
+}

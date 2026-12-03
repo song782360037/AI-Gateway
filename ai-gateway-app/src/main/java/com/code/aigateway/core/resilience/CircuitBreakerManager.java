@@ -2,10 +2,13 @@ package com.code.aigateway.core.resilience;
 
 import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.error.GatewayException;
+import com.code.aigateway.core.trace.TraceDetails;
 import com.code.aigateway.sdk.error.ErrorCode;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.circuitbreaker.event.CircuitBreakerOnErrorEvent;
+import io.github.resilience4j.circuitbreaker.event.CircuitBreakerOnSlowCallRateExceededEvent;
+import io.github.resilience4j.circuitbreaker.event.CircuitBreakerOnFailureRateExceededEvent;
 import io.github.resilience4j.circuitbreaker.event.CircuitBreakerOnStateTransitionEvent;
 import io.github.resilience4j.core.registry.RegistryEventConsumer;
 import jakarta.annotation.PostConstruct;
@@ -14,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 熔断器管理器
@@ -36,6 +40,9 @@ public class CircuitBreakerManager {
 
     private final GatewayProperties gatewayProperties;
     private CircuitBreakerRegistry registry;
+
+    /** providerCode:model -> 最近熔断事件诊断状态（仅内存） */
+    private final ConcurrentHashMap<String, CircuitDiagnosticState> diagnosticStates = new ConcurrentHashMap<>();
 
     @PostConstruct
     public void init() {
@@ -166,6 +173,7 @@ public class CircuitBreakerManager {
             if (isCircuitBreakerOfProvider(cb.getName(), providerCode)
                     && cb.getState() != CircuitBreaker.State.CLOSED) {
                 cb.reset();
+                diagnosticStates.remove(cb.getName());
                 resetCount++;
                 log.info("[熔断器] 手动重置 provider+model={}, 状态 -> CLOSED", cb.getName());
             }
@@ -181,13 +189,155 @@ public class CircuitBreakerManager {
      * @return true 表示重置成功（熔断器存在且非 CLOSED），false 表示无需重置
      */
     public boolean resetCircuit(String providerCode, String model) {
-        CircuitBreaker cb = registry.find(buildKey(providerCode, model)).orElse(null);
+        String key = buildKey(providerCode, model);
+        CircuitBreaker cb = registry.find(key).orElse(null);
         if (cb == null || cb.getState() == CircuitBreaker.State.CLOSED) {
             return false;
         }
         cb.reset();
+        diagnosticStates.remove(key);
         log.info("[熔断器] 手动重置 provider+model={}, 状态 -> CLOSED", cb.getName());
         return true;
+    }
+
+    /**
+     * 获取指定 provider+model 的熔断器完整诊断信息，供链路追踪和路由预览展示。
+     */
+    public TraceDetails.CircuitBreakerInfo getDiagnostics(String providerCode, String model) {
+        GatewayProperties.CircuitBreakerProperties props = gatewayProperties.getCircuitBreaker();
+        if (props == null || !props.isEnabled()) {
+            return TraceDetails.CircuitBreakerInfo.builder()
+                    .state("DISABLED")
+                    .triggerReason("熔断器未启用")
+                    .build();
+        }
+        String key = buildKey(providerCode, model);
+        CircuitBreaker cb = registry != null ? registry.find(key).orElse(null) : null;
+        long waitMs = props.getWaitDurationInOpenStateMs();
+        if (cb == null) {
+            return TraceDetails.CircuitBreakerInfo.builder()
+                    .state("CLOSED")
+                    .failureRate(-1f)
+                    .failureRateThreshold(props.getFailureRateThreshold())
+                    .slowCallRate(-1f)
+                    .slowCallRateThreshold(props.getSlowCallRateThreshold())
+                    .bufferedCalls(0)
+                    .failedCalls(0)
+                    .slowCalls(0)
+                    .minimumNumberOfCalls(props.getMinimumNumberOfCalls())
+                    .waitDurationInOpenStateMs(waitMs)
+                    .build();
+        }
+
+        CircuitBreaker.Metrics metrics = cb.getMetrics();
+        CircuitDiagnosticState diag = diagnosticStates.get(key);
+        Long remainingOpenMs = null;
+        if (cb.getState() == CircuitBreaker.State.OPEN && diag != null && diag.openedAtMs > 0) {
+            long elapsed = Math.max(0L, System.currentTimeMillis() - diag.openedAtMs);
+            remainingOpenMs = Math.max(0L, waitMs - elapsed);
+        }
+
+        String triggerReason = buildTriggerReason(cb.getState(), metrics, props, diag, remainingOpenMs);
+
+        return TraceDetails.CircuitBreakerInfo.builder()
+                .state(cb.getState().name())
+                .failureRate(metrics.getFailureRate())
+                .failureRateThreshold(props.getFailureRateThreshold())
+                .slowCallRate(metrics.getSlowCallRate())
+                .slowCallRateThreshold(props.getSlowCallRateThreshold())
+                .bufferedCalls(metrics.getNumberOfBufferedCalls())
+                .failedCalls(metrics.getNumberOfFailedCalls())
+                .slowCalls(metrics.getNumberOfSlowCalls())
+                .minimumNumberOfCalls(props.getMinimumNumberOfCalls())
+                .waitDurationInOpenStateMs(waitMs)
+                .remainingOpenMs(remainingOpenMs)
+                .triggerReason(triggerReason)
+                .lastErrorMessage(diag != null ? diag.lastErrorMessage : null)
+                .lastErrorTime(diag != null && diag.lastErrorTime > 0 ? diag.lastErrorTime : null)
+                .build();
+    }
+
+    /**
+     * 列出当前处于 OPEN / HALF_OPEN 状态的全部熔断器诊断条目（用于路由预览和监控提示）。
+     */
+    public List<CircuitStatusEntry> listAbnormalCircuits() {
+        GatewayProperties.CircuitBreakerProperties props = gatewayProperties.getCircuitBreaker();
+        if (props == null || !props.isEnabled() || registry == null) {
+            return List.of();
+        }
+        java.util.ArrayList<CircuitStatusEntry> list = new java.util.ArrayList<>();
+        for (CircuitBreaker cb : registry.getAllCircuitBreakers()) {
+            String name = cb.getName();
+            if (name.startsWith(DISABLED_PREFIX)) {
+                continue;
+            }
+            if (cb.getState() == CircuitBreaker.State.OPEN || cb.getState() == CircuitBreaker.State.HALF_OPEN) {
+                int sep = name.indexOf(KEY_SEPARATOR);
+                if (sep > 0 && sep + 1 < name.length()) {
+                    String providerCode = name.substring(0, sep);
+                    String targetModel = name.substring(sep + 1);
+                    list.add(new CircuitStatusEntry(providerCode, targetModel, getDiagnostics(providerCode, targetModel)));
+                }
+            }
+        }
+        return list;
+    }
+
+    public record CircuitStatusEntry(String providerCode, String targetModel, TraceDetails.CircuitBreakerInfo diagnostics) {}
+
+    /**
+     * 清理已不在运行时快照中的 provider+model 诊断状态（仅内存条目，不影响熔断器实例本身）。
+     * 在配置刷新导致快照替换后调用，避免已删除的 Provider/模型在内存中无限累积。
+     *
+     * @param providerCodes 新快照中仍存在的 Provider 编码集合
+     * @return 被移除的诊断条目数
+     */
+    public int retainDiagnostics(java.util.Collection<String> providerCodes) {
+        java.util.Set<String> retained = providerCodes != null ? java.util.Set.copyOf(providerCodes) : java.util.Set.of();
+        int before = diagnosticStates.size();
+        diagnosticStates.keySet().removeIf(name -> {
+            if (name.startsWith(DISABLED_PREFIX)) {
+                return true;
+            }
+            int sep = name.indexOf(KEY_SEPARATOR);
+            return sep <= 0 || !retained.contains(name.substring(0, sep));
+        });
+        int removed = before - diagnosticStates.size();
+        if (removed > 0) {
+            log.info("[熔断器] 清理 {} 条已下线 Provider/模型的诊断状态", removed);
+        }
+        return removed;
+    }
+
+    private String buildTriggerReason(CircuitBreaker.State state,
+                                      CircuitBreaker.Metrics metrics,
+                                      GatewayProperties.CircuitBreakerProperties props,
+                                      CircuitDiagnosticState diag,
+                                      Long remainingOpenMs) {
+        if (state == CircuitBreaker.State.OPEN) {
+            StringBuilder sb = new StringBuilder();
+            if (diag != null && diag.lastTriggerReason != null) {
+                sb.append(diag.lastTriggerReason);
+            } else if (metrics.getFailureRate() >= props.getFailureRateThreshold()) {
+                sb.append(String.format("失败率 %.1f%% 达到阈值 %.1f%%（窗口 %d 次中 %d 次失败）",
+                        metrics.getFailureRate(), props.getFailureRateThreshold(),
+                        metrics.getNumberOfBufferedCalls(), metrics.getNumberOfFailedCalls()));
+            } else if (metrics.getSlowCallRate() >= props.getSlowCallRateThreshold()) {
+                sb.append(String.format("慢调用率 %.1f%% 达到阈值 %.1f%%（窗口 %d 次中 %d 次慢调用）",
+                        metrics.getSlowCallRate(), props.getSlowCallRateThreshold(),
+                        metrics.getNumberOfBufferedCalls(), metrics.getNumberOfSlowCalls()));
+            } else {
+                sb.append("熔断器处于打开状态");
+            }
+            if (remainingOpenMs != null) {
+                sb.append("，预计 ").append(Math.max(1L, (remainingOpenMs + 999) / 1000)).append("s 后进入半开探测");
+            }
+            return sb.toString();
+        }
+        if (state == CircuitBreaker.State.HALF_OPEN) {
+            return String.format("半开探测中（允许 %d 次试探调用）", props.getPermittedNumberOfCallsInHalfOpenState());
+        }
+        return null;
     }
 
     /**
@@ -261,21 +411,94 @@ public class CircuitBreakerManager {
     }
 
     private void onCircuitBreakerError(CircuitBreakerOnErrorEvent event) {
+        String name = event.getCircuitBreakerName();
+        if (!name.startsWith(DISABLED_PREFIX)) {
+            CircuitDiagnosticState state = diagnosticStates.computeIfAbsent(name, k -> new CircuitDiagnosticState());
+            state.lastErrorMessage = formatThrowable(event.getThrowable());
+            state.lastErrorTime = System.currentTimeMillis();
+        }
         log.debug("[熔断器] provider+model={}, 记录一次失败: {}",
-                event.getCircuitBreakerName(), event.getThrowable().getMessage());
+                name, event.getThrowable().getMessage());
+    }
+
+    private void onFailureRateExceeded(CircuitBreakerOnFailureRateExceededEvent event) {
+        String name = event.getCircuitBreakerName();
+        if (name.startsWith(DISABLED_PREFIX)) {
+            return;
+        }
+        GatewayProperties.CircuitBreakerProperties props = gatewayProperties.getCircuitBreaker();
+        float threshold = props != null ? props.getFailureRateThreshold() : 50.0f;
+        CircuitDiagnosticState state = diagnosticStates.computeIfAbsent(name, k -> new CircuitDiagnosticState());
+        state.lastTriggerReason = String.format("失败率 %.1f%% 超过阈值 %.1f%%", event.getFailureRate(), threshold);
+    }
+
+    private void onSlowCallRateExceeded(CircuitBreakerOnSlowCallRateExceededEvent event) {
+        String name = event.getCircuitBreakerName();
+        if (name.startsWith(DISABLED_PREFIX)) {
+            return;
+        }
+        GatewayProperties.CircuitBreakerProperties props = gatewayProperties.getCircuitBreaker();
+        float threshold = props != null ? props.getSlowCallRateThreshold() : 80.0f;
+        CircuitDiagnosticState state = diagnosticStates.computeIfAbsent(name, k -> new CircuitDiagnosticState());
+        state.lastTriggerReason = String.format("慢调用率 %.1f%% 超过阈值 %.1f%%", event.getSlowCallRate(), threshold);
     }
 
     private void onStateTransition(CircuitBreakerOnStateTransitionEvent event) {
+        String name = event.getCircuitBreakerName();
+        CircuitBreaker.State toState = event.getStateTransition().getToState();
+        if (!name.startsWith(DISABLED_PREFIX)) {
+            CircuitDiagnosticState state = diagnosticStates.computeIfAbsent(name, k -> new CircuitDiagnosticState());
+            if (toState == CircuitBreaker.State.OPEN) {
+                state.openedAtMs = System.currentTimeMillis();
+            } else if (toState == CircuitBreaker.State.CLOSED) {
+                state.openedAtMs = 0L;
+                state.lastTriggerReason = null;
+            }
+        }
         log.warn("[熔断器] provider+model={}, 状态变更: {} -> {}",
-                event.getCircuitBreakerName(),
+                name,
                 event.getStateTransition().getFromState(),
-                event.getStateTransition().getToState());
+                toState);
+    }
+
+    private String formatThrowable(Throwable ex) {
+        if (ex == null) {
+            return null;
+        }
+        if (ex instanceof GatewayException gw) {
+            StringBuilder sb = new StringBuilder();
+            if (gw.getUpstreamHttpStatus() != null) {
+                sb.append("HTTP ").append(gw.getUpstreamHttpStatus()).append(" ");
+            }
+            if (gw.getUpstreamErrorType() != null && !gw.getUpstreamErrorType().isBlank()) {
+                sb.append("[").append(gw.getUpstreamErrorType()).append("] ");
+            }
+            String msg = gw.getMessage();
+            if (msg != null) {
+                sb.append(msg.length() > 160 ? msg.substring(0, 160) + "..." : msg);
+            }
+            return sb.toString().trim();
+        }
+        String msg = ex.getMessage();
+        if (msg == null || msg.isBlank()) {
+            return ex.getClass().getSimpleName();
+        }
+        return msg.length() > 160 ? msg.substring(0, 160) + "..." : msg;
     }
 
     /** 为单个熔断器实例注册事件监听器 */
     private void registerListeners(CircuitBreaker cb) {
         cb.getEventPublisher()
                 .onError(this::onCircuitBreakerError)
+                .onFailureRateExceeded(this::onFailureRateExceeded)
+                .onSlowCallRateExceeded(this::onSlowCallRateExceeded)
                 .onStateTransition(this::onStateTransition);
+    }
+
+    private static final class CircuitDiagnosticState {
+        volatile String lastErrorMessage;
+        volatile long lastErrorTime;
+        volatile long openedAtMs;
+        volatile String lastTriggerReason;
     }
 }

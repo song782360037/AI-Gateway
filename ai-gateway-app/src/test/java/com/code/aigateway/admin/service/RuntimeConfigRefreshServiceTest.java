@@ -14,6 +14,7 @@ import com.code.aigateway.admin.model.dataobject.ModelRedirectConfigDO;
 import com.code.aigateway.admin.model.dataobject.ProviderConfigDO;
 import com.code.aigateway.admin.model.dataobject.ProviderApiKeyDO;
 import com.code.aigateway.admin.model.dataobject.SupportedModelDO;
+import com.code.aigateway.core.resilience.CircuitBreakerManager;
 import com.code.aigateway.core.router.MatchType;
 import com.code.aigateway.core.router.RouteCandidate;
 import com.code.aigateway.core.router.ProviderKeyEntry;
@@ -64,6 +65,9 @@ class RuntimeConfigRefreshServiceTest {
     private ProviderConfigMapper providerConfigMapper;
 
     @Mock
+    private CircuitBreakerManager circuitBreakerManager;
+
+    @Mock
     private ProviderApiKeyMapper providerApiKeyMapper;
 
     @Mock
@@ -112,7 +116,8 @@ class RuntimeConfigRefreshServiceTest {
                 providerKeySelector,
                 routingSnapshotHolder,
                 redisRoutingCacheService,
-                objectMapper
+                objectMapper,
+                circuitBreakerManager
         );
 
         // 默认 mock：providerApiKeyMapper 返回包含一个 Key 的列表
@@ -1202,7 +1207,7 @@ class RuntimeConfigRefreshServiceTest {
                     providerConfigMapper, providerApiKeyMapper, modelRedirectConfigMapper,
                     autoRouteConfigMapper, autoRouteCandidateMapper, supportedModelMapper,
                     globalConfigMapper, apiKeyEncryptor, providerKeySelector,
-                    routingSnapshotHolder, redisRoutingCacheService, realMapper
+                    routingSnapshotHolder, redisRoutingCacheService, realMapper, circuitBreakerManager
             );
 
             ProviderConfigDO provider = buildProviderDO("openai-main", "openai",
@@ -1308,7 +1313,7 @@ class RuntimeConfigRefreshServiceTest {
                     providerConfigMapper, providerApiKeyMapper, modelRedirectConfigMapper,
                     autoRouteConfigMapper, autoRouteCandidateMapper, supportedModelMapper,
                     globalConfigMapper, apiKeyEncryptor, providerKeySelector,
-                    routingSnapshotHolder, redisRoutingCacheService, realMapper
+                    routingSnapshotHolder, redisRoutingCacheService, realMapper, circuitBreakerManager
             );
 
             realService.reloadFromDb("startup");

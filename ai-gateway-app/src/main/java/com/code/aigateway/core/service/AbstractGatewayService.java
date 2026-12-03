@@ -2,12 +2,14 @@ package com.code.aigateway.core.service;
 
 import com.code.aigateway.core.GatewayMetadataKeys;
 import com.code.aigateway.core.capability.CapabilityChecker;
+import com.code.aigateway.core.capability.ProtocolTransformAnalyzer;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.core.protocol.ProtocolAdapter;
 import com.code.aigateway.core.resilience.FailoverStrategy;
 import com.code.aigateway.core.router.ModelRouter;
+import com.code.aigateway.core.router.RoutePlan;
 import com.code.aigateway.core.router.RouteResult;
-import com.code.aigateway.core.stats.TraceDetails;
+import com.code.aigateway.core.trace.TraceDetails;
 import com.code.aigateway.core.stats.ActiveRequestTracker;
 import com.code.aigateway.core.stats.RequestStatsCollector;
 import com.code.aigateway.core.stats.RequestStatsContext;
@@ -100,15 +102,49 @@ public abstract class AbstractGatewayService {
     }
 
     protected List<RouteResult> resolveCandidates(UnifiedRequest unifiedRequest, RequestStatsContext context) {
-        List<RouteResult> candidates = modelRouter.routeAll(unifiedRequest);
         if (context != null) {
-            context.setCandidateCount(candidates.size());
             context.setTerminalStage("ROUTING");
         }
+        RoutePlan routePlan;
+        try {
+            routePlan = modelRouter.routePlan(unifiedRequest);
+            if (routePlan == null) {
+                // 兼容仅 stub 了 routeAll 的测试 Mock 或简单实现
+                routePlan = RoutePlan.of(modelRouter.routeAll(unifiedRequest), null);
+            }
+        } catch (GatewayException ex) {
+            if (context != null) {
+                TraceDetails details = getOrCreateTraceDetails(context);
+                if (details.getRouteDecision() == null) {
+                    details.setRouteDecision(TraceDetails.RouteDecisionTrace.builder()
+                            .requestedModel(unifiedRequest.getModel())
+                            .requestProtocol(unifiedRequest.getRequestProtocol())
+                            .branch("FAILED")
+                            .selectionBasis(ex.getMessage())
+                            .build());
+                }
+            }
+            throw ex;
+        }
+
+        List<RouteResult> candidates = routePlan != null && routePlan.candidates() != null
+                ? routePlan.candidates() : List.of();
+        TraceDetails.RouteDecisionTrace decision = routePlan != null ? routePlan.decision() : null;
+        if (context != null) {
+            context.setCandidateCount(candidates.size());
+        }
+
+        List<TraceDetails.FilteredCandidate> filtered = new ArrayList<>();
+        if (decision != null && decision.getFilteredCandidates() != null) {
+            filtered.addAll(decision.getFilteredCandidates());
+        }
+
         if (candidates.isEmpty()) {
+            recordRouteDecision(context, decision, unifiedRequest, List.of(), filtered);
             throw new GatewayException(ErrorCode.MODEL_NOT_FOUND,
                     "No available provider for model: " + unifiedRequest.getModel());
         }
+
         List<RouteResult> compatible = new ArrayList<>(candidates.size());
         GatewayException firstRejection = null;
         for (RouteResult candidate : candidates) {
@@ -119,19 +155,78 @@ public abstract class AbstractGatewayService {
                 if (ex.getErrorCode() != ErrorCode.CAPABILITY_NOT_SUPPORTED) {
                     throw ex;
                 }
+                filtered.add(TraceDetails.FilteredCandidate.builder()
+                        .providerCode(candidate.getProviderName())
+                        .providerType(candidate.getProviderType() != null ? candidate.getProviderType().name() : null)
+                        .targetModel(candidate.getTargetModel())
+                        .stage("CAPABILITY_CHECK")
+                        .reason(ex.getMessage())
+                        .param(ex.getParam())
+                        .build());
                 if (firstRejection == null) {
                     firstRejection = ex;
                 }
             }
         }
+
+        List<TraceDetails.PlannedCandidate> planned = buildPlannedCandidates(unifiedRequest, compatible);
+        recordRouteDecision(context, decision, unifiedRequest, planned, filtered);
+
         if (compatible.isEmpty()) {
             throw firstRejection;
         }
         if (context != null) {
+            context.setCandidateCount(compatible.size());
             context.setRouteResult(compatible.get(0));
             applyFinalRouteContext(context, compatible.get(0));
         }
         return compatible;
+    }
+
+    private List<TraceDetails.PlannedCandidate> buildPlannedCandidates(UnifiedRequest request, List<RouteResult> candidates) {
+        List<TraceDetails.PlannedCandidate> planned = new ArrayList<>(candidates.size());
+        for (int i = 0; i < candidates.size(); i++) {
+            RouteResult c = candidates.get(i);
+            planned.add(TraceDetails.PlannedCandidate.builder()
+                    .index(i)
+                    .providerCode(c.getProviderName())
+                    .providerType(c.getProviderType() != null ? c.getProviderType().name() : null)
+                    .targetModel(c.getTargetModel())
+                    .priority(c.getProviderPriority())
+                    .weight(c.getCandidateWeight())
+                    .rank(i + 1)
+                    .autoScore(c.getAutoScore())
+                    .selectionReason(c.getRouteSelectionReason())
+                    .keyPoolSize(c.getProviderKeyEntries() != null ? c.getProviderKeyEntries().size() : null)
+                    .keySelectionStrategy(c.getKeySelectionStrategy() != null ? c.getKeySelectionStrategy().name() : null)
+                    .selectedKeyMasked(c.getUsedApiKeyPrefix())
+                    .selectedKeyRemark(c.getUsedApiKeyRemark())
+                    .keySelectionReason(c.getKeySelectionReason() != null ? c.getKeySelectionReason() : buildKeySelectionReason(c))
+                    .protocolTransform(ProtocolTransformAnalyzer.analyze(request, c))
+                    .build());
+        }
+        return planned;
+    }
+
+    private void recordRouteDecision(RequestStatsContext context,
+                                     TraceDetails.RouteDecisionTrace decision,
+                                     UnifiedRequest request,
+                                     List<TraceDetails.PlannedCandidate> planned,
+                                     List<TraceDetails.FilteredCandidate> filtered) {
+        if (context == null) {
+            return;
+        }
+        TraceDetails.RouteDecisionTrace target = decision;
+        if (target == null) {
+            target = TraceDetails.RouteDecisionTrace.builder()
+                    .requestedModel(request.getModel())
+                    .requestProtocol(request.getRequestProtocol())
+                    .totalRawCandidates(planned.size() + filtered.size())
+                    .build();
+        }
+        target.setSelectedCandidates(planned);
+        target.setFilteredCandidates(filtered);
+        getOrCreateTraceDetails(context).setRouteDecision(target);
     }
 
     protected void applyRouteContext(UnifiedRequest unifiedRequest, RouteResult routeResult,
@@ -174,7 +269,8 @@ public abstract class AbstractGatewayService {
         TraceDetails details = getOrCreateTraceDetails(context);
         details.setKeySelectionStrategy(routeResult.getKeySelectionStrategy() != null
                 ? routeResult.getKeySelectionStrategy().name() : null);
-        details.setKeySelectionReason(buildKeySelectionReason(routeResult));
+        details.setKeySelectionReason(routeResult.getKeySelectionReason() != null
+                ? routeResult.getKeySelectionReason() : buildKeySelectionReason(routeResult));
         activeRequestTracker.updateRoute(
                 context.getCorrelationId(),
                 routeResult.getProviderName(),

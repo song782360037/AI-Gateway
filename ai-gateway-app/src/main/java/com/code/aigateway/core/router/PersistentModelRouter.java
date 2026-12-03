@@ -1,20 +1,21 @@
 package com.code.aigateway.core.router;
 
 import com.code.aigateway.common.util.CustomHeaderUtils;
-import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.error.GatewayException;
+import com.code.aigateway.core.runtime.RoutingSnapshotHolder;
+import com.code.aigateway.core.trace.TraceDetails;
+import com.code.aigateway.provider.ProviderType;
+import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.sdk.model.ProtocolType;
 import com.code.aigateway.sdk.model.UnifiedRequest;
-import com.code.aigateway.core.runtime.RoutingSnapshotHolder;
-import com.code.aigateway.provider.ProviderType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 基于持久化快照的模型路由器
@@ -63,9 +64,9 @@ public class PersistentModelRouter implements ModelRouter {
         }
 
         // 2. 模式匹配（GLOB 优先于 REGEX，遍历预编译列表）
-        candidates = matchPatternRoutes(snapshot.getPatternRoutes(), request.getModel());
-        if (!candidates.isEmpty()) {
-            return selectCandidate(candidates, request);
+        PatternMatchResult patternMatch = matchPatternRouteDetail(snapshot.getPatternRoutes(), request.getModel());
+        if (patternMatch != null) {
+            return selectCandidate(patternMatch.route().candidates(), request);
         }
 
         // 3. Auto 智能路由必须在 YAML fallback 和透传前处理
@@ -81,7 +82,8 @@ public class PersistentModelRouter implements ModelRouter {
         } catch (GatewayException ex) {
             // 仅当 YAML 也找不到模型别名时，才走透传分支
             if (ex.getErrorCode() == ErrorCode.MODEL_NOT_FOUND) {
-                List<RouteResult> passthrough = buildPassthroughCandidates(snapshot, request.getModel(), request.getRequestProtocol());
+                List<RouteResult> passthrough = buildPassthroughCandidates(
+                        snapshot, request.getModel(), request.getRequestProtocol(), false, new ArrayList<>());
                 if (passthrough.isEmpty()) {
                     throw new GatewayException(ErrorCode.PROVIDER_NOT_FOUND,
                             "no providers support protocol " + request.getRequestProtocol() + " for model " + request.getModel());
@@ -93,32 +95,135 @@ public class PersistentModelRouter implements ModelRouter {
     }
 
     /**
-     * 从模式匹配规则列表中查找命中的候选路由。
-     *
-     * <p>按 GLOB 优先于 REGEX 的顺序遍历，找到第一个匹配的规则即返回其候选列表。
-     * 同一 aliasName 的所有候选已在快照构建时按 provider 优先级排序。</p>
+     * 返回全部候选路由（用于故障转移）。
      */
-    private List<RouteCandidate> matchPatternRoutes(List<RoutingConfigSnapshot.PatternRoute> patternRoutes,
-                                                     String modelName) {
-        List<RouteCandidate> regexMatches = null;
+    @Override
+    public List<RouteResult> routeAll(UnifiedRequest request) {
+        return routePlanInternal(request, false).candidates();
+    }
+
+    /**
+     * 返回全部候选路由与完整决策追踪元数据（用于真实请求热路径）。
+     */
+    @Override
+    public RoutePlan routePlan(UnifiedRequest request) {
+        return routePlanInternal(request, false);
+    }
+
+    /**
+     * 只读规划候选路由（用于预请求查看，绝不推进轮询计数器，也不在空候选时直接抛异常而丢失淘汰原因）。
+     */
+    public RoutePlan previewRoutePlan(UnifiedRequest request) {
+        return routePlanInternal(request, true);
+    }
+
+    private RoutePlan routePlanInternal(UnifiedRequest request, boolean dryRun) {
+        if (request.getModel() == null || request.getModel().isBlank()) {
+            throw new GatewayException(ErrorCode.INVALID_REQUEST, "model is required");
+        }
+
+        RoutingConfigSnapshot snapshot = routingSnapshotHolder.get();
+        if (snapshot == null) {
+            if (autoRouteSelector.isAutoModel(request.getModel())) {
+                throw new GatewayException(ErrorCode.MODEL_NOT_FOUND, "auto route snapshot not initialized");
+            }
+            List<RouteResult> yamlCandidates = fallbackRouter.routeAll(request);
+            return buildYamlPlan(yamlCandidates, request, null);
+        }
+
+        // 1. 精确匹配
+        List<RouteCandidate> candidates = snapshot.getCandidates(request.getModel());
+        if (!candidates.isEmpty()) {
+            return buildMatchedPlan(candidates, request, snapshot, "EXACT",
+                    request.getModel(), "精确别名匹配，按 Provider 优先级降序排列", dryRun);
+        }
+
+        // 2. 模式匹配
+        PatternMatchResult patternMatch = matchPatternRouteDetail(snapshot.getPatternRoutes(), request.getModel());
+        if (patternMatch != null) {
+            RoutingConfigSnapshot.PatternRoute pr = patternMatch.route();
+            String branch = pr.matchType().name();
+            String basis = pr.matchType() == MatchType.GLOB
+                    ? String.format("通配规则（GLOB: %s）优先于 REGEX 命中，按 Provider 优先级降序排列", pr.originalPattern())
+                    : String.format("正则规则（REGEX: %s）命中，按 Provider 优先级降序排列", pr.originalPattern());
+            return buildMatchedPlan(pr.candidates(), request, snapshot, branch, pr.originalPattern(), basis, dryRun);
+        }
+
+        // 3. Auto 智能路由必须在 YAML fallback 和透传前处理
+        if (autoRouteSelector.isAutoModel(request.getModel())) {
+            return autoRouteSelector.selectPlan(snapshot, request, dryRun);
+        }
+
+        // 4. 回退到 YAML 路由
+        try {
+            List<RouteResult> yamlCandidates = fallbackRouter.routeAll(request);
+            return buildYamlPlan(yamlCandidates, request, snapshot.getVersion());
+        } catch (GatewayException ex) {
+            // 仅当 YAML 也找不到模型别名时，才走透传分支
+            if (ex.getErrorCode() == ErrorCode.MODEL_NOT_FOUND) {
+                List<TraceDetails.FilteredCandidate> filtered = new ArrayList<>();
+                List<RouteResult> passthrough = buildPassthroughCandidates(
+                        snapshot, request.getModel(), request.getRequestProtocol(), dryRun, filtered);
+                TraceDetails.RouteDecisionTrace decision = TraceDetails.RouteDecisionTrace.builder()
+                        .requestedModel(request.getModel())
+                        .requestProtocol(request.getRequestProtocol())
+                        .snapshotVersion(snapshot.getVersion())
+                        .branch("PASSTHROUGH")
+                        .matchedRule("passthrough:" + request.getModel())
+                        .selectionBasis("未命中精确/模式/Auto/YAML 规则，走透传分支（全部支持当前协议的启用通道，按优先级降序）")
+                        .totalRawCandidates(snapshot.getAllProvidersByPriority().size())
+                        .filteredCandidates(filtered)
+                        .build();
+                return RoutePlan.of(passthrough, decision);
+            }
+            throw ex;
+        }
+    }
+
+    private RoutePlan buildYamlPlan(List<RouteResult> yamlCandidates, UnifiedRequest request, Long snapshotVersion) {
+        if (yamlCandidates != null) {
+            for (RouteResult r : yamlCandidates) {
+                if (r.getRouteSelectionReason() == null) {
+                    r.setRouteSelectionReason("YAML 兜底配置命中（gateway.modelAliases）");
+                }
+            }
+        }
+        TraceDetails.RouteDecisionTrace decision = TraceDetails.RouteDecisionTrace.builder()
+                .requestedModel(request.getModel())
+                .requestProtocol(request.getRequestProtocol())
+                .snapshotVersion(snapshotVersion)
+                .branch("YAML")
+                .matchedRule("yaml:" + request.getModel())
+                .selectionBasis("快照未命中，回退到 application.yml 静态别名映射")
+                .totalRawCandidates(yamlCandidates != null ? yamlCandidates.size() : 0)
+                .filteredCandidates(List.of())
+                .build();
+        return RoutePlan.of(yamlCandidates, decision);
+    }
+
+    /**
+     * 从模式匹配规则列表中查找命中的规则（保留 PatternRoute 元数据）。
+     */
+    private PatternMatchResult matchPatternRouteDetail(List<RoutingConfigSnapshot.PatternRoute> patternRoutes,
+                                                       String modelName) {
+        RoutingConfigSnapshot.PatternRoute regexMatch = null;
 
         for (RoutingConfigSnapshot.PatternRoute pr : patternRoutes) {
             if (pr.compiledPattern().matcher(modelName).matches()) {
                 // GLOB 优先，找到 GLOB 匹配立即返回
                 if (pr.matchType() == MatchType.GLOB) {
                     log.debug("[持久化路由] GLOB 匹配命中，pattern: {}，model: {}", pr.originalPattern(), modelName);
-                    return pr.candidates();
+                    return new PatternMatchResult(pr);
                 }
                 // REGEX 匹配先暂存，确认没有 GLOB 匹配后再使用
-                if (regexMatches == null) {
-                    regexMatches = pr.candidates();
+                if (regexMatch == null) {
+                    regexMatch = pr;
                     log.debug("[持久化路由] REGEX 匹配命中，pattern: {}，model: {}", pr.originalPattern(), modelName);
                 }
             }
         }
 
-        // 没有 GLOB 匹配才用 REGEX
-        return regexMatches != null ? regexMatches : Collections.emptyList();
+        return regexMatch != null ? new PatternMatchResult(regexMatch) : null;
     }
 
     /**
@@ -140,6 +245,8 @@ public class PersistentModelRouter implements ModelRouter {
                 log.warn("[持久化路由] Provider {} 无可用 Key，尝试下一个候选", c.getProviderCode());
                 continue;
             }
+            String keyReason = providerKeySelector.describeSelection(
+                    providerEntry.apiKeys(), providerEntry.keySelectionStrategy(), selectedKey);
             return RouteResult.builder()
                     .providerType(resolveProviderType(c.getProviderType(), request.getModel()))
                     .providerName(c.getProviderCode())
@@ -152,7 +259,10 @@ public class PersistentModelRouter implements ModelRouter {
                     .providerKeyEntries(providerEntry.apiKeys())
                     .keySelectionStrategy(providerEntry.keySelectionStrategy())
                     .usedApiKeyPrefix(selectedKey.apiKeyPrefix())
+                    .usedApiKeyRemark(selectedKey.remark())
                     .providerKeyId(selectedKey.id())
+                    .keySelectionReason(keyReason)
+                    .providerPriority(c.getProviderPriority())
                     .build();
         }
 
@@ -161,45 +271,92 @@ public class PersistentModelRouter implements ModelRouter {
     }
 
     /**
-     * 从候选列表中按协议过滤，构建完整的 RouteResult 列表（用于故障转移）。
+     * 从候选列表中按协议和 Key 过滤，构建完整的 RoutePlan（记录所有淘汰原因）。
      */
-    private List<RouteResult> buildRouteResults(List<RouteCandidate> candidates, UnifiedRequest request) {
+    private RoutePlan buildMatchedPlan(List<RouteCandidate> candidates,
+                                       UnifiedRequest request,
+                                       RoutingConfigSnapshot snapshot,
+                                       String branch,
+                                       String matchedRule,
+                                       String selectionBasis,
+                                       boolean dryRun) {
         String requestProtocol = request.getRequestProtocol();
-        RoutingConfigSnapshot snapshot = routingSnapshotHolder.get();
+        List<RouteResult> selected = new ArrayList<>();
+        List<TraceDetails.FilteredCandidate> filtered = new ArrayList<>();
 
-        List<RouteResult> filtered = candidates.stream()
-                .filter(c -> c.supportsProtocol(requestProtocol))
-                .map(c -> {
-                    RoutingConfigSnapshot.ProviderEntry providerEntry = snapshot.getProviderMap().get(c.getProviderCode());
-                    ProviderKeyEntry selectedKey = selectKey(providerEntry);
-                    if (selectedKey == null) {
-                        log.warn("[持久化路由] Provider {} 无可用 Key，从故障转移列表中跳过",
-                                c.getProviderCode());
-                        return null;
-                    }
-                    return RouteResult.builder()
-                            .providerType(resolveProviderType(c.getProviderType(), request.getModel()))
-                            .providerName(c.getProviderCode())
-                            .targetModel(c.getTargetModel())
-                            .providerBaseUrl(c.getProviderBaseUrl())
-                            .providerTimeoutSeconds(c.getProviderTimeoutSeconds())
-                            .providerApiKey(selectedKey.apiKey())
-                            .customHeaders(c.getCustomHeaders())
-                            .thinkingCompatMode(c.getThinkingCompatMode())
-                            .providerKeyEntries(providerEntry.apiKeys())
-                            .keySelectionStrategy(providerEntry.keySelectionStrategy())
-                            .usedApiKeyPrefix(selectedKey.apiKeyPrefix())
-                            .providerKeyId(selectedKey.id())
-                            .build();
-                })
-                .filter(java.util.Objects::nonNull)
-                .toList();
+        for (RouteCandidate c : candidates) {
+            if (!c.supportsProtocol(requestProtocol)) {
+                filtered.add(TraceDetails.FilteredCandidate.builder()
+                        .providerCode(c.getProviderCode())
+                        .providerType(c.getProviderType())
+                        .targetModel(c.getTargetModel())
+                        .stage("PROTOCOL")
+                        .reason(String.format("通道不支持入站协议 %s（支持集合: %s）",
+                                requestProtocol, c.getSupportedProtocols()))
+                        .build());
+                continue;
+            }
+            RoutingConfigSnapshot.ProviderEntry providerEntry = snapshot.getProviderMap().get(c.getProviderCode());
+            if (providerEntry == null || !providerEntry.enabled()) {
+                filtered.add(TraceDetails.FilteredCandidate.builder()
+                        .providerCode(c.getProviderCode())
+                        .providerType(c.getProviderType())
+                        .targetModel(c.getTargetModel())
+                        .stage("PROVIDER_DISABLED")
+                        .reason("提供商未启用或未加载到运行时快照")
+                        .build());
+                continue;
+            }
+            SelectedKeyInfo keyInfo = resolveKey(providerEntry, dryRun);
+            if (keyInfo == null) {
+                log.warn("[持久化路由] Provider {} 无可用 Key，从故障转移列表中跳过", c.getProviderCode());
+                filtered.add(TraceDetails.FilteredCandidate.builder()
+                        .providerCode(c.getProviderCode())
+                        .providerType(c.getProviderType())
+                        .targetModel(c.getTargetModel())
+                        .stage("NO_API_KEY")
+                        .reason("提供商无可用 API Key")
+                        .build());
+                continue;
+            }
+            int priority = c.getProviderPriority() != null ? c.getProviderPriority() : 0;
+            String candidateReason = String.format("命中 %s 规则「%s」，Provider 优先级=%d", branch, matchedRule, priority);
+            selected.add(RouteResult.builder()
+                    .providerType(resolveProviderType(c.getProviderType(), request.getModel()))
+                    .providerName(c.getProviderCode())
+                    .targetModel(c.getTargetModel())
+                    .providerBaseUrl(c.getProviderBaseUrl())
+                    .providerTimeoutSeconds(c.getProviderTimeoutSeconds())
+                    .providerApiKey(keyInfo.entry().apiKey())
+                    .customHeaders(c.getCustomHeaders())
+                    .thinkingCompatMode(c.getThinkingCompatMode())
+                    .providerKeyEntries(providerEntry.apiKeys())
+                    .keySelectionStrategy(providerEntry.keySelectionStrategy())
+                    .usedApiKeyPrefix(keyInfo.entry().apiKeyPrefix())
+                    .usedApiKeyRemark(keyInfo.entry().remark())
+                    .providerKeyId(keyInfo.entry().id())
+                    .keySelectionReason(keyInfo.reason())
+                    .providerPriority(priority)
+                    .routeSelectionReason(candidateReason)
+                    .build());
+        }
 
-        if (filtered.isEmpty()) {
+        if (selected.isEmpty() && !dryRun) {
             throw new GatewayException(ErrorCode.PROVIDER_NOT_FOUND,
                     "no providers support protocol " + requestProtocol + " for model " + request.getModel());
         }
-        return filtered;
+
+        TraceDetails.RouteDecisionTrace decision = TraceDetails.RouteDecisionTrace.builder()
+                .requestedModel(request.getModel())
+                .requestProtocol(requestProtocol)
+                .snapshotVersion(snapshot.getVersion())
+                .branch(branch)
+                .matchedRule(matchedRule)
+                .selectionBasis(selectionBasis)
+                .totalRawCandidates(candidates.size())
+                .filteredCandidates(filtered)
+                .build();
+        return RoutePlan.of(selected, decision);
     }
 
     /**
@@ -215,89 +372,62 @@ public class PersistentModelRouter implements ModelRouter {
     }
 
     /**
-     * 返回全部候选路由（用于故障转移）
-     * <p>
-     * 将快照中的所有候选转换为 RouteResult 列表，按优先级从高到低排序。
-     * 当快照和 YAML 都未命中路由规则时，走透传分支。
-     * </p>
-     */
-    @Override
-    public List<RouteResult> routeAll(UnifiedRequest request) {
-        if (request.getModel() == null || request.getModel().isBlank()) {
-            throw new GatewayException(ErrorCode.INVALID_REQUEST, "model is required");
-        }
-
-        RoutingConfigSnapshot snapshot = routingSnapshotHolder.get();
-        if (snapshot == null) {
-            if (autoRouteSelector.isAutoModel(request.getModel())) {
-                throw new GatewayException(ErrorCode.MODEL_NOT_FOUND, "auto route snapshot not initialized");
-            }
-            return fallbackRouter.routeAll(request);
-        }
-
-        // 1. 精确匹配
-        List<RouteCandidate> candidates = snapshot.getCandidates(request.getModel());
-        if (!candidates.isEmpty()) {
-            return buildRouteResults(candidates, request);
-        }
-
-        // 2. 模式匹配
-        candidates = matchPatternRoutes(snapshot.getPatternRoutes(), request.getModel());
-        if (!candidates.isEmpty()) {
-            return buildRouteResults(candidates, request);
-        }
-
-        // 3. Auto 智能路由必须在 YAML fallback 和透传前处理
-        if (autoRouteSelector.isAutoModel(request.getModel())) {
-            return autoRouteSelector.selectAll(snapshot, request);
-        }
-
-        // 4. 回退到 YAML 路由
-        try {
-            return fallbackRouter.routeAll(request);
-        } catch (GatewayException ex) {
-            // 仅当 YAML 也找不到模型别名时，才走透传分支
-            if (ex.getErrorCode() == ErrorCode.MODEL_NOT_FOUND) {
-                return buildPassthroughCandidates(snapshot, request.getModel(), request.getRequestProtocol());
-            }
-            throw ex;
-        }
-    }
-
-    /**
      * 构建透传候选列表：使用快照中全部已启用且支持当前请求协议的 Provider，
      * targetModel 保持原始模型名。
      */
     private List<RouteResult> buildPassthroughCandidates(RoutingConfigSnapshot snapshot,
                                                           String originalModel,
-                                                          String requestProtocol) {
-        List<RouteResult> passthroughCandidates = snapshot.getAllProvidersByPriority().stream()
-                .filter(entry -> isProviderProtocolSupported(entry, requestProtocol))
-                .map(entry -> {
-                    ProviderKeyEntry selectedKey = selectKey(entry);
-                    if (selectedKey == null) {
-                        return null;
-                    }
-                    return RouteResult.builder()
-                            .providerType(resolveProviderType(entry.providerType(), originalModel))
-                            .providerName(entry.providerCode())
-                            .targetModel(originalModel)
-                            .providerBaseUrl(entry.baseUrl())
-                            .providerApiKey(selectedKey.apiKey())
-                            .providerTimeoutSeconds(entry.timeoutSeconds())
-                            .customHeaders(CustomHeaderUtils.mergeCustomHeaders(snapshot.getGlobalCustomHeaders(), entry.customHeaders(), "透传路由"))
-                            .thinkingCompatMode(entry.thinkingCompatMode())
-                            .providerKeyEntries(entry.apiKeys())
-                            .keySelectionStrategy(entry.keySelectionStrategy())
-                            .usedApiKeyPrefix(selectedKey.apiKeyPrefix())
-                            .providerKeyId(selectedKey.id())
-                            .build();
-                })
-                .filter(java.util.Objects::nonNull)
-                .toList();
+                                                          String requestProtocol,
+                                                          boolean dryRun,
+                                                          List<TraceDetails.FilteredCandidate> filtered) {
+        List<RouteResult> passthroughCandidates = new ArrayList<>();
+        for (RoutingConfigSnapshot.ProviderEntry entry : snapshot.getAllProvidersByPriority()) {
+            if (!isProviderProtocolSupported(entry, requestProtocol)) {
+                filtered.add(TraceDetails.FilteredCandidate.builder()
+                        .providerCode(entry.providerCode())
+                        .providerType(entry.providerType())
+                        .targetModel(originalModel)
+                        .stage("PROTOCOL")
+                        .reason(String.format("通道不支持入站协议 %s（支持集合: %s）",
+                                requestProtocol, entry.supportedProtocols()))
+                        .build());
+                continue;
+            }
+            SelectedKeyInfo keyInfo = resolveKey(entry, dryRun);
+            if (keyInfo == null) {
+                filtered.add(TraceDetails.FilteredCandidate.builder()
+                        .providerCode(entry.providerCode())
+                        .providerType(entry.providerType())
+                        .targetModel(originalModel)
+                        .stage("NO_API_KEY")
+                        .reason("提供商无可用 API Key")
+                        .build());
+                continue;
+            }
+            passthroughCandidates.add(RouteResult.builder()
+                    .providerType(resolveProviderType(entry.providerType(), originalModel))
+                    .providerName(entry.providerCode())
+                    .targetModel(originalModel)
+                    .providerBaseUrl(entry.baseUrl())
+                    .providerApiKey(keyInfo.entry().apiKey())
+                    .providerTimeoutSeconds(entry.timeoutSeconds())
+                    .customHeaders(CustomHeaderUtils.mergeCustomHeaders(snapshot.getGlobalCustomHeaders(), entry.customHeaders(), "透传路由"))
+                    .thinkingCompatMode(entry.thinkingCompatMode())
+                    .providerKeyEntries(entry.apiKeys())
+                    .keySelectionStrategy(entry.keySelectionStrategy())
+                    .usedApiKeyPrefix(keyInfo.entry().apiKeyPrefix())
+                    .usedApiKeyRemark(keyInfo.entry().remark())
+                    .providerKeyId(keyInfo.entry().id())
+                    .keySelectionReason(keyInfo.reason())
+                    .providerPriority(entry.priority())
+                    .routeSelectionReason(String.format("透传分支，按 Provider 优先级=%d 排序", entry.priority()))
+                    .build());
+        }
 
-        log.info("[持久化路由] 无路由规则，走透传分支，model: {}，候选数: {}",
-                originalModel, passthroughCandidates.size());
+        if (!dryRun) {
+            log.info("[持久化路由] 无路由规则，走透传分支，model: {}，候选数: {}",
+                    originalModel, passthroughCandidates.size());
+        }
         return passthroughCandidates;
     }
 
@@ -327,4 +457,26 @@ public class PersistentModelRouter implements ModelRouter {
         }
         return providerKeySelector.select(entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
     }
+
+    private SelectedKeyInfo resolveKey(RoutingConfigSnapshot.ProviderEntry entry, boolean dryRun) {
+        if (entry == null || entry.apiKeys() == null || entry.apiKeys().isEmpty()) {
+            return null;
+        }
+        if (dryRun) {
+            ProviderKeySelector.KeySelectionPreview preview = providerKeySelector.peek(
+                    entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
+            return preview.selected() == null ? null : new SelectedKeyInfo(preview.selected(), preview.reason());
+        }
+        ProviderKeyEntry selected = providerKeySelector.select(
+                entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
+        if (selected == null) {
+            return null;
+        }
+        String reason = providerKeySelector.describeSelection(entry.apiKeys(), entry.keySelectionStrategy(), selected);
+        return new SelectedKeyInfo(selected, reason);
+    }
+
+    private record PatternMatchResult(RoutingConfigSnapshot.PatternRoute route) {}
+
+    private record SelectedKeyInfo(ProviderKeyEntry entry, String reason) {}
 }

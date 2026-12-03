@@ -15,6 +15,7 @@ import com.code.aigateway.admin.model.dataobject.ProviderApiKeyDO;
 import com.code.aigateway.admin.model.dataobject.SupportedModelDO;
 import com.code.aigateway.common.util.CustomHeaderUtils;
 import com.code.aigateway.sdk.model.ProtocolType;
+import com.code.aigateway.core.resilience.CircuitBreakerManager;
 import com.code.aigateway.core.router.GlobPatternUtil;
 import com.code.aigateway.core.router.MatchType;
 import com.code.aigateway.core.router.RouteCandidate;
@@ -89,6 +90,9 @@ public class RuntimeConfigRefreshService {
 
     /** JSON 序列化组件，用于将快照写入 Redis */
     private final ObjectMapper objectMapper;
+
+    /** 熔断器管理器，用于在快照替换后清理已下线 Provider/模型的诊断状态 */
+    private final CircuitBreakerManager circuitBreakerManager;
 
     /**
      * 本地版本号生成器。
@@ -199,6 +203,12 @@ public class RuntimeConfigRefreshService {
 
             // 10. 原子替换本地快照，保证热路径读取始终一致。
             routingSnapshotHolder.update(snapshot);
+            // 清理已不在快照中的 Provider/模型残留的熔断诊断状态（仅内存，失败不影响刷新）
+            try {
+                circuitBreakerManager.retainDiagnostics(providerMap.keySet());
+            } catch (Exception e) {
+                log.warn("[运行时配置] 清理熔断诊断状态失败，忽略: {}", e.getMessage());
+            }
 
             // 11. 将快照序列化后预热到 Redis，便于其他节点快速同步。
             String snapshotJson = objectMapper.writeValueAsString(snapshot);
@@ -254,6 +264,7 @@ public class RuntimeConfigRefreshService {
                             keyDO.getId(),
                             apiKey,
                             prefix,
+                            keyDO.getRemark(),
                             keyDO.getWeight() == null ? 100 : keyDO.getWeight(),
                             keyDO.getSortOrder() == null ? 0 : keyDO.getSortOrder()
                     );

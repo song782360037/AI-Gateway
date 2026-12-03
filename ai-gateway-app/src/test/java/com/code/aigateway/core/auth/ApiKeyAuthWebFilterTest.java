@@ -7,6 +7,7 @@ import com.code.aigateway.admin.model.dataobject.ApiKeyDailyUsageDO;
 import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.ratelimit.RateLimitService;
 import com.code.aigateway.core.stats.RequestStatsCollector;
+import com.code.aigateway.core.stats.RequestStatsContext;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,6 +49,7 @@ class ApiKeyAuthWebFilterTest {
     private ApiKeyConfigMapper apiKeyConfigMapper;
     private ApiKeyDailyUsageMapper apiKeyDailyUsageMapper;
     private ObjectMapper objectMapper;
+    private RequestStatsCollector requestStatsCollector;
     private ApiKeyAuthWebFilter filter;
     private WebFilterChain filterChain;
 
@@ -61,6 +63,7 @@ class ApiKeyAuthWebFilterTest {
         apiKeyDailyUsageMapper = Mockito.mock(ApiKeyDailyUsageMapper.class);
         objectMapper = new ObjectMapper();
         filterChain = Mockito.mock(WebFilterChain.class);
+        requestStatsCollector = Mockito.mock(RequestStatsCollector.class);
 
         // 默认启用认证
         GatewayProperties.AuthProperties auth = new GatewayProperties.AuthProperties();
@@ -71,7 +74,7 @@ class ApiKeyAuthWebFilterTest {
         when(filterChain.filter(any())).thenReturn(Mono.empty());
 
         filter = new ApiKeyAuthWebFilter(gatewayProperties, apiKeyConfigMapper, apiKeyDailyUsageMapper,
-                objectMapper, Mockito.mock(RateLimitService.class), Mockito.mock(RequestStatsCollector.class));
+                objectMapper, Mockito.mock(RateLimitService.class), requestStatsCollector);
     }
 
     @AfterEach
@@ -125,6 +128,43 @@ class ApiKeyAuthWebFilterTest {
         StepVerifier.create(result).verifyComplete();
         assertResponseStatusCode(exchange, HttpStatus.UNAUTHORIZED);
         verify(filterChain, never()).filter(any());
+    }
+
+    @Test
+    void filter_missingApiKey_withStatsContext_doesNotRecordRejected() {
+        // 统计上下文已由 RequestStatsContextFilter 建好时：未带 Key 的请求仍返回 401 并标记鉴权失败，
+        // 但不写请求统计（避免扫描流量污染日志与错误率）
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/v1/chat/completions").build()
+        );
+        RequestStatsContext context = new RequestStatsContext();
+        exchange.getAttributes().put(RequestStatsContext.ATTRIBUTE_KEY, context);
+
+        StepVerifier.create(filter.filter(exchange, filterChain)).verifyComplete();
+
+        assertResponseStatusCode(exchange, HttpStatus.UNAUTHORIZED);
+        assertEquals("FAILED", context.getAuthStatus());
+        assertNotNull(context.getOrCreateTraceDetails().getAdmission().getAuthRejectReason());
+        verify(requestStatsCollector, never()).collectRejected(any(), anyString(), anyString());
+    }
+
+    @Test
+    void filter_invalidApiKey_withStatsContext_recordsRejected() {
+        // 携带了 Key 但校验失败：仍记一条 REJECTED，便于排查泄露/误配
+        when(apiKeyConfigMapper.selectByHash(anyString())).thenReturn(null);
+
+        MockServerWebExchange exchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/v1/chat/completions")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + RAW_KEY)
+                        .build()
+        );
+        RequestStatsContext context = new RequestStatsContext();
+        exchange.getAttributes().put(RequestStatsContext.ATTRIBUTE_KEY, context);
+
+        filter.filter(exchange, filterChain).block();
+
+        assertResponseStatusCode(exchange, HttpStatus.UNAUTHORIZED);
+        verify(requestStatsCollector).collectRejected(eq(context), eq("AUTH_FAILED"), eq("Invalid API key"));
     }
 
     // ==================== 无效 API Key ====================

@@ -29,14 +29,29 @@ public class AutoRouteScorer {
     private static final double WEIGHT_RELIABILITY = 0.10;
 
     public List<RouteCandidate> rank(List<RouteCandidate> candidates, AutoRequestProfile profile, String requestProtocol) {
+        return rankWithScores(candidates, profile, requestProtocol).stream().map(ScoredCandidate::candidate).toList();
+    }
+
+    /** 候选及其评分（评分只计算一次，供路由追踪复用） */
+    public record ScoredCandidate(RouteCandidate candidate, AutoRouteScore score) {}
+
+    /**
+     * 过滤 + 评分 + 排序，每个候选只打分一次。
+     * <p>排序规则与 {@link #rank} 完全一致：总分降序 → 权重降序 → Provider 优先级降序 → providerCode/targetModel 字典序。</p>
+     */
+    public List<ScoredCandidate> rankWithScores(List<RouteCandidate> candidates, AutoRequestProfile profile,
+                                               String requestProtocol) {
+        record Entry(RouteCandidate candidate, AutoRouteScore score, int weight, int priority) {}
         return candidates.stream()
                 .filter(candidate -> rejectReason(candidate, profile, requestProtocol) == null)
+                .map(candidate -> new Entry(candidate, score(candidate, profile), safeWeight(candidate), safePriority(candidate)))
                 .sorted(Comparator
-                        .comparingDouble((RouteCandidate candidate) -> score(candidate, profile).totalScore()).reversed()
-                        .thenComparing(Comparator.comparingInt(this::safeWeight).reversed())
-                        .thenComparing(Comparator.comparingInt(this::safePriority).reversed())
-                        .thenComparing(RouteCandidate::getProviderCode, Comparator.nullsLast(String::compareTo))
-                        .thenComparing(RouteCandidate::getTargetModel, Comparator.nullsLast(String::compareTo)))
+                        .comparingDouble((Entry entry) -> entry.score().totalScore()).reversed()
+                        .thenComparing(Comparator.comparingInt(Entry::weight).reversed())
+                        .thenComparing(Comparator.comparingInt(Entry::priority).reversed())
+                        .thenComparing(entry -> entry.candidate().getProviderCode(), Comparator.nullsLast(String::compareTo))
+                        .thenComparing(entry -> entry.candidate().getTargetModel(), Comparator.nullsLast(String::compareTo)))
+                .map(entry -> new ScoredCandidate(entry.candidate(), entry.score()))
                 .toList();
     }
 

@@ -78,6 +78,17 @@ const router = createRouter({
       },
     },
     {
+      path: '/route-preview',
+      name: 'route-preview',
+      component: () => import('../views/route-preview/RoutePreviewView.vue'),
+      meta: {
+        eyebrow: '链路诊断',
+        title: '路由预览与链路诊断',
+        description: '纯只读预演任意请求的全链路路由决策、熔断状态、Key 池与 What-If 假设故障降级路径。',
+        tag: '诊断',
+      },
+    },
+    {
       path: '/operation-log',
       name: 'operation-log',
       component: () => import('../views/log/OperationLogView.vue'),

@@ -3,6 +3,7 @@ package com.code.aigateway.core.router;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,6 +24,15 @@ public class ProviderKeySelector {
     private final ConcurrentHashMap<String, AtomicInteger> roundRobinCounters = new ConcurrentHashMap<>();
 
     /**
+     * Key 预演/选择结果（含可读说明和 429 降级顺序）
+     */
+    public record KeySelectionPreview(
+            ProviderKeyEntry selected,
+            String reason,
+            List<ProviderKeyEntry> degradationOrder
+    ) {}
+
+    /**
      * 根据策略从 Key 列表中选择一个 Key。
      */
     public ProviderKeyEntry select(String providerCode, List<ProviderKeyEntry> keys, KeySelectionStrategy strategy) {
@@ -39,6 +49,129 @@ public class ProviderKeySelector {
             case RANDOM -> selectWeightedRandom(keys);
             case FALLBACK -> selectFallback(keys);
         };
+    }
+
+    /**
+     * 只读预览下一次会选中的 Key（绝不推进轮询计数器，用于预请求查看）。
+     */
+    public KeySelectionPreview peek(String providerCode, List<ProviderKeyEntry> keys, KeySelectionStrategy strategy) {
+        if (keys == null || keys.isEmpty()) {
+            return new KeySelectionPreview(null, "无可用 API Key", List.of());
+        }
+        KeySelectionStrategy s = strategy != null ? strategy : KeySelectionStrategy.ROUND_ROBIN;
+        if (keys.size() == 1) {
+            ProviderKeyEntry only = keys.get(0);
+            return new KeySelectionPreview(only, "仅配置 1 个可用 Key", List.of());
+        }
+
+        ProviderKeyEntry selected;
+        String reason;
+        switch (s) {
+            case ROUND_ROBIN -> {
+                AtomicInteger counter = roundRobinCounters.get(providerCode);
+                int raw = counter != null ? counter.get() : 0;
+                int index = (raw & Integer.MAX_VALUE) % keys.size();
+                selected = keys.get(index);
+                reason = String.format("轮询策略（当前指针 #%d，共 %d 个 Key，预计命中第 %d 个）",
+                        raw, keys.size(), index + 1);
+            }
+            case RANDOM -> {
+                int totalWeight = keys.stream().mapToInt(ProviderKeyEntry::weight).sum();
+                selected = keys.stream()
+                        .max(Comparator.comparingInt(ProviderKeyEntry::weight)
+                                .thenComparing(Comparator.comparingInt(ProviderKeyEntry::sortOrder).reversed()))
+                        .orElse(keys.get(0));
+                if (totalWeight > 0) {
+                    double pct = selected.weight() * 100.0 / totalWeight;
+                    reason = String.format("加权随机（共 %d 个 Key，示例按最高权重 %d/%d ≈ %.1f%% 展示）",
+                            keys.size(), selected.weight(), totalWeight, pct);
+                } else {
+                    reason = String.format("均匀随机（共 %d 个 Key，各占 %.1f%%）",
+                            keys.size(), 100.0 / keys.size());
+                }
+            }
+            case FALLBACK -> {
+                selected = selectFallback(keys);
+                reason = String.format("降级策略（按 sortOrder 升序优先命中 sortOrder=%d，共 %d 个 Key）",
+                        selected.sortOrder(), keys.size());
+            }
+            default -> {
+                selected = keys.get(0);
+                reason = "默认选择首个可用 Key";
+            }
+        }
+
+        List<ProviderKeyEntry> degradationOrder = buildDegradationOrder(keys, selected, s);
+        return new KeySelectionPreview(selected, reason, degradationOrder);
+    }
+
+    /**
+     * 为线上真实选中的 Key 生成可读的选择说明。
+     */
+    public String describeSelection(List<ProviderKeyEntry> keys, KeySelectionStrategy strategy, ProviderKeyEntry selected) {
+        if (selected == null) {
+            return null;
+        }
+        int total = keys != null ? keys.size() : 1;
+        if (total <= 1) {
+            return "仅配置 1 个可用 Key";
+        }
+        KeySelectionStrategy s = strategy != null ? strategy : KeySelectionStrategy.ROUND_ROBIN;
+        return switch (s) {
+            case ROUND_ROBIN -> {
+                int idx = keys != null ? keys.indexOf(selected) : -1;
+                yield idx >= 0
+                        ? String.format("轮询策略命中第 %d/%d 个 Key", idx + 1, total)
+                        : String.format("轮询策略（共 %d 个 Key）", total);
+            }
+            case RANDOM -> {
+                int totalWeight = keys != null ? keys.stream().mapToInt(ProviderKeyEntry::weight).sum() : selected.weight();
+                if (totalWeight > 0) {
+                    double pct = selected.weight() * 100.0 / totalWeight;
+                    yield String.format("加权随机命中（权重 %d/%d，占比 %.1f%%）", selected.weight(), totalWeight, pct);
+                }
+                yield String.format("均匀随机命中（共 %d 个 Key）", total);
+            }
+            case FALLBACK -> String.format("降级策略按序命中（sortOrder=%d，共 %d 个 Key）", selected.sortOrder(), total);
+        };
+    }
+
+    /**
+     * 计算 429 限流时的备用 Key 降级顺序（最多 5 个，与 AbstractProviderClient.MAX_KEY_DEGRADATION_RETRIES 一致）。
+     * <p>
+     * 仅用于预演展示：
+     * <ul>
+     *   <li>FALLBACK / ROUND_ROBIN：真实 {@code pickNextKey} 按 sortOrder 升序选择，此处顺序与真实一致；</li>
+     *   <li>RANDOM：真实 {@code pickNextKey} 在剩余 Key 中随机选择，此处给出的只是按 sortOrder 排列的近似顺序。</li>
+     * </ul>
+     * </p>
+     */
+    public List<ProviderKeyEntry> buildDegradationOrder(List<ProviderKeyEntry> allKeys,
+                                                        ProviderKeyEntry initialKey,
+                                                        KeySelectionStrategy strategy) {
+        if (allKeys == null || allKeys.size() <= 1) {
+            return List.of();
+        }
+        long initialId = initialKey != null ? initialKey.id() : -1L;
+        List<ProviderKeyEntry> remaining = new ArrayList<>();
+        for (ProviderKeyEntry entry : allKeys) {
+            if (entry.id() != initialId) {
+                remaining.add(entry);
+            }
+        }
+        if (strategy == KeySelectionStrategy.RANDOM) {
+            // 真实降级为随机选择，顺序无意义；保持 Key 池配置顺序返回，避免让读者误以为是确定性顺序
+            List<ProviderKeyEntry> ordered = new ArrayList<>(remaining);
+            return List.copyOf(ordered.subList(0, Math.min(5, ordered.size())));
+        }
+        remaining.sort(Comparator.comparingInt(ProviderKeyEntry::sortOrder).thenComparingLong(ProviderKeyEntry::id));
+        int maxRetries = Math.min(5, remaining.size());
+        return List.copyOf(remaining.subList(0, maxRetries));
+    }
+
+    /** 该策略下的 429 Key 降级顺序是否可预先确定（RANDOM 为随机，只能展示近似） */
+    public static boolean isDegradationOrderDeterministic(KeySelectionStrategy strategy) {
+        return strategy != KeySelectionStrategy.RANDOM;
     }
 
     private ProviderKeyEntry selectRoundRobin(String providerCode, List<ProviderKeyEntry> keys) {

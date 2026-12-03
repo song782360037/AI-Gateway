@@ -72,6 +72,57 @@ public class RateLimitService {
     }
 
     /**
+     * 只读预览当前 API Key 的限流余量（仅 GET，不递增计数、不写 Redis）。
+     */
+    public Mono<RateLimitPeek> peekRateLimit(String keyHash, int rpmLimit, int hourlyLimit) {
+        long nowEpochSeconds = Instant.now().getEpochSecond();
+        long minuteWindow = nowEpochSeconds / 60;
+        String minuteKey = "rate_limit:" + keyHash + ":m:" + minuteWindow;
+        long hourWindow = nowEpochSeconds / 3600;
+        String hourKey = "rate_limit:" + keyHash + ":h:" + hourWindow;
+
+        Mono<Long> minuteUsed = readCounter(minuteKey);
+        Mono<Long> hourUsed = readCounter(hourKey);
+
+        return Mono.zip(minuteUsed, hourUsed)
+                .map(tuple -> {
+                    long mUsed = tuple.getT1();
+                    long hUsed = tuple.getT2();
+                    long mRemaining = Math.max(0L, rpmLimit - mUsed);
+                    long hRemaining = Math.max(0L, hourlyLimit - hUsed);
+                    boolean allowed = mUsed < rpmLimit && hUsed < hourlyLimit;
+                    return new RateLimitPeek(allowed, rpmLimit, mUsed, mRemaining, hourlyLimit, hUsed, hRemaining, true);
+                })
+                .onErrorResume(ex -> {
+                    log.warn("[限流预览] Redis 只读查询失败: {}", ex.getMessage());
+                    return Mono.just(new RateLimitPeek(true, rpmLimit, 0, rpmLimit, hourlyLimit, 0, hourlyLimit, false));
+                });
+    }
+
+    private Mono<Long> readCounter(String key) {
+        return redisTemplate.opsForValue().get(key)
+                .map(val -> {
+                    try {
+                        return Long.parseLong(val);
+                    } catch (NumberFormatException ignored) {
+                        return 0L;
+                    }
+                })
+                .defaultIfEmpty(0L);
+    }
+
+    public record RateLimitPeek(
+            boolean allowed,
+            int rpmLimit,
+            long rpmUsed,
+            long rpmRemaining,
+            int hourlyLimit,
+            long hourlyUsed,
+            long hourlyRemaining,
+            boolean redisAvailable
+    ) {}
+
+    /**
      * 执行 Lua 限流脚本
      */
     @SuppressWarnings("unchecked")

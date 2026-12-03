@@ -14,6 +14,7 @@ import com.code.aigateway.core.ratelimit.RateLimitResult;
 import com.code.aigateway.core.ratelimit.RateLimitService;
 import com.code.aigateway.core.stats.RequestStatsCollector;
 import com.code.aigateway.core.stats.RequestStatsContext;
+import com.code.aigateway.core.trace.TraceDetails;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -84,8 +85,17 @@ public class ApiKeyAuthWebFilter implements WebFilter {
         if (!isAuthEnabled()) {
             if (context != null) {
                 context.setAuthStatus("DISABLED");
+                TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                admission.setAuthEnabled(Boolean.FALSE);
+                admission.setAuthStatus("DISABLED");
+                admission.setQuotaStatus("SKIPPED");
+                admission.setRateLimitStatus("SKIPPED");
             }
             return chain.filter(exchange);
+        }
+
+        if (context != null) {
+            getOrCreateAdmission(context).setAuthEnabled(Boolean.TRUE);
         }
 
         // 提取 API Key
@@ -93,8 +103,11 @@ public class ApiKeyAuthWebFilter implements WebFilter {
         if (rawKey == null) {
             if (context != null) {
                 context.setAuthStatus("FAILED");
+                TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                admission.setAuthStatus("FAILED");
+                admission.setAuthRejectReason("请求未携带合法的 ak- 前缀 API Key");
             }
-            return writeAuthError(exchange, path, "Missing API key");
+            return writeAuthError(exchange, path, "Missing API key", true);
         }
 
         // SHA-256 哈希后查库校验（阻塞操作切线程）
@@ -106,22 +119,32 @@ public class ApiKeyAuthWebFilter implements WebFilter {
                     if (config == null) {
                         if (context != null) {
                             context.setAuthStatus("FAILED");
+                            TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                            admission.setAuthStatus("FAILED");
+                            admission.setAuthRejectReason("API Key 不存在或已被删除");
                         }
-                        return writeAuthError(exchange, path, "Invalid API key");
+                        return writeAuthError(exchange, path, "Invalid API key", false);
                     }
                     if (context != null) {
                         context.setApiKeyConfigId(config.getId());
                         context.setApiKeyPrefix(config.getKeyPrefix());
+                        TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                        admission.setApiKeyPrefix(config.getKeyPrefix());
+                        admission.setApiKeyName(config.getName());
                     }
                     String validationError = validateConfig(config);
                     if (validationError != null) {
                         if (context != null) {
                             context.setAuthStatus("FAILED");
+                            TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                            admission.setAuthStatus("FAILED");
+                            admission.setAuthRejectReason(validationError);
                         }
-                        return writeAuthError(exchange, path, validationError);
+                        return writeAuthError(exchange, path, validationError, false);
                     }
                     if (context != null) {
                         context.setAuthStatus("PASSED");
+                        getOrCreateAdmission(context).setAuthStatus("PASSED");
                     }
 
                     // 鉴权通过，检查 Token/成本额度，再检查限流
@@ -140,6 +163,9 @@ public class ApiKeyAuthWebFilter implements WebFilter {
         if (rlProps == null || !rlProps.isEnabled()) {
             if (context != null) {
                 context.setRateLimitTriggered(Boolean.FALSE);
+                TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                admission.setRateLimitEnabled(Boolean.FALSE);
+                admission.setRateLimitStatus("DISABLED");
             }
             return incrementAndContinue(exchange, chain, config);
         }
@@ -163,12 +189,24 @@ public class ApiKeyAuthWebFilter implements WebFilter {
                             context.setRateLimitTriggered(Boolean.TRUE);
                             context.setRateLimitReason("limit=" + result.limit() + ", remaining=" + result.remaining());
                             context.setTerminalStage("RATE_LIMIT");
+                            TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                            admission.setRateLimitEnabled(Boolean.TRUE);
+                            admission.setRateLimitStatus("EXCEEDED");
+                            admission.setRpmLimit(rpmLimit);
+                            admission.setHourlyLimit(hourlyLimit);
+                            admission.setRateLimitDetail("触发限流：limit=" + result.limit() + "，remaining=" + result.remaining());
                         }
                         return writeRateLimitError(exchange, path, result);
                     }
 
                     if (context != null) {
                         context.setRateLimitTriggered(Boolean.FALSE);
+                        TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                        admission.setRateLimitEnabled(Boolean.TRUE);
+                        admission.setRateLimitStatus("PASSED");
+                        admission.setRpmLimit(rpmLimit);
+                        admission.setHourlyLimit(hourlyLimit);
+                        admission.setRateLimitDetail("通过（当前严格窗口剩余 " + result.remaining() + "/" + result.limit() + "）");
                     }
                     return incrementAndContinue(exchange, chain, config);
                 });
@@ -198,17 +236,28 @@ public class ApiKeyAuthWebFilter implements WebFilter {
         boolean hasQuota = config.getTotalTokenLimit() != null || config.getDailyTokenLimit() != null
                 || config.getTotalCostLimit() != null || config.getDailyCostLimit() != null;
         if (!hasQuota) {
+            if (context != null) {
+                getOrCreateAdmission(context).setQuotaStatus("NOT_CONFIGURED");
+            }
             return checkRateLimitAndContinue(exchange, chain, path, config, context);
         }
 
         String totalExceeded = checkTotalQuota(config);
         if (totalExceeded != null) {
             log.warn("[API Key额度] keyPrefix={}, 已超累计额度: {}", config.getKeyPrefix(), totalExceeded);
+            if (context != null) {
+                TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                admission.setQuotaStatus("EXCEEDED");
+                admission.setQuotaDetail(totalExceeded);
+            }
             return writeQuotaError(exchange, path, totalExceeded, context);
         }
 
         boolean hasDaily = config.getDailyTokenLimit() != null || config.getDailyCostLimit() != null;
         if (!hasDaily) {
+            if (context != null) {
+                getOrCreateAdmission(context).setQuotaStatus("PASSED");
+            }
             return checkRateLimitAndContinue(exchange, chain, path, config, context);
         }
 
@@ -219,13 +268,26 @@ public class ApiKeyAuthWebFilter implements WebFilter {
                     String dailyExceeded = checkDailyQuota(config, usage);
                     if (dailyExceeded != null) {
                         log.warn("[API Key额度] keyPrefix={}, 已超每日额度: {}", config.getKeyPrefix(), dailyExceeded);
+                        if (context != null) {
+                            TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                            admission.setQuotaStatus("EXCEEDED");
+                            admission.setQuotaDetail(dailyExceeded);
+                        }
                         return writeQuotaError(exchange, path, dailyExceeded, context);
+                    }
+                    if (context != null) {
+                        getOrCreateAdmission(context).setQuotaStatus("PASSED");
                     }
                     return checkRateLimitAndContinue(exchange, chain, path, config, context);
                 })
                 .onErrorResume(ex -> {
                     // 每日用量查询失败时放行，避免影响主链路
                     log.warn("[API Key额度] 每日用量查询失败，放行: {}", ex.getMessage());
+                    if (context != null) {
+                        TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
+                        admission.setQuotaStatus("PASSED");
+                        admission.setQuotaDetail("每日用量查询异常，按 fail-open 放行");
+                    }
                     return checkRateLimitAndContinue(exchange, chain, path, config, context);
                 });
     }
@@ -328,8 +390,14 @@ public class ApiKeyAuthWebFilter implements WebFilter {
         return null;
     }
 
-    /** 根据路径推断协议类型，返回对应格式的 401 错误 */
-    private Mono<Void> writeAuthError(ServerWebExchange exchange, String path, String message) {
+    /**
+     * 根据路径推断协议类型，返回对应格式的 401 错误。
+     *
+     * @param missingKey true 表示请求完全未携带 API Key（多为扫描/探测流量），不计入请求统计；
+     *                    携带了 Key 但校验失败仍记为 REJECTED，便于排查泄露/误配
+     */
+    private Mono<Void> writeAuthError(ServerWebExchange exchange, String path, String message,
+                                      boolean missingKey) {
         ServerHttpResponse response = exchange.getResponse();
         response.setStatusCode(HttpStatus.UNAUTHORIZED);
         response.getHeaders().set(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
@@ -340,8 +408,11 @@ public class ApiKeyAuthWebFilter implements WebFilter {
             context.setResponseProtocol(protocol);
         }
         byte[] bytes = toJsonBytes(buildProtocolError(protocol, message));
-        return response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)))
-                .doOnSuccess(unused -> requestStatsCollector.collectRejected(context, "AUTH_FAILED", message));
+        Mono<Void> write = response.writeWith(Mono.just(response.bufferFactory().wrap(bytes)));
+        if (missingKey) {
+            return write;
+        }
+        return write.doOnSuccess(unused -> requestStatsCollector.collectRejected(context, "AUTH_FAILED", message));
     }
 
     /** 返回 429 Too Many Requests，携带限流状态信息 */
@@ -404,6 +475,16 @@ public class ApiKeyAuthWebFilter implements WebFilter {
             log.error("[API Key认证] SHA-256 哈希计算失败", e);
             throw new RuntimeException("Hash computation failed", e);
         }
+    }
+
+    private TraceDetails.AdmissionTrace getOrCreateAdmission(RequestStatsContext context) {
+        TraceDetails details = context.getOrCreateTraceDetails();
+        TraceDetails.AdmissionTrace admission = details.getAdmission();
+        if (admission == null) {
+            admission = new TraceDetails.AdmissionTrace();
+            details.setAdmission(admission);
+        }
+        return admission;
     }
 
     private byte[] toJsonBytes(Object obj) {

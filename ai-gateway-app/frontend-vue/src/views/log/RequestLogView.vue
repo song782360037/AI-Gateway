@@ -207,6 +207,12 @@
                 <span v-if="row.failoverCount && row.failoverCount > 0" class="status-badge status-badge--err">
                   Failover {{ row.failoverCount }}
                 </span>
+                <span
+                  v-if="row.circuitOpenSkippedCount && row.circuitOpenSkippedCount > 0"
+                  class="status-badge status-badge--warn"
+                >
+                  熔断跳过 {{ row.circuitOpenSkippedCount }}
+                </span>
                 <span v-if="row.rateLimitTriggered" class="status-badge status-badge--muted">限流</span>
                 <span
                   v-if="!hasGovernanceSignals(row) && !row.rateLimitTriggered"

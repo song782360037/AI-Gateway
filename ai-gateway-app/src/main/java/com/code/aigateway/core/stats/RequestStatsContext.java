@@ -1,11 +1,15 @@
 package com.code.aigateway.core.stats;
 
+import com.code.aigateway.core.trace.TraceDetails;
 import com.code.aigateway.sdk.model.ProtocolType;
 import com.code.aigateway.core.router.RouteResult;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -123,6 +127,60 @@ public class RequestStatsContext {
 
     /** 链路追踪详情对象（运行时临时使用，不持久化） */
     private transient TraceDetails traceDetails;
+
+    /** 当前候选尝试期间采集到的 Key 降级事件缓冲区（按候选开始时清空、结束时归档到 CandidateAttempt） */
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private final transient List<TraceDetails.KeyDegradationEvent> currentAttemptKeyDegradations =
+            Collections.synchronizedList(new ArrayList<>());
+
+    /** 当前候选尝试期间采集到的退避重试事件缓冲区 */
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private final transient List<TraceDetails.RetryEvent> currentAttemptRetryEvents =
+            Collections.synchronizedList(new ArrayList<>());
+
+    /** 重置单候选事件缓冲区（开始尝试新候选前调用） */
+    public void resetCurrentAttemptEvents() {
+        currentAttemptKeyDegradations.clear();
+        currentAttemptRetryEvents.clear();
+    }
+
+    /** 追加一次同 Provider 429 Key 降级事件 */
+    public void recordKeyDegradation(TraceDetails.KeyDegradationEvent event) {
+        if (event != null) {
+            currentAttemptKeyDegradations.add(event);
+        }
+    }
+
+    /** 追加一次指数退避重试事件 */
+    public void recordRetryEvent(TraceDetails.RetryEvent event) {
+        if (event != null) {
+            currentAttemptRetryEvents.add(event);
+        }
+    }
+
+    /** 获取当前候选已记录的 Key 降级事件快照 */
+    public List<TraceDetails.KeyDegradationEvent> snapshotCurrentKeyDegradations() {
+        synchronized (currentAttemptKeyDegradations) {
+            return currentAttemptKeyDegradations.isEmpty() ? null : new ArrayList<>(currentAttemptKeyDegradations);
+        }
+    }
+
+    /** 获取当前候选已记录的重试事件快照 */
+    public List<TraceDetails.RetryEvent> snapshotCurrentRetryEvents() {
+        synchronized (currentAttemptRetryEvents) {
+            return currentAttemptRetryEvents.isEmpty() ? null : new ArrayList<>(currentAttemptRetryEvents);
+        }
+    }
+
+    /** 获取或创建 TraceDetails 实例 */
+    public TraceDetails getOrCreateTraceDetails() {
+        if (traceDetails == null) {
+            traceDetails = new TraceDetails();
+        }
+        return traceDetails;
+    }
 
     /** 入站请求中允许透传到上游的协议头（运行时临时使用，不持久化）。键为小写 header 名。 */
     @Setter(AccessLevel.NONE)

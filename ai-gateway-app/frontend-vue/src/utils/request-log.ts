@@ -37,11 +37,85 @@ export const statusTagTypeMap: Record<string, string> = {
 // 终止阶段映射
 export const terminalStageLabelMap: Record<string, string> = {
   AUTH: '鉴权',
+  QUOTA: '额度',
   RATE_LIMIT: '限流',
   ROUTING: '路由',
   FAILOVER: 'Failover',
   UPSTREAM: '上游调用',
   STREAMING: '流式输出',
+}
+
+// 路由分支映射
+export const routeBranchLabelMap: Record<string, string> = {
+  EXACT: '精确映射',
+  GLOB: '通配规则 (GLOB)',
+  REGEX: '正则规则 (REGEX)',
+  AUTO: '智能路由 (AUTO)',
+  YAML: 'YAML 兜底',
+  PASSTHROUGH: '透传分支',
+  FAILED: '路由失败',
+}
+
+// 淘汰阶段映射
+export const filterStageLabelMap: Record<string, string> = {
+  PROVIDER_DISABLED: '通道未启用',
+  NO_API_KEY: '无可用 Key',
+  PROTOCOL: '协议不兼容',
+  AUTO_CAPABILITY: 'Auto 能力不满足',
+  AUTO_CAPACITY: 'Auto 容量超限',
+  CAPABILITY_CHECK: '协议能力拦截',
+}
+
+// Failover 判定动作映射
+export const failoverActionLabelMap: Record<string, string> = {
+  NONE: '正常结束',
+  SWITCH_NEXT: '触发 Failover 切换下一候选',
+  FAST_FAIL: '不可降级 · 快速失败',
+  STREAM_ABORT: '流式首 Token 后中断 · 禁止切换',
+  ALL_FAILED: '所有候选均已耗尽',
+}
+
+export function routeBranchLabel(branch?: string | null): string {
+  if (!branch) return '-'
+  return routeBranchLabelMap[branch] ?? branch
+}
+
+export function filterStageLabel(stage?: string | null): string {
+  if (!stage) return '-'
+  return filterStageLabelMap[stage] ?? stage
+}
+
+export function failoverActionLabel(action?: string | null): string {
+  if (!action) return '-'
+  return failoverActionLabelMap[action] ?? action
+}
+
+export function keySelectionStrategyLabel(strategy?: string | null): string {
+  if (!strategy) return '-'
+  const map: Record<string, string> = {
+    ROUND_ROBIN: '轮询',
+    RANDOM: '加权随机',
+    FALLBACK: '降级排序',
+  }
+  return map[strategy] ?? strategy
+}
+
+/** 将响应协议枚举或路径归一为预览接口协议名 */
+export function normalizePreviewProtocol(responseProtocol?: string | null, requestPath?: string | null): string {
+  const proto = (responseProtocol ?? '').toUpperCase()
+  if (proto === 'OPENAI_CHAT') return 'openai-chat'
+  if (proto === 'OPENAI_RESPONSES') return 'openai-responses'
+  if (proto === 'ANTHROPIC') return 'anthropic'
+  if (proto === 'GEMINI') return 'gemini'
+  if (proto === 'OPENAI_EMBEDDING') return 'openai-embedding'
+  if (proto === 'RERANK') return 'rerank'
+  const path = requestPath ?? ''
+  if (path.includes('/responses')) return 'openai-responses'
+  if (path.includes('/messages')) return 'anthropic'
+  if (path.includes('/v1beta/')) return 'gemini'
+  if (path.includes('/embeddings')) return 'openai-embedding'
+  if (path.includes('/rerank')) return 'rerank'
+  return 'openai-chat'
 }
 
 /**

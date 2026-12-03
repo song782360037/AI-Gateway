@@ -2,6 +2,8 @@ package com.code.aigateway.core.stats;
 
 import com.code.aigateway.core.filter.CorrelationIdWebFilter;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
@@ -14,12 +16,14 @@ import java.net.InetSocketAddress;
 /**
  * 请求统计上下文初始化过滤器
  * <p>
- * 在请求进入控制器前初始化统计上下文，避免在多个层级重复解析来源信息。
+ * 排在 {@link CorrelationIdWebFilter} 之后、{@link com.code.aigateway.core.auth.ApiKeyAuthWebFilter} 之前，
+ * 确保鉴权、额度与限流拒绝场景也能携带完整统计与链路追踪上下文。
  * 同时将请求注册到 {@link ActiveRequestTracker}，用于实时展示正在处理的请求。
  * </p>
  */
 @Component
 @RequiredArgsConstructor
+@Order(Ordered.HIGHEST_PRECEDENCE + 80)
 public class RequestStatsContextFilter implements WebFilter {
 
     private final ActiveRequestTracker activeRequestTracker;

@@ -1,5 +1,7 @@
 package com.code.aigateway.core.stats;
 
+import com.code.aigateway.core.trace.TraceDetails;
+import com.code.aigateway.core.trace.TraceDetailsCodec;
 import com.code.aigateway.admin.mapper.ApiKeyConfigMapper;
 import com.code.aigateway.admin.mapper.ApiKeyDailyUsageMapper;
 import com.code.aigateway.admin.mapper.RequestLogMapper;
@@ -296,9 +298,30 @@ public class RequestStatsCollector {
         logDO.setThinkingMapped(context.getThinkingMapped());
         // 首token响应时间（Long → Integer 安全转换：防止时钟回拨等异常场景导致溢出）
         logDO.setFirstTokenLatencyMs(safeLongToInt(context.getFirstTokenLatencyMs()));
-        // 详细链路追踪信息
-        logDO.setTraceDetailsJson(context.getTraceDetailsJson());
+        // 详细链路追踪信息（若 FailoverStrategy 未序列化，兜底序列化准入/路由决策追踪）
+        logDO.setTraceDetailsJson(resolveTraceDetailsJson(context));
         return logDO;
+    }
+
+    private String resolveTraceDetailsJson(RequestStatsContext context) {
+        if (context.getTraceDetailsJson() != null) {
+            return context.getTraceDetailsJson();
+        }
+        TraceDetails details = context.getTraceDetails();
+        if (details == null) {
+            return null;
+        }
+        // FailoverStrategy 未执行（鉴权/限流/路由拦截等）时汇总字段尚未写入，先用统计上下文补齐
+        details.setTotalAttempts(context.getAttemptCount());
+        details.setTotalFailovers(context.getFailoverCount());
+        details.setTotalRetries(context.getRetryCount());
+        details.setCircuitOpenSkippedCount(context.getCircuitOpenSkippedCount());
+        try {
+            return TraceDetailsCodec.toJson(details.toLogSnapshot());
+        } catch (Exception e) {
+            log.warn("[请求统计] 兜底序列化 TraceDetails 失败, correlationId={}", context.getCorrelationId(), e);
+            return null;
+        }
     }
 
     private void applyUsage(RequestLogDO logDO, UnifiedUsage usage) {

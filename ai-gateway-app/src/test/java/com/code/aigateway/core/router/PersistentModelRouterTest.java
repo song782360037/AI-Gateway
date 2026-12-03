@@ -627,8 +627,8 @@ class PersistentModelRouterTest {
                     .providerApiKey("auto-key")
                     .providerTimeoutSeconds(60)
                     .build();
-            when(autoRouteSelector.selectAll(snapshot, buildRequest("auto", "openai-chat")))
-                    .thenReturn(List.of(autoResult));
+            when(autoRouteSelector.selectPlan(any(), any(), org.mockito.ArgumentMatchers.eq(false)))
+                    .thenReturn(RoutePlan.of(List.of(autoResult), null));
 
             List<RouteResult> results = router.routeAll(buildRequest("auto", "openai-chat"));
 

@@ -156,7 +156,8 @@ public class GatewayProperties {
         /**
          * 初始退避间隔（毫秒），默认 1000ms
          * <p>
-         * 实际间隔 = min(initialIntervalMs * 2^attempt, maxIntervalMs)
+         * 名义间隔 = min(initialIntervalMs * 2^attempt, maxIntervalMs)；
+         * Reactor Retry.backoff 默认带 0.5 的随机抖动，实际等待在名义值的 0.5x ~ 1.5x 之间随机。
          * </p>
          */
         private long initialIntervalMs = 1000;

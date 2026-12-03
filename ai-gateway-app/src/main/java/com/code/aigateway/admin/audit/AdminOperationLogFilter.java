@@ -41,6 +41,10 @@ public class AdminOperationLogFilter implements WebFilter {
     private static final Set<String> READ_ONLY_SEGMENTS = Set.of(
             "list", "page", "detail", "evaluate", "stats", "status", "test-connection", "upstream-models");
 
+    /** 以 POST 实现的只读操作（精确路径匹配；"options"/"simulate" 等词过于通用，不能作为片段匹配） */
+    private static final Set<String> READ_ONLY_PATHS = Set.of(
+            "/admin/route-preview/simulate", "/admin/route-preview/options");
+
     private final AdminOperationLogService adminOperationLogService;
     private final GatewayProperties gatewayProperties;
 
@@ -71,7 +75,11 @@ public class AdminOperationLogFilter implements WebFilter {
     }
 
     private boolean isReadOnly(String path) {
-        String normalized = "/" + (path.endsWith("/") ? path.substring(0, path.length() - 1) : path) + "/";
+        String trimmed = path.endsWith("/") && path.length() > 1 ? path.substring(0, path.length() - 1) : path;
+        if (READ_ONLY_PATHS.contains(trimmed)) {
+            return true;
+        }
+        String normalized = "/" + trimmed + "/";
         for (String segment : READ_ONLY_SEGMENTS) {
             if (normalized.contains("/" + segment + "/")) {
                 return true;
