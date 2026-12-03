@@ -99,6 +99,36 @@ class ProviderConfigServiceImplTest {
         }
 
         @Test
+        @DisplayName("新增成功：未填显示名称时与 providerCode 一致，显式填写时保留")
+        void add_success_displayNameDefaultsToProviderCode() {
+            ProviderConfigAddReq req = buildBaseAddReq();
+            req.setDisplayName("  ");
+            when(providerConfigMapper.insert(any())).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+
+            service.add(req);
+
+            ArgumentCaptor<ProviderConfigDO> captor = ArgumentCaptor.forClass(ProviderConfigDO.class);
+            verify(providerConfigMapper).insert(captor.capture());
+            assertEquals(req.getProviderCode(), captor.getValue().getDisplayName());
+        }
+
+        @Test
+        @DisplayName("新增成功：显式填写的显示名称保留")
+        void add_success_keepsExplicitDisplayName() {
+            ProviderConfigAddReq req = buildBaseAddReq();
+            req.setDisplayName(" 自定义名称 ");
+            when(providerConfigMapper.insert(any())).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+
+            service.add(req);
+
+            ArgumentCaptor<ProviderConfigDO> captor = ArgumentCaptor.forClass(ProviderConfigDO.class);
+            verify(providerConfigMapper).insert(captor.capture());
+            assertEquals("自定义名称", captor.getValue().getDisplayName());
+        }
+
+        @Test
         @DisplayName("新增成功：自定义请求头正确序列化为 JSON")
         void add_success_shouldSerializeCustomHeaders() {
             ProviderConfigAddReq req = buildBaseAddReq();

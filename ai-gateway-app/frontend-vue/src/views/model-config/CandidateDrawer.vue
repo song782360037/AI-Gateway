@@ -90,11 +90,7 @@
           <el-option
             v-for="provider in providerOptions"
             :key="provider.providerCode"
-            :label="
-              provider.displayName
-                ? `${provider.displayName}（${provider.providerCode}）`
-                : provider.providerCode
-            "
+            :label="provider.providerCode"
             :value="provider.providerCode"
           />
         </el-select>

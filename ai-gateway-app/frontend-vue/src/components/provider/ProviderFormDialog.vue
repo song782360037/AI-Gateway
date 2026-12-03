@@ -17,7 +17,7 @@
       <section class="dialog-section">
         <div class="dialog-section__head">
           <h4>基础信息</h4>
-          <p>定义提供商的唯一标识、类型、显示名称和接口地址。</p>
+          <p>定义提供商的唯一标识、类型和接口地址。</p>
         </div>
         <div class="form-grid">
           <el-form-item label="提供商唯一标识" prop="providerCode">
@@ -37,10 +37,7 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item label="显示名称" prop="displayName">
-            <el-input v-model="form.displayName" placeholder="如 OpenAI 主通道" />
-          </el-form-item>
-          <el-form-item label="接口地址" prop="baseUrl">
+          <el-form-item label="接口地址" prop="baseUrl" style="grid-column: 1 / -1">
             <el-input v-model="form.baseUrl" placeholder="https://api.openai.com" />
           </el-form-item>
         </div>
@@ -352,7 +349,6 @@ interface ProviderFormModel {
   versionNo?: number
   providerCode: string
   providerType: string
-  displayName: string
   enabled: boolean
   baseUrl: string
   keySelectionStrategy: KeySelectionStrategy
@@ -447,7 +443,6 @@ function buildFormState(value?: ProviderConfigRsp | null): ProviderFormModel {
     versionNo: value.versionNo,
     providerCode: value.providerCode,
     providerType: value.providerType,
-    displayName: value.displayName || '',
     enabled: value.enabled,
     baseUrl: value.baseUrl,
     keySelectionStrategy: (value.keySelectionStrategy as KeySelectionStrategy) || 'ROUND_ROBIN',
@@ -463,7 +458,6 @@ function createEmptyForm(): ProviderFormModel {
   return {
     providerCode: '',
     providerType: 'OPENAI',
-    displayName: '',
     enabled: true,
     baseUrl: '',
     keySelectionStrategy: 'ROUND_ROBIN',
@@ -565,7 +559,6 @@ async function submit() {
   const basePayload = {
     providerCode: form.providerCode,
     providerType: form.providerType,
-    displayName: form.displayName,
     enabled: form.enabled,
     baseUrl: form.baseUrl,
     keySelectionStrategy: form.keySelectionStrategy,

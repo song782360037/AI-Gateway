@@ -270,11 +270,16 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
                 "当前提供商仍被 " + autoCandidateCount + " 条启用中的 Auto 路由候选引用，请先停用或删除关联候选");
     }
 
+    /** display_name 已不再是独立输入项：未提供时与 provider_code 保持一致（兼容旧客户端） */
+    private static String displayNameOrCode(String displayName, String providerCode) {
+        return displayName == null || displayName.isBlank() ? providerCode : displayName.trim();
+    }
+
     private ProviderConfigDO buildInsertRecord(ProviderConfigAddReq req) {
         ProviderConfigDO record = new ProviderConfigDO();
         record.setProviderCode(req.getProviderCode());
         record.setProviderType(req.getProviderType());
-        record.setDisplayName(req.getDisplayName());
+        record.setDisplayName(displayNameOrCode(req.getDisplayName(), req.getProviderCode()));
         record.setEnabled(req.getEnabled());
         record.setBaseUrl(req.getBaseUrl());
         record.setKeySelectionStrategy(req.getKeySelectionStrategy() != null ? req.getKeySelectionStrategy() : "ROUND_ROBIN");
@@ -295,7 +300,7 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
         record.setVersionNo(req.getVersionNo());
         record.setProviderCode(req.getProviderCode());
         record.setProviderType(req.getProviderType());
-        record.setDisplayName(req.getDisplayName());
+        record.setDisplayName(displayNameOrCode(req.getDisplayName(), req.getProviderCode()));
         record.setEnabled(req.getEnabled());
         record.setBaseUrl(req.getBaseUrl());
         // keySelectionStrategy 为 null 时沿用已有值，避免覆盖

@@ -518,7 +518,7 @@ async function removeProvider(row: ProviderConfigRsp) {
       ? '其下的路由规则'
       : `其下的 ${ruleCount} 条路由规则`
   const message =
-    `将永久删除提供商「${row.displayName || row.providerCode}」及其全部 API Key` +
+    `将永久删除提供商「${row.providerCode}」及其全部 API Key` +
     (ruleCount === 0
       ? '，该操作不可恢复，是否继续？'
       : `，并一并删除${rulesText}与 Auto 路由候选。该操作不可恢复，是否继续？`)
@@ -544,7 +544,7 @@ async function handleToggleSwitch(item: ProviderConfigRsp, newVal: boolean) {
   if (!newVal) {
     try {
       await ElMessageBox.confirm(
-        `确定要${action}提供商「${item.displayName || item.providerCode}」吗？`,
+        `确定要${action}提供商「${item.providerCode}」吗？`,
         `${action}提供商`,
         { type: 'warning' },
       )

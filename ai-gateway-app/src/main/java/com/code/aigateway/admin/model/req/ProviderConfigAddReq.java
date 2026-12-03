@@ -25,7 +25,7 @@ public class ProviderConfigAddReq {
     @NotBlank(message = "提供商类型不能为空")
     private String providerType;
 
-    /** 提供商展示名称，便于后台页面展示 */
+    /** 展示名称（可选，已与 providerCode 合并；未传时后端填为 providerCode） */
     private String displayName;
 
     /** 是否启用，默认启用 */
