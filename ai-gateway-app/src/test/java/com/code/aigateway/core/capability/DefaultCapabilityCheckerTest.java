@@ -129,6 +129,45 @@ class DefaultCapabilityCheckerTest {
         assertDoesNotThrow(() -> capabilityChecker.validate(request, openAiResponsesRoute()));
     }
 
+    @Test
+    void validate_multipleChoices_rejectedForUpstreamsWithoutN() {
+        UnifiedRequest request = new UnifiedRequest();
+        UnifiedGenerationConfig config = new UnifiedGenerationConfig();
+        config.setN(3);
+        request.setGenerationConfig(config);
+
+        GatewayException ex = assertThrows(GatewayException.class, () -> capabilityChecker.validate(request, anthropicRoute()));
+        assertEquals(ErrorCode.CAPABILITY_NOT_SUPPORTED, ex.getErrorCode());
+        assertEquals("n", ex.getParam());
+        assertThrows(GatewayException.class, () -> capabilityChecker.validate(request, openAiResponsesRoute()));
+
+        config.setN(1);
+        assertDoesNotThrow(() -> capabilityChecker.validate(request, anthropicRoute()));
+        config.setN(3);
+        assertDoesNotThrow(() -> capabilityChecker.validate(request, openAiRoute()));
+    }
+
+    @Test
+    void validate_gatewayEnvelopeReasoningHistory_canBeReplayedByAnthropic() {
+        UnifiedPart signed = new UnifiedPart();
+        signed.setType("thinking");
+        signed.setAttributes(Map.of("responses_reasoning", Map.of("encrypted_content", "anthropic-v1:thinking:abc"), "signature", "abc"));
+        UnifiedMessage assistant = new UnifiedMessage();
+        assistant.setRole("assistant");
+        assistant.setParts(List.of(signed));
+        UnifiedRequest request = new UnifiedRequest();
+        request.setMessages(List.of(assistant));
+
+        assertDoesNotThrow(() -> capabilityChecker.validate(request, anthropicRoute()));
+
+        // OpenAI 自有的 encrypted_content 仍只能交给 Responses 上游
+        UnifiedPart foreign = new UnifiedPart();
+        foreign.setType("thinking");
+        foreign.setAttributes(Map.of("responses_reasoning", Map.of("encrypted_content", "gAAAAAB")));
+        assistant.setParts(List.of(foreign));
+        assertThrows(GatewayException.class, () -> capabilityChecker.validate(request, anthropicRoute()));
+    }
+
     private RouteResult openAiRoute() {
         return RouteResult.builder()
                 .providerType(ProviderType.OPENAI)

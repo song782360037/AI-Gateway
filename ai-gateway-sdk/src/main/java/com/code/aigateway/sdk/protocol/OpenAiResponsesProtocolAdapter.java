@@ -185,9 +185,17 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             outputItems.add(item);
         }
 
-        // 文本内容编码为 output_text item
-        String text = response.collectText();
-        if (text != null && !text.isEmpty()) {
+        // 文本内容编码为 output_text item；带 refusal 标记的文本编码为 refusal content part
+        List<UnifiedPart> textParts = collectParts(response).stream()
+                .filter(p -> "text".equals(p.getType()) && p.getText() != null && !p.getText().isEmpty())
+                .toList();
+        String refusal = textParts.stream()
+                .filter(p -> p.getAttributes() != null && Boolean.TRUE.equals(p.getAttributes().get("refusal")))
+                .map(UnifiedPart::getText).collect(java.util.stream.Collectors.joining(""));
+        String text = textParts.stream()
+                .filter(p -> p.getAttributes() == null || !Boolean.TRUE.equals(p.getAttributes().get("refusal")))
+                .map(UnifiedPart::getText).collect(java.util.stream.Collectors.joining());
+        if (!text.isEmpty() || !refusal.isEmpty()) {
             Map<String, Object> messageItem = new LinkedHashMap<>();
             messageItem.put("type", "message");
             messageItem.put("id", "msg_" + response.getId());
@@ -195,10 +203,14 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             messageItem.put("status", isIncomplete(response.getFinishReason()) && response.collectToolCalls().isEmpty()
                     ? "incomplete" : "completed");
 
-            Map<String, Object> content = new LinkedHashMap<>();
-            content.put("type", "output_text");
-            content.put("text", text);
-            messageItem.put("content", List.of(content));
+            List<Map<String, Object>> contentParts = new ArrayList<>();
+            if (!refusal.isEmpty()) {
+                contentParts.add(Map.of("type", "refusal", "refusal", refusal));
+            }
+            if (!text.isEmpty()) {
+                contentParts.add(Map.of("type", "output_text", "text", text));
+            }
+            messageItem.put("content", contentParts);
 
             outputItems.add(messageItem);
         }
@@ -849,6 +861,13 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         // 文本类型：input_text 或 text
         if ("input_text".equals(type) || "text".equals(type) || "output_text".equals(type)) {
             return textPart((String) map.get("text"));
+        }
+
+        // 拒绝内容：统一为带 refusal 标记的文本 part，跨协议上游可按普通 assistant 文本回放
+        if ("refusal".equals(type)) {
+            UnifiedPart part = textPart((String) map.get("refusal"));
+            part.setAttributes(new LinkedHashMap<>(Map.of("refusal", Boolean.TRUE)));
+            return part;
         }
 
         // 图片 URL 类型

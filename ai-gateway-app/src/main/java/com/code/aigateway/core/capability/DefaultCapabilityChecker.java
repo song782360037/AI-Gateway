@@ -37,6 +37,10 @@ public class DefaultCapabilityChecker implements CapabilityChecker {
     public void validate(UnifiedRequest request, RouteResult routeResult) {
         ProviderType provider = routeResult.getProviderType();
         validateResponsesTools(request, provider);
+        Integer n = request.getGenerationConfig() == null ? null : request.getGenerationConfig().getN();
+        if (n != null && n > 1 && provider != ProviderType.OPENAI && provider != ProviderType.GEMINI) {
+            throw unsupported("n", "This upstream does not support multiple choices (n > 1)");
+        }
         if (provider != ProviderType.ANTHROPIC) {
             String param = request.anthropicServerToolParam();
             if (param != null) {
@@ -73,9 +77,13 @@ public class DefaultCapabilityChecker implements CapabilityChecker {
                 continue;
             }
             for (UnifiedPart part : message.getParts()) {
-                if (provider != ProviderType.OPENAI_RESPONSES && ("responses_native".equals(part.getType())
-                        || (part.getAttributes() != null && part.getAttributes().get("responses_reasoning")
-                                instanceof Map<?, ?> reasoning && reasoning.get("encrypted_content") != null))) {
+                // 带网关信封的 encrypted_content 已还原为 signature，可交给 Anthropic 上游回放；其余原生 reasoning 项需要 Responses 上游
+                boolean nativeReasoning = part.getAttributes() != null
+                        && part.getAttributes().get("responses_reasoning") instanceof Map<?, ?> reasoning
+                        && reasoning.get("encrypted_content") != null
+                        && part.getAttributes().get("signature") == null
+                        && !"redacted_thinking".equals(part.getAttributes().get("anthropic_type"));
+                if (provider != ProviderType.OPENAI_RESPONSES && ("responses_native".equals(part.getType()) || nativeReasoning)) {
                     throw unsupported("input", "This history item requires a Responses upstream");
                 }
                 if ("tool".equals(message.getRole()) && "image".equals(part.getType())

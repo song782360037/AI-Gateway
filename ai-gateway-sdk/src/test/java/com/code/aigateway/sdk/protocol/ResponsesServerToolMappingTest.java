@@ -105,3 +105,50 @@ class ResponsesServerToolMappingTest {
         assertThat(events.get(events.size() - 1).data()).contains("\"web_search_call\"").contains("srvtoolu_2").contains("\"q\"");
     }
 }
+
+class ResponsesRefusalMappingTest {
+
+    private final OpenAiResponsesProtocolAdapter adapter = new OpenAiResponsesProtocolAdapter(new ObjectMapper());
+
+    @Test
+    @DisplayName("input 中的 refusal part 解析为带标记的文本，可跨协议回放")
+    void refusalInputBecomesMarkedText() {
+        UnifiedRequest request = adapter.parse(Map.of("model", "m", "input", List.of(Map.of(
+                "type", "message", "role", "assistant",
+                "content", List.of(Map.of("type", "refusal", "refusal", "I cannot help with that"))))));
+
+        UnifiedPart part = request.getMessages().get(0).getParts().get(0);
+        assertThat(part.getType()).isEqualTo("text");
+        assertThat(part.getText()).isEqualTo("I cannot help with that");
+        assertThat(part.getAttributes()).containsEntry("refusal", Boolean.TRUE);
+    }
+
+    @Test
+    @DisplayName("带 refusal 标记的文本编码为 refusal content part")
+    void markedTextEncodesAsRefusal() {
+        UnifiedPart refusal = new UnifiedPart();
+        refusal.setType("text");
+        refusal.setText("Sorry, no");
+        refusal.setAttributes(Map.of("refusal", Boolean.TRUE));
+        UnifiedPart text = new UnifiedPart();
+        text.setType("text");
+        text.setText("But here is context");
+        UnifiedOutput output = new UnifiedOutput();
+        output.setParts(List.of(refusal, text));
+        UnifiedResponse response = new UnifiedResponse();
+        response.setId("resp-r");
+        response.setModel("gpt");
+        response.setFinishReason("content_filter");
+        response.setOutputs(List.of(output));
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> encoded = (Map<String, Object>) adapter.encodeResponse(response);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) encoded.get("output");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> content = (List<Map<String, Object>>) items.get(0).get("content");
+        assertThat(content).hasSize(2);
+        assertThat(content.get(0)).containsEntry("type", "refusal").containsEntry("refusal", "Sorry, no");
+        assertThat(content.get(1)).containsEntry("type", "output_text").containsEntry("text", "But here is context");
+    }
+}

@@ -521,6 +521,7 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
 
         List<UnifiedToolCall> toolCalls = new ArrayList<>();
         List<UnifiedPart> thinkingParts = new ArrayList<>();
+        List<UnifiedPart> textParts = new ArrayList<>();
         StringBuilder textBuilder = new StringBuilder();
 
         JsonNode outputArray = json.path("output");
@@ -534,7 +535,14 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                     if (content.isArray()) {
                         for (JsonNode c : content) {
                             String contentType = c.path("type").asText();
-                            if ("output_text".equals(contentType) || "input_text".equals(contentType) || "text".equals(contentType)) {
+                            if ("refusal".equals(contentType)) {
+                                // 上游拒绝：保留为带 refusal 标记的文本，Responses 客户端按 refusal part 原样返回
+                                UnifiedPart refusalPart = new UnifiedPart();
+                                refusalPart.setType("text");
+                                refusalPart.setText(c.path("refusal").asText());
+                                refusalPart.setAttributes(new java.util.LinkedHashMap<>(Map.of("refusal", Boolean.TRUE)));
+                                textParts.add(refusalPart);
+                            } else if ("output_text".equals(contentType) || "input_text".equals(contentType) || "text".equals(contentType)) {
                                 textBuilder.append(c.path("text").asText());
                             } else if ("reasoning".equals(contentType)) {
                                 UnifiedPart thinkingPart = new UnifiedPart();
