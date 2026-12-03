@@ -21,6 +21,8 @@ spring:
 gateway:
   security:
     api-key-secret: ${GATEWAY_API_KEY_SECRET:}
+    # 生产/容器环境必须配置密钥（64 位 hex，openssl rand -hex 32），缺失或为示例值时拒绝启动
+    require-api-key-secret: true
 
   # Docker 环境 CORS 配置：
   # allow-credentials 设为 true 以支持前端 withCredentials 跨域携带 Cookie

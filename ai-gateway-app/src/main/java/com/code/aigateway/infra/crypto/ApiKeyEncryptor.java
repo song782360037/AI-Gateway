@@ -46,19 +46,37 @@ public class ApiKeyEncryptor {
     /** 真正用于 AES-GCM 的 32 字节密钥。 */
     private final SecretKeySpec secretKeySpec;
 
-    public ApiKeyEncryptor(@Value("${gateway.security.api-key-secret:}") String apiKeySecret) {
-        // 为了兼容当前仓库的零配置本地运行，这里允许密钥暂时为空。
-        // 真正执行加解密时再校验并抛出清晰错误，避免仅使用 YAML fallback 时应用无法启动。
+    public ApiKeyEncryptor(
+            @Value("${gateway.security.api-key-secret:}") String apiKeySecret,
+            @Value("${gateway.security.require-api-key-secret:false}") boolean requireSecret) {
+        // 零配置本地运行允许密钥为空（require-api-key-secret=false），真正加解密时再报错；
+        // docker/生产 profile 下必须配置，否则启动失败，避免用公开默认值或空密钥持久化上游 Key
         if (apiKeySecret == null || apiKeySecret.isBlank()) {
+            if (requireSecret) {
+                throw new IllegalStateException(
+                        "[API Key 加密器] 未配置 gateway.security.api-key-secret（环境变量 GATEWAY_API_KEY_SECRET），"
+                                + "需为 64 位十六进制（32 字节）随机值，例如 openssl rand -hex 32");
+            }
             this.secretKeySpec = null;
             log.warn("[API Key 加密器] 未配置 gateway.security.api-key-secret，持久化配置的加解密能力暂不可用");
             return;
         }
 
         validateSecret(apiKeySecret);
+        if (INSECURE_DEFAULT_SECRETS.contains(apiKeySecret)) {
+            if (requireSecret) {
+                throw new IllegalStateException(
+                        "[API Key 加密器] gateway.security.api-key-secret 使用的是仓库文档中的示例值，拒绝启动；请生成随机密钥");
+            }
+            log.warn("[API Key 加密器] 正在使用仓库文档中的示例密钥，仅可用于本地开发，切勿用于生产");
+        }
         this.secretKeySpec = new SecretKeySpec(hexToBytes(apiKeySecret), AES_ALGORITHM);
         log.info("[API Key 加密器] 初始化完成，已加载 AES-256-GCM 密钥配置");
     }
+
+    /** 仓库文档/示例配置中出现过的公开示例密钥，生产环境禁止使用。 */
+    private static final java.util.Set<String> INSECURE_DEFAULT_SECRETS = java.util.Set.of(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
 
     /**
      * 加密明文 API Key。

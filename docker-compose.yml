@@ -26,7 +26,8 @@ services:
       - REDIS_PORT=${REDIS_PORT:-6379}
       - REDIS_PASS=${REDIS_PASS:-}
       # 应用安全配置
-      - GATEWAY_API_KEY_SECRET=${GATEWAY_API_KEY_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      # 必须在 .env 中配置（openssl rand -hex 32），缺失时 compose 直接报错，不再提供公开默认值
+      - GATEWAY_API_KEY_SECRET=${GATEWAY_API_KEY_SECRET:?GATEWAY_API_KEY_SECRET must be set in .env (openssl rand -hex 32)}
       - GATEWAY_ADMIN_CSRF_SIGNING_KEY=${GATEWAY_ADMIN_CSRF_SIGNING_KEY:-}
       # JVM 参数
       - JAVA_OPTS=${JAVA_OPTS:--Xms256m -Xmx512m}
