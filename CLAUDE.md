@@ -10,7 +10,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 单测类：`mvn test -pl ai-gateway-app`（前提：SDK 已安装到本地仓库 `mvn install -pl ai-gateway-sdk -DskipTests`）
 - 单测方法：`mvn -Dtest=ClassName#methodName -pl ai-gateway-app test`
 - 本地启动：`mvn spring-boot:run -Plocal -pl ai-gateway-app`（使用 `application-local.yml`）
-- 监控端点：`GET /actuator/health`、`GET /actuator/prometheus`
+- 监控端点：`GET /actuator/health/liveness`（容器 healthcheck 用）、`GET /actuator/health/readiness`（含 DB/Redis 与上游探测）；仅 health/info 可匿名访问，`/actuator/prometheus` 等需要管理员会话
+- 端到端协议矩阵测试：`scripts/e2e/matrix.py`（通过环境变量指定网关地址、API Key 与三种上游协议的模型别名，见文件头注释）
 - 前端开发：进入 `ai-gateway-app/frontend-vue/` 后执行 `npm run dev`、`npm run build`、`npm run preview`
 - SDK 测试：`mvn test -pl ai-gateway-sdk`
 - SDK 安装到本地仓库：`mvn install -pl ai-gateway-sdk -DskipTests`（当 ai-gateway-app 单独测试找不到 SDK 类时执行）
@@ -49,7 +50,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `ai-gateway-app/.../core/protocol/ProtocolResolver.java` — 从 URL 路径或 exchange 属性解析协议
 - App 层四个实现：`OpenAiChatProtocolAdapter`、`OpenAiResponsesProtocolAdapter`、`AnthropicProtocolAdapter`、`GeminiProtocolAdapter`（均委托 SDK 对应类）
 - `ai-gateway-sdk/.../sdk/model/UnifiedRequest.java` 等 — SDK 版协议无关模型
-- `ai-gateway-app/.../core/model/UnifiedRequest.java` 等 — App 版模型（含 Spring 相关扩展字段）
 - `ai-gateway-sdk/.../sdk/model/ProtocolType.java` — 协议类型枚举（唯一定义，App 直接复用）
 
 Controller 是薄层：注入对应 ProtocolAdapter，调用 ChatGatewayService，处理 SSE/NDJSON vs JSON 响应。
@@ -115,6 +115,7 @@ Vue 3 + TypeScript + Pinia + Element Plus 前端（`frontend-vue/`），Maven �
 - 模型配置：智能路由、候选评分、模型支持管理
 - API Key 管理：生成、状态、过期、每日额度、RPM、小时限额、累计额度
 - 请求日志：链路追踪、重试/Failover/限流/错误详情
+- 操作日志：管理员写操作审计（`AdminOperationLogFilter` 自动记录 `/admin` 下 POST/PUT/PATCH/DELETE；控制器通过 `AdminAuditHolder.describe/summarize` 补充对象与摘要；IP 仅在 `trust-forwarded-headers=true` 时读取 X-Forwarded-For）
 - 运行时状态：快照版本、刷新来源、同步状态、手动刷新
 - 账号操作：修改用户名、修改密码、退出登录
 
@@ -127,6 +128,7 @@ Vue 3 + TypeScript + Pinia + Element Plus 前端（`frontend-vue/`），Maven �
 - `frontend-vue/src/views/model-config/ModelConfigView.vue` — 模型配置入口
 - `frontend-vue/src/views/api-key/ApiKeyConfigView.vue` — API Key 管理
 - `frontend-vue/src/views/log/RequestLogView.vue` — 请求日志
+- `frontend-vue/src/views/log/OperationLogView.vue` — 操作审计日志
 - `frontend-vue/src/views/runtime/RuntimeStatusView.vue` — 运行时状态
 
 ### 数据库
@@ -143,17 +145,28 @@ MySQL + Flyway 迁移，MyBatis Mapper。
 | V12 | `admin_user`、`admin_session` |
 | V13-V16 | `auto_route_config`、`auto_route_candidate` 与智能评分策略 |
 | V17-V18 | `supported_model` 与唯一约束修正 |
+| V26 | `admin_operation_log`（管理后台操作审计日志，默认保留 180 天） |
 
-Provider API Key 使用 AES-256-GCM 加密存储（`provider_config.api_key_ciphertext` + `api_key_iv`），密钥配置在 `gateway.security.api-key-secret`。
+Provider API Key 使用 AES-256-GCM 加密存储（`provider_config.api_key_ciphertext` + `api_key_iv`），密钥配置在 `gateway.security.api-key-secret`（docker profile 下必须设置且不能是内置默认值，否则启动失败）。
+
+### 跨协议转换约定（App 层 ProviderClient / SDK Adapter）
+
+- 同协议直通：客户端协议与上游协议一致时走 `nativeHistory` 原样透传，不做任何改写；以下规则只作用于跨协议。
+- 工具参数 JSON Schema 在发往 Anthropic/Gemini 前经 `ToolSchemaSanitizer` 清洗（合并根级 oneOf/anyOf、移除上游不支持的关键字），OpenAI 上游不处理。
+- Anthropic thinking 签名 ↔ Responses `reasoning.encrypted_content` 使用 `ThinkingSignatureEnvelope`（`anthropic-v1:<kind>:<base64url>`）往返；OpenAI 自有的 encrypted_content 不解封，且只能路由到 Responses 上游。
+- Responses 内置工具（`web_search`/`code_interpreter`）与 Anthropic `server_tool_use`/`*_tool_result` 块互相映射；Gemini 上游同理转换为 `googleSearch`。
+- 拒绝内容：Responses `refusal` part 统一为带 `refusal=true` 标记的文本 part；Anthropic `refusal_stop` → `content_filter`。
+- 跨协议请求中的 http(s) 图片 URL 发往 Gemini 前由 `RemoteImageInliner` 拉取内联（SSRF 防护：拒绝内网地址、限制跳转与大小），失败回退为 `fileUri`。
+- `n > 1` 只能路由到 OpenAI Chat / Gemini 上游，其余候选由 `DefaultCapabilityChecker` 拒绝（CAPABILITY_NOT_SUPPORTED）。
 
 ## 修改时容易误判的点
 
 - 新增协议或 Provider 时，通常需要同步修改：SDK 的 `ProtocolAdapter` 实现 + SDK 的 `ProtocolType` 枚举 + App 层的 `ProtocolAdapter` 实现（委托 SDK）+ Controller + Provider 客户端 + 路由配置 + Provider 支持协议。
-- SDK 和 App 各自维护一套 Unified* 模型（SDK 版零 Spring 依赖，App 版含扩展字段）。新增字段时需同步两处，AbstractSdkProtocolAdapter 通过 ObjectMapper.convertValue 桥接。
+- Unified* 模型只在 SDK 中定义（App 直接复用，不再有 App 版副本）；新增字段只需改 SDK。`UnifiedRequest.metadata` 只放客户端透传字段，网关内部数据（上游 Key 列表、统计上下文等）放 `internalContext`（`@JsonIgnore`，不会序列化进请求体/日志）。
 - App 层的 `ErrorCode`（21个值）是 SDK `ErrorCode`（17个值）的超集。SDK 只定义协议转换所需最小集合（不含 CONFIG_* 等 Admin 专用错误码）。新增 App ErrorCode 时，若需映射到协议错误类型，同步在 SDK 添加对应枚举值。
 - `ProtocolType` 在 SDK 中唯一定义，App 无独立协议枚举，直接复用。
 - 流式输出逻辑在 `ChatGatewayService` 中，不是单纯靠 DTO 序列化；SSE/NDJSON 格式由 `ProtocolAdapter.encodeStreamEvent()` 和 `terminalStreamEvents()` 决定。
-- 新增协议优先围绕 `core/model` 扩展，不要让 provider 专属 DTO 穿透到 controller/service 层。
+- 新增协议优先围绕 SDK 的 `sdk/model` 扩展，不要让 provider 专属 DTO 穿透到 controller/service 层。
 - Gemini 协议使用 NDJSON 而非 SSE，其 ProtocolAdapter 的 `isSse()` 返回 false。
 - Admin 鉴权当前是 HttpOnly Cookie + 数据库会话，不是 JWT；不要再引入本地 Token 存储。
 - Admin 写接口要注意 CSRF Cookie/Header 机制，前端 API 调用需要保持凭据与 CSRF 头一致。
