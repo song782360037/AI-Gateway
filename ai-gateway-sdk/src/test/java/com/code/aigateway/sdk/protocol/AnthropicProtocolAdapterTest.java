@@ -51,6 +51,29 @@ class AnthropicProtocolAdapterTest {
     }
 
     @Test
+    void emptyTextDeltaBetweenThinkingDeltasDoesNotReopenBlocks() throws Exception {
+        var ctx = new StreamEncodeContext("msg_1", 0, "test");
+        // 模拟 DeepSeek 经 OpenAI 协议回放：思考阶段每个 chunk 同时带 content:""
+        var upstream = List.of(UnifiedStreamEvent.thinkingDelta(""), UnifiedStreamEvent.textDelta(""),
+                UnifiedStreamEvent.thinkingDelta("我们需要"), UnifiedStreamEvent.textDelta(""),
+                UnifiedStreamEvent.thinkingDelta("回答。"), UnifiedStreamEvent.textDelta(""),
+                UnifiedStreamEvent.textDelta("你好"), UnifiedStreamEvent.textDelta("！"),
+                UnifiedStreamEvent.done("stop"));
+        var frames = upstream.stream().flatMap(event -> adapter.encodeStreamEvent(event, ctx).stream()).toList();
+        var actual = new java.util.ArrayList<String>();
+        for (var frame : frames) {
+            var json = objectMapper.readTree(frame.data());
+            if ("content_block_start".equals(frame.eventName())) actual.add("start:" + json.at("/content_block/type").asText());
+            if ("content_block_delta".equals(frame.eventName())) {
+                actual.add(json.get("index") + ":" + json.at("/delta/type").asText() + ":"
+                        + (json.at("/delta/text").isMissingNode() ? json.at("/delta/thinking").asText() : json.at("/delta/text").asText()));
+            }
+        }
+        assertThat(actual).containsExactly("start:thinking", "0:thinking_delta:", "0:thinking_delta:我们需要",
+                "0:thinking_delta:回答。", "start:text", "1:text_delta:你好", "1:text_delta:！");
+    }
+
+    @Test
     void malformedArgumentsCannotFinishACompleteToolCall() {
         for (String args : List.of("{\"x\":", "[]", "{} true", " ")) {
             var ctx = new StreamEncodeContext("msg_1", 0, "test");

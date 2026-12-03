@@ -799,15 +799,15 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 boolean isThought = part.path("thought").asBoolean(false);
 
                 // 思考增量（thought flag 为 true 的 text part）
-                if (part.has("text") && isThought) {
+                if (nonEmptyText(part.get("text")) && isThought) {
                     UnifiedStreamEvent e = new UnifiedStreamEvent();
                     e.setType("thinking_delta");
                     e.setOutputIndex(partIndex);
                     e.setThinkingDelta(part.get("text").asText());
                     events.add(e);
                 }
-                // 普通文本增量
-                else if (part.has("text") && !isThought) {
+                // 普通文本增量（空串不构成增量，避免跨协议编码时反复重开内容块）
+                else if (nonEmptyText(part.get("text")) && !isThought) {
                     UnifiedStreamEvent e = new UnifiedStreamEvent();
                     e.setType("text_delta");
                     e.setOutputIndex(partIndex);

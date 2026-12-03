@@ -348,6 +348,11 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
     /** text_delta 事件：确保当前打开的是 text 块，否则关闭旧块并创建新的 text 块 */
     private List<EncodedEvent> encodeTextDeltaEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         List<EncodedEvent> events = new ArrayList<>();
+        // 空文本增量不承载内容：若当前打开的是 thinking 块，不能因它关闭并重开块，
+        // 否则客户端会把后续每个片段渲染成独立段落（DeepSeek 经 OpenAI 协议回放时常见）
+        if (event.getTextDelta() == null || event.getTextDelta().isEmpty()) {
+            return events;
+        }
 
         // 当前没有打开的 text 块，需要关闭旧块并创建新的 text 块
         if (!"text".equals(ctx.getOpenBlockType())) {

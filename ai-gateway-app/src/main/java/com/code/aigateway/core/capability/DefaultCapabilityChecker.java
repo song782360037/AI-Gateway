@@ -86,10 +86,7 @@ public class DefaultCapabilityChecker implements CapabilityChecker {
                 if (provider != ProviderType.OPENAI_RESPONSES && ("responses_native".equals(part.getType()) || nativeReasoning)) {
                     throw unsupported("input", "This history item requires a Responses upstream");
                 }
-                if ("tool".equals(message.getRole()) && "image".equals(part.getType())
-                        && provider == ProviderType.OPENAI) {
-                    throw unsupported("messages", "This upstream cannot replay image tool results");
-                }
+                // OpenAI Chat 上游的 tool 消息不能携带图片，由 OpenAiProviderClient 挪到紧随的 user 消息，无需拒绝
             }
         }
     }

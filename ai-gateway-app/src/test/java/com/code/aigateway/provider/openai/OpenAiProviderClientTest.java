@@ -9,6 +9,7 @@ import com.code.aigateway.sdk.model.UnifiedPart;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedResponse;
 import com.code.aigateway.sdk.model.UnifiedStreamEvent;
+import com.code.aigateway.sdk.model.UnifiedToolCall;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
 
 import com.code.aigateway.provider.util.ProviderTestUtil;
@@ -62,6 +63,154 @@ class OpenAiProviderClientTest {
                 .assertNext(event -> assertEquals(1, event.getOutputIndex()))
                 .expectErrorMatches(error -> error.getMessage().contains("conflicting tool call identity"))
                 .verify();
+    }
+
+    @Test
+    void stream_emptyContentDeltasDuringReasoningAreIgnored() {
+        // DeepSeek 经中转：思考阶段每个 chunk 同时携带 reasoning_content 与 content:""
+        startServer(exchange -> writeResponse(exchange, 200, MediaType.TEXT_EVENT_STREAM_VALUE, """
+                data: {"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"","content":""}}]}
+
+                data: {"choices":[{"index":0,"delta":{"reasoning_content":"我们需要回答。","content":""}}]}
+
+                data: {"choices":[{"index":0,"delta":{"content":"你好"}}]}
+
+                data: {"choices":[{"index":0,"delta":{"content":"！"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":5,"total_tokens":8}}
+
+                data: [DONE]
+
+                """));
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.streamChat(buildRequest(true)))
+                .assertNext(event -> {
+                    assertEquals("thinking_delta", event.getType());
+                    assertEquals("我们需要回答。", event.getThinkingDelta());
+                })
+                .assertNext(event -> {
+                    assertEquals("text_delta", event.getType());
+                    assertEquals("你好", event.getTextDelta());
+                })
+                .assertNext(event -> assertEquals("！", event.getTextDelta()))
+                .assertNext(event -> {
+                    assertEquals("done", event.getType());
+                    assertEquals("stop", event.getFinishReason());
+                    assertEquals(5, event.getUsage().getOutputTokens());
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    void chat_toolResultImage_isHoistedIntoFollowingUserMessage() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequest(false);
+        UnifiedMessage assistant = new UnifiedMessage();
+        assistant.setRole("assistant");
+        assistant.setToolCalls(List.of(toolCall("call_shot", "screenshot")));
+        UnifiedMessage tool = new UnifiedMessage();
+        tool.setRole("tool");
+        tool.setToolCallId("call_shot");
+        tool.setParts(List.of(textPart("screenshot taken"), imagePart("iVBORw0KGgo=")));
+        request.setMessages(List.of(request.getMessages().get(0), assistant, tool));
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        JsonNode messages = objectMapper.readTree(requestBody.get()).get("messages");
+        assertEquals(5, messages.size()); // system, user, assistant(tool_calls), tool, hoisted user
+        JsonNode toolMessage = messages.get(3);
+        assertEquals("tool", toolMessage.get("role").asText());
+        assertEquals("call_shot", toolMessage.get("tool_call_id").asText());
+        assertEquals("screenshot taken\n[Image returned by this tool call is attached in the following user message.]",
+                toolMessage.get("content").asText());
+        JsonNode hoisted = messages.get(4);
+        assertEquals("user", hoisted.get("role").asText());
+        assertEquals("[Image returned by tool call call_shot]", hoisted.at("/content/0/text").asText());
+        assertEquals("image_url", hoisted.at("/content/1/type").asText());
+        assertEquals("data:image/png;base64,iVBORw0KGgo=", hoisted.at("/content/1/image_url/url").asText());
+    }
+
+    @Test
+    void chat_parallelToolResultImages_mergeIntoTrailingUserMessageInCallOrder() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequest(false);
+        UnifiedMessage assistant = new UnifiedMessage();
+        assistant.setRole("assistant");
+        assistant.setToolCalls(List.of(toolCall("call_a", "read_file"), toolCall("call_b", "screenshot")));
+        UnifiedMessage toolB = new UnifiedMessage();
+        toolB.setRole("tool");
+        toolB.setToolCallId("call_b");
+        toolB.setParts(List.of(imagePart("AAAA")));
+        UnifiedMessage toolA = new UnifiedMessage();
+        toolA.setRole("tool");
+        toolA.setToolCallId("call_a");
+        toolA.setParts(List.of(textPart("file content")));
+        request.setMessages(List.of(request.getMessages().get(0), assistant, toolB, toolA, textMessage("继续")));
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        JsonNode messages = objectMapper.readTree(requestBody.get()).get("messages");
+        assertEquals("file content", messages.get(4).get("content").asText());
+        JsonNode user = messages.get(5);
+        assertEquals("user", user.get("role").asText());
+        assertEquals(3, user.get("content").size());
+        assertEquals("[Image returned by tool call call_b]", user.at("/content/0/text").asText());
+        assertEquals("data:image/png;base64,AAAA", user.at("/content/1/image_url/url").asText());
+        assertEquals("继续", user.at("/content/2/text").asText());
+    }
+
+    @Test
+    void chat_orphanToolResultImage_isDroppedWithTheToolMessage() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequest(false);
+        UnifiedMessage tool = new UnifiedMessage();
+        tool.setRole("tool");
+        tool.setToolCallId("call_orphan");
+        tool.setParts(List.of(imagePart("AAAA")));
+        request.setMessages(List.of(request.getMessages().get(0), tool));
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        JsonNode messages = objectMapper.readTree(requestBody.get()).get("messages");
+        assertEquals(2, messages.size()); // system, user；孤儿 tool 消息与其图片一并丢弃
+    }
+
+    private UnifiedToolCall toolCall(String id, String name) {
+        UnifiedToolCall call = new UnifiedToolCall();
+        call.setId(id);
+        call.setType("function");
+        call.setToolName(name);
+        call.setArgumentsJson("{}");
+        return call;
+    }
+
+    private UnifiedPart imagePart(String base64) {
+        UnifiedPart part = new UnifiedPart();
+        part.setType("image");
+        part.setBase64Data(base64);
+        part.setMimeType("image/png");
+        return part;
+    }
+
+    private UnifiedMessage textMessage(String text) {
+        UnifiedMessage message = new UnifiedMessage();
+        message.setRole("user");
+        message.setParts(List.of(textPart(text)));
+        return message;
     }
 
     private final ObjectMapper objectMapper = new ObjectMapper();

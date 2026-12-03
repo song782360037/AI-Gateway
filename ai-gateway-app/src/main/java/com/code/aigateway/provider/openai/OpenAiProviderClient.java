@@ -402,6 +402,8 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             return messages;
         }
 
+        // OpenAI Chat 的 tool 消息只能是文本：其中的图片按 tool_call_id 暂存，配对修复后挪到紧随的 user 消息
+        Map<String, List<UnifiedPart>> toolImages = new LinkedHashMap<>();
         for (UnifiedMessage msg : request.getMessages()) {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("role", msg.getRole());
@@ -412,17 +414,126 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 map.put("tool_calls", buildToolCalls(msg.getToolCalls()));
             }
 
-            // 分离 thinking 和其他内容，thinking 转为 reasoning_content 回传上游
-            ThinkingExtraction extraction = extractThinking(msg.getParts());
-            map.put("content", extraction.content);
-            if (extraction.reasoningContent != null && "assistant".equals(msg.getRole())) {
-                map.put("reasoning_content", extraction.reasoningContent);
+            if ("tool".equals(msg.getRole())) {
+                map.put("content", buildToolContent(msg, toolImages));
+            } else {
+                // 分离 thinking 和其他内容，thinking 转为 reasoning_content 回传上游
+                ThinkingExtraction extraction = extractThinking(msg.getParts());
+                map.put("content", extraction.content);
+                if (extraction.reasoningContent != null && "assistant".equals(msg.getRole())) {
+                    map.put("reasoning_content", extraction.reasoningContent);
+                }
             }
 
             messages.add(map);
         }
         repairToolPairing(messages);
+        hoistToolResultImages(messages, toolImages);
         return messages;
+    }
+
+    /** tool 消息里的图片被挪到紧随的 user 消息时，留在 tool 消息中的关联说明。 */
+    private static final String TOOL_RESULT_IMAGE_NOTE =
+            "[Image returned by this tool call is attached in the following user message.]";
+
+    /**
+     * 构建 tool 消息的文本内容；图片不能放在 OpenAI Chat 的 tool 消息里，按 tool_call_id 暂存待挪移。
+     */
+    private String buildToolContent(UnifiedMessage msg, Map<String, List<UnifiedPart>> toolImages) {
+        StringBuilder text = new StringBuilder();
+        List<UnifiedPart> images = new ArrayList<>();
+        if (msg.getParts() != null) {
+            for (UnifiedPart part : msg.getParts()) {
+                if ("image".equals(part.getType())) {
+                    images.add(part);
+                } else if ("text".equals(part.getType())) {
+                    if (part.getText() != null && !part.getText().isEmpty()) {
+                        if (!text.isEmpty()) {
+                            text.append("\n");
+                        }
+                        text.append(part.getText());
+                    }
+                } else {
+                    throw new GatewayException(ErrorCode.INVALID_REQUEST, "unsupported message part type: " + part.getType());
+                }
+            }
+        }
+        if (!images.isEmpty() && msg.getToolCallId() != null) {
+            toolImages.put(msg.getToolCallId(), images);
+            if (!text.isEmpty()) {
+                text.append("\n");
+            }
+            text.append(TOOL_RESULT_IMAGE_NOTE);
+        }
+        return text.toString();
+    }
+
+    /**
+     * 将 tool 消息中的图片挪到紧随该轮所有 tool 消息之后的 user 消息。
+     * <p>
+     * OpenAI Chat 的 tool 消息只能携带文本，而视觉模型需要看到截图类工具返回的图片；
+     * 若紧跟的本就是 user 消息（如 Anthropic 同轮的文本），合并进去避免连续两条 user 消息。
+     * 没有对应 tool_call 而被 {@link #repairToolPairing} 丢弃的 tool 消息，其图片一并丢弃。
+     * </p>
+     */
+    private void hoistToolResultImages(List<Map<String, Object>> messages, Map<String, List<UnifiedPart>> toolImages) {
+        if (toolImages.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        List<String> runWithImages = new ArrayList<>();
+        for (int i = 0; i < messages.size(); i++) {
+            Map<String, Object> message = messages.get(i);
+            result.add(message);
+            if (!"tool".equals(message.get("role"))) {
+                continue;
+            }
+            if (message.get("tool_call_id") instanceof String id && toolImages.containsKey(id)) {
+                runWithImages.add(id);
+            }
+            boolean runEnds = i + 1 >= messages.size() || !"tool".equals(messages.get(i + 1).get("role"));
+            if (!runEnds || runWithImages.isEmpty()) {
+                continue;
+            }
+            List<Object> parts = buildHoistedImageParts(runWithImages, toolImages);
+            Map<String, Object> next = i + 1 < messages.size() ? messages.get(i + 1) : null;
+            if (next != null && "user".equals(next.get("role"))) {
+                mergeIntoUserMessage(next, parts);
+            } else {
+                Map<String, Object> user = new LinkedHashMap<>();
+                user.put("role", "user");
+                user.put("content", parts);
+                result.add(user);
+            }
+            runWithImages.clear();
+        }
+        messages.clear();
+        messages.addAll(result);
+    }
+
+    /** 每个 tool_call 一条带 tool_call_id 的说明，后跟其图片，便于模型把图片与工具结果对应。 */
+    private List<Object> buildHoistedImageParts(List<String> toolCallIds, Map<String, List<UnifiedPart>> toolImages) {
+        List<Object> parts = new ArrayList<>();
+        for (String toolCallId : toolCallIds) {
+            List<UnifiedPart> images = toolImages.get(toolCallId);
+            parts.add(Map.of("type", "text", "text", images.size() == 1
+                    ? "[Image returned by tool call " + toolCallId + "]"
+                    : "[" + images.size() + " images returned by tool call " + toolCallId + "]"));
+            for (UnifiedPart image : images) {
+                parts.add(buildImagePart(image));
+            }
+        }
+        return parts;
+    }
+
+    private void mergeIntoUserMessage(Map<String, Object> user, List<Object> leadingParts) {
+        List<Object> merged = new ArrayList<>(leadingParts);
+        if (user.get("content") instanceof List<?> existing) {
+            merged.addAll(existing);
+        } else if (user.get("content") instanceof String text && !text.isEmpty()) {
+            merged.add(Map.of("type", "text", "text", text));
+        }
+        user.put("content", merged);
     }
 
     /** 被中断、没有结果回传的工具调用所使用的占位结果文本。 */
@@ -520,12 +631,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 if ("text".equals(part.getType())) {
                     content.add(Map.of("type", "text", "text", part.getText() == null ? "" : part.getText()));
                 } else if ("image".equals(part.getType())) {
-                    Map<String, Object> imageUrl = new LinkedHashMap<>();
-                    imageUrl.put("url", resolveImageUrl(part));
-                    if (part.getAttributes() != null && part.getAttributes().get("detail") != null) {
-                        imageUrl.put("detail", part.getAttributes().get("detail"));
-                    }
-                    content.add(Map.of("type", "image_url", "image_url", imageUrl));
+                    content.add(buildImagePart(part));
                 } else {
                     throw new GatewayException(ErrorCode.INVALID_REQUEST, "unsupported message part type: " + part.getType());
                 }
@@ -533,6 +639,16 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             result.content = content;
         }
         return result;
+    }
+
+    /** OpenAI Chat 多模态图片 part：{type:"image_url", image_url:{url, detail?}} */
+    private Map<String, Object> buildImagePart(UnifiedPart part) {
+        Map<String, Object> imageUrl = new LinkedHashMap<>();
+        imageUrl.put("url", resolveImageUrl(part));
+        if (part.getAttributes() != null && part.getAttributes().get("detail") != null) {
+            imageUrl.put("detail", part.getAttributes().get("detail"));
+        }
+        return Map.of("type", "image_url", "image_url", imageUrl);
     }
 
     /** thinking 提取结果 */
@@ -773,7 +889,9 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             JsonNode delta = choice.path("delta");
 
             // 解析 reasoning_content delta（推理模型思考过程）
-            if (delta.has("reasoning_content") && !delta.get("reasoning_content").isNull()) {
+            // 部分上游（DeepSeek 经中转）在思考阶段的每个 chunk 同时携带 content:""，
+            // 空串不能作为 delta 发出，否则跨协议编码时会反复关闭/重开内容块
+            if (nonEmptyText(delta.get("reasoning_content"))) {
                 UnifiedStreamEvent thinkingEvent = new UnifiedStreamEvent();
                 thinkingEvent.setType("thinking_delta");
                 thinkingEvent.setOutputIndex(index);
@@ -782,7 +900,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             }
 
             // 解析文本 delta
-            if (delta.has("content") && !delta.get("content").isNull()) {
+            if (nonEmptyText(delta.get("content"))) {
                 UnifiedStreamEvent textEvent = new UnifiedStreamEvent();
                 textEvent.setType("text_delta");
                 textEvent.setOutputIndex(index);

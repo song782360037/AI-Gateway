@@ -856,6 +856,11 @@ public abstract class AbstractProviderClient implements ProviderClient {
         return node.asText();
     }
 
+    /** 流式 delta 文本是否为非空字符串；上游在思考阶段常附带 content:""，不构成有效增量。 */
+    protected boolean nonEmptyText(JsonNode node) {
+        return node != null && node.isTextual() && !node.asText().isEmpty();
+    }
+
     /** Tool slots must be nonnegative integers when explicitly supplied. */
     protected Integer toolSlot(JsonNode node) {
         if (node == null || node.isNull()) return null;

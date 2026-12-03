@@ -349,6 +349,27 @@ class GeminiProviderClientTest {
     }
 
     @Test
+    void streamChat_emptyTextPartsAreIgnored() {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            // 部分上游在 thought part 上附带 text:""，空串不应产生 text_delta
+            String chunk1 = """
+                    {"candidates":[{"content":{"parts":[{"text":"","thought":true}],"role":"model"},"finishReason":null}]}""";
+            String chunk2 = """
+                    {"candidates":[{"content":{"parts":[{"text":"你好","thought":false}],"role":"model"},"finishReason":null}]}""";
+            String chunk3 = """
+                    {"candidates":[{"content":{"parts":[],"role":"model"},"finishReason":"STOP"}]}""";
+            writeChunkedResponse(exchange, 200, chunk1, chunk2, chunk3);
+        });
+        providerClient = newProviderClient(5);
+
+        StepVerifier.create(providerClient.streamChat(buildTextRequest(true)))
+                .expectNextMatches(event -> "text_delta".equals(event.getType()) && "你好".equals(event.getTextDelta()))
+                .expectNextMatches(event -> "done".equals(event.getType()))
+                .verifyComplete();
+    }
+
+    @Test
     void streamChat_functionCallInStream_returnsToolCallEvents() {
         startServer(exchange -> {
             captureRequest(exchange);
