@@ -9,7 +9,7 @@
   >
     <div class="dialog-intro">
       <p class="eyebrow">提供商配置</p>
-      <p>维护提供商的基础连接信息、密钥参数和运行时调度配置。</p>
+      <p>维护提供商的基础连接信息、API Key 和运行时调度配置。新增后请在编辑面板中添加至少一个 API Key。</p>
     </div>
 
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
