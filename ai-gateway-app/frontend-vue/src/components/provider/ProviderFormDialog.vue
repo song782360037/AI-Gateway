@@ -43,11 +43,66 @@
         </div>
       </section>
 
+      <!-- API Key 管理：紧跟基础信息，Key 是提供商可用的前提 -->
+      <section v-if="isEdit" class="dialog-section">
+        <div class="dialog-section__head">
+          <div style="display: flex; justify-content: space-between; align-items: center">
+            <div>
+              <h4>API Key 管理</h4>
+              <p>为此提供商管理 API Key，至少保留一个启用的 Key。</p>
+            </div>
+            <el-button type="primary" size="small" @click="openAddKeyDialog">
+              <el-icon style="margin-right: 4px"><Plus /></el-icon>添加 Key
+            </el-button>
+          </div>
+        </div>
+        <el-table
+          :data="displayApiKeys"
+          v-loading="apiKeyLoading"
+          size="small"
+          style="width: 100%"
+          empty-text="暂无 API Key，请点击上方按钮添加"
+        >
+          <el-table-column prop="apiKeyMasked" label="API Key" min-width="160" />
+          <el-table-column prop="remark" label="备注" min-width="120">
+            <template #default="{ row }">
+              {{ row.remark || '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="70" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.enabled ? 'success' : 'info'">
+                {{ row.enabled ? '启用' : '禁用' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="weight" label="权重" width="60" align="center" />
+          <el-table-column prop="sortOrder" label="排序" width="60" align="center" />
+          <el-table-column label="操作" width="120" align="center">
+            <template #default="{ row }">
+              <el-tooltip content="编辑">
+                <el-button link type="primary" :icon="Edit" @click="openEditKeyDialog(row)" />
+              </el-tooltip>
+              <el-tooltip :content="row.enabled ? '禁用' : '启用'">
+                <el-button
+                  link
+                  :type="row.enabled ? 'warning' : 'success'"
+                  :icon="row.enabled ? Remove : CirclePlus"
+                  @click="handleToggleKey(row)"
+                />
+              </el-tooltip>
+              <el-tooltip content="删除">
+                <el-button link type="danger" :icon="Delete" @click="handleDeleteKey(row)" />
+              </el-tooltip>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
       <!-- 调度配置 -->
       <section class="dialog-section">
         <div class="dialog-section__head">
           <h4>调度配置</h4>
-          <p>配置 Key 选择策略、请求超时和优先级，决定实际调用行为。API Key 在创建后通过 Key 管理面板添加。</p>
+          <p>配置 Key 选择策略、请求超时和优先级，决定实际调用行为。</p>
         </div>
         <div class="form-grid">
           <el-form-item label="Key 选择策略" prop="keySelectionStrategy">
@@ -192,61 +247,6 @@
         </div>
       </section>
 
-      <!-- API Key 管理 -->
-      <section class="dialog-section">
-        <div class="dialog-section__head">
-          <div style="display: flex; justify-content: space-between; align-items: center">
-            <div>
-              <h4>API Key 管理</h4>
-              <p>为此提供商管理 API Key，至少保留一个启用的 Key。</p>
-            </div>
-            <el-button type="primary" size="small" @click="openAddKeyDialog">
-              <el-icon style="margin-right: 4px"><Plus /></el-icon>添加 Key
-            </el-button>
-          </div>
-        </div>
-        <el-table
-          :data="displayApiKeys"
-          v-loading="apiKeyLoading"
-          size="small"
-          style="width: 100%"
-          empty-text="暂无 API Key，请点击上方按钮添加"
-        >
-          <el-table-column prop="apiKeyMasked" label="API Key" min-width="160" />
-          <el-table-column prop="remark" label="备注" min-width="120">
-            <template #default="{ row }">
-              {{ row.remark || '—' }}
-            </template>
-          </el-table-column>
-          <el-table-column label="状态" width="70" align="center">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.enabled ? 'success' : 'info'">
-                {{ row.enabled ? '启用' : '禁用' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="weight" label="权重" width="60" align="center" />
-          <el-table-column prop="sortOrder" label="排序" width="60" align="center" />
-          <el-table-column label="操作" width="120" align="center">
-            <template #default="{ row }">
-              <el-tooltip content="编辑">
-                <el-button link type="primary" :icon="Edit" @click="openEditKeyDialog(row)" />
-              </el-tooltip>
-              <el-tooltip :content="row.enabled ? '禁用' : '启用'">
-                <el-button
-                  link
-                  :type="row.enabled ? 'warning' : 'success'"
-                  :icon="row.enabled ? Remove : CirclePlus"
-                  @click="handleToggleKey(row)"
-                />
-              </el-tooltip>
-              <el-tooltip content="删除">
-                <el-button link type="danger" :icon="Delete" @click="handleDeleteKey(row)" />
-              </el-tooltip>
-            </template>
-          </el-table-column>
-        </el-table>
-      </section>
     </el-form>
 
     <!-- Key 添加/编辑弹窗（嵌套在 Provider 编辑弹窗内） -->

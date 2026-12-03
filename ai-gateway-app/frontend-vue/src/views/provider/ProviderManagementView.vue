@@ -152,12 +152,16 @@
 
           <el-table-column label="上游 Key" width="84" align="right">
             <template #default="{ row }">
-              <span
-                class="status-badge num"
-                :class="(row.apiKeyCount ?? 0) > 0 ? 'status-badge--ok' : 'status-badge--err'"
-              >
-                {{ row.apiKeyCount ?? 0 }}
-              </span>
+              <el-tooltip content="管理 API Key" placement="top">
+                <span
+                  class="status-badge num status-badge--link"
+                  :class="(row.apiKeyCount ?? 0) > 0 ? 'status-badge--ok' : 'status-badge--err'"
+                  role="button"
+                  @click="openEditProvider(row)"
+                >
+                  {{ row.apiKeyCount ?? 0 }}
+                </span>
+              </el-tooltip>
             </template>
           </el-table-column>
 
@@ -789,5 +793,14 @@ onUnmounted(() => {
 .redirect-count-link--active {
   color: var(--accent);
   font-weight: 600;
+}
+
+.status-badge--link {
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.status-badge--link:hover {
+  transform: scale(1.08);
 }
 </style>
