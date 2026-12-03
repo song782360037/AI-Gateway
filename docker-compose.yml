@@ -39,7 +39,8 @@ services:
     networks:
       - ai-gateway-net
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      # 使用 liveness 探针：仅反映进程是否存活，不因上游提供商故障把容器标记为 unhealthy
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health/liveness"]
       interval: 30s
       timeout: 5s
       start_period: 60s

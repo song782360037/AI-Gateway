@@ -47,6 +47,9 @@ public class AdminSecurityConfig {
                         .pathMatchers("/admin/login", "/admin/csrf", "/admin/bootstrap/**").permitAll()
                         .pathMatchers("/swagger-ui/**", "/v3/api-docs/**").permitAll()
                         .pathMatchers("/admin/**").authenticated()
+                        // 健康检查供容器/编排器匿名访问；其余 actuator 端点（prometheus/env 等）需管理员会话
+                        .pathMatchers("/actuator/health/**", "/actuator/health", "/actuator/info").permitAll()
+                        .pathMatchers("/actuator/**").authenticated()
                         .anyExchange().permitAll()
                 )
                 .exceptionHandling(exception -> exception

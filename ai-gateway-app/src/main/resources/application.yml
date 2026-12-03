@@ -65,6 +65,12 @@ gateway:
       - "http://localhost:5173"        # Vite 开发服务器默认地址
 
 
+  # 上游提供商连通性探测（readiness 探针使用，零 token 消耗）
+  health:
+    upstream-probe:
+      enabled: true
+      cache-ttl-seconds: 60
+
   # 管理后台操作审计日志保留策略（<= 0 表示永久保留）
   admin-audit:
     retention-days: 180
@@ -128,6 +134,15 @@ management:
     health:
       show-details: when-authorized # 认证后显示详细健康信息
       show-components: when-authorized
+      probes:
+        enabled: true # 暴露 /actuator/health/liveness 与 /actuator/health/readiness
+      group:
+        # 存活探针只看进程自身，不因上游/依赖故障触发重启
+        liveness:
+          include: livenessState
+        # 就绪探针：依赖（DB/Redis）与上游提供商可达性；部分提供商不可达（DEGRADED）不影响就绪
+        readiness:
+          include: readinessState,db,redis,providerUpstream
   info:
     env:
       enabled: true
