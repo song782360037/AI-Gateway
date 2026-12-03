@@ -1,5 +1,6 @@
 package com.code.aigateway.admin.controller;
 
+import com.code.aigateway.admin.audit.AdminAuditHolder;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigAddReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigQueryReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigToggleReq;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -40,10 +42,12 @@ public class ModelRedirectConfigController {
      * @return 新增记录的主键 ID
      */
     @PostMapping("/add")
-    public Mono<R<Long>> add(@Valid @RequestBody ModelRedirectConfigAddReq req) {
+    public Mono<R<Long>> add(@Valid @RequestBody ModelRedirectConfigAddReq req, ServerWebExchange exchange) {
         // JDBC/MyBatis 为阻塞调用，这里切到 boundedElastic，避免阻塞 WebFlux 事件线程。
         return Mono.fromCallable(() -> modelRedirectConfigService.add(req))
                 .subscribeOn(Schedulers.boundedElastic())
+                .doOnNext(id -> AdminAuditHolder.describe(exchange, "MODEL_REDIRECT", String.valueOf(id),
+                        req.getAliasName() + " → " + req.getProviderCode() + "/" + req.getTargetModel()))
                 .map(R::ok);
     }
 
@@ -53,10 +57,11 @@ public class ModelRedirectConfigController {
      * @param req 更新请求参数，包含 id 和 versionNo
      */
     @PostMapping("/update")
-    public Mono<R<Void>> update(@Valid @RequestBody ModelRedirectConfigUpdateReq req) {
+    public Mono<R<Void>> update(@Valid @RequestBody ModelRedirectConfigUpdateReq req, ServerWebExchange exchange) {
         // 阻塞型写操作统一放到弹性线程池执行，避免影响响应式主链路。
         return Mono.fromRunnable(() -> modelRedirectConfigService.update(req))
                 .subscribeOn(Schedulers.boundedElastic())
+                .doOnSuccess(v -> AdminAuditHolder.describe(exchange, "MODEL_REDIRECT", String.valueOf(req.getId()), null))
                 .thenReturn(R.ok());
     }
 
@@ -74,7 +79,7 @@ public class ModelRedirectConfigController {
     }
 
     /**
-     * 逻辑删除模型重定向配置
+     * 删除模型重定向配置
      *
      * @param id 重定向配置主键
      */

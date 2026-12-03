@@ -1,5 +1,6 @@
 package com.code.aigateway.admin.controller;
 
+import com.code.aigateway.admin.audit.AdminAuditHolder;
 import com.code.aigateway.admin.model.req.ProviderApiKeyAddReq;
 import com.code.aigateway.admin.model.req.ProviderApiKeyListReq;
 import com.code.aigateway.admin.model.req.ProviderApiKeyUpdateReq;
@@ -9,6 +10,7 @@ import com.code.aigateway.common.result.R;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -37,9 +39,10 @@ public class ProviderApiKeyController {
      * 新增 API Key
      */
     @PostMapping("/add")
-    public Mono<R<Void>> add(@Valid @RequestBody ProviderApiKeyAddReq req) {
+    public Mono<R<Void>> add(@Valid @RequestBody ProviderApiKeyAddReq req, ServerWebExchange exchange) {
         return Mono.fromRunnable(() -> providerApiKeyService.add(req))
                 .subscribeOn(Schedulers.boundedElastic())
+                .doOnSuccess(v -> AdminAuditHolder.describe(exchange, "PROVIDER_API_KEY", null, req.getProviderCode()))
                 .then(Mono.just(R.ok()));
     }
 
@@ -47,9 +50,10 @@ public class ProviderApiKeyController {
      * 更新 API Key（备注/权重/排序）
      */
     @PostMapping("/update")
-    public Mono<R<Void>> update(@Valid @RequestBody ProviderApiKeyUpdateReq req) {
+    public Mono<R<Void>> update(@Valid @RequestBody ProviderApiKeyUpdateReq req, ServerWebExchange exchange) {
         return Mono.fromRunnable(() -> providerApiKeyService.update(req))
                 .subscribeOn(Schedulers.boundedElastic())
+                .doOnSuccess(v -> AdminAuditHolder.describe(exchange, "PROVIDER_API_KEY", String.valueOf(req.getId()), null))
                 .then(Mono.just(R.ok()));
     }
 

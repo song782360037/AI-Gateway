@@ -78,6 +78,17 @@ const router = createRouter({
       },
     },
     {
+      path: '/operation-log',
+      name: 'operation-log',
+      component: () => import('../views/log/OperationLogView.vue'),
+      meta: {
+        eyebrow: '操作日志',
+        title: '操作审计日志',
+        description: '记录管理员对网关配置的写操作，支持按管理员、对象、结果与时间筛选。',
+        tag: '日志',
+      },
+    },
+    {
       path: '/system-monitor',
       name: 'system-monitor',
       component: () => import('../views/system-monitor/SystemMonitorView.vue'),

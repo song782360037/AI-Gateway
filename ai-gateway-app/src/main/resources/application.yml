@@ -65,6 +65,11 @@ gateway:
       - "http://localhost:5173"        # Vite 开发服务器默认地址
 
 
+  # 管理后台操作审计日志保留策略（<= 0 表示永久保留）
+  admin-audit:
+    retention-days: 180
+    cleanup-cron: "0 17 3 * * ?"   # 每天凌晨 3:17 清理过期记录
+
   # 全局重试配置（流式和非流式统一）
   # 流式请求仅在首个 token 到达前重试，避免数据重复
   retry:

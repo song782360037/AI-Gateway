@@ -1,5 +1,6 @@
 package com.code.aigateway.admin.controller;
 
+import com.code.aigateway.admin.audit.AdminAuditHolder;
 import com.code.aigateway.admin.auth.AdminCsrfTokenManager;
 import com.code.aigateway.admin.auth.AdminSessionCookieManager;
 import com.code.aigateway.admin.model.rsp.AdminAuthStatusRsp;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -82,7 +84,10 @@ public class AdminAuthController {
     @PostMapping("/login")
     public Mono<R<AdminAuthStatusRsp>> login(@Validated @RequestBody LoginReq req,
                                              ServerHttpRequest request,
-                                             ServerHttpResponse response) {
+                                             ServerHttpResponse response,
+                                             ServerWebExchange exchange) {
+        // 登录请求尚未建立认证上下文，审计日志的管理员名取自请求体用户名
+        AdminAuditHolder.describe(exchange, "ADMIN", null, req.getUsername());
         return Mono.fromCallable(() -> adminAuthService.login(req.getUsername(), req.getPassword()))
                 .subscribeOn(Schedulers.boundedElastic())
                 .map(result -> {

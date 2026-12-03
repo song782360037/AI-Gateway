@@ -1,5 +1,6 @@
 package com.code.aigateway.admin.controller;
 
+import com.code.aigateway.admin.audit.AdminAuditHolder;
 import com.code.aigateway.admin.model.req.ProviderConfigAddReq;
 import com.code.aigateway.admin.model.req.ProviderConfigQueryReq;
 import com.code.aigateway.admin.model.req.ProviderConfigUpdateReq;
@@ -7,6 +8,7 @@ import com.code.aigateway.admin.model.rsp.ConnectionTestResult;
 import com.code.aigateway.admin.model.rsp.ProviderConfigRsp;
 import com.code.aigateway.admin.service.IProviderConfigService;
 import com.code.aigateway.admin.service.ProviderConnectionTestService;
+import com.code.aigateway.admin.service.IProviderConfigService.ProviderDeleteResult;
 import com.code.aigateway.admin.service.IProviderConfigService.ProviderPriorityItem;
 import com.code.aigateway.common.result.PageResult;
 import com.code.aigateway.common.result.R;
@@ -26,6 +28,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -52,10 +55,11 @@ public class ProviderConfigController {
      * @return 新增记录的主键 ID
      */
     @PostMapping("/add")
-    public Mono<R<Long>> add(@Valid @RequestBody ProviderConfigAddReq req) {
+    public Mono<R<Long>> add(@Valid @RequestBody ProviderConfigAddReq req, ServerWebExchange exchange) {
         // JDBC/MyBatis 为阻塞调用，这里切到 boundedElastic，避免阻塞 WebFlux 事件线程。
         return Mono.fromCallable(() -> providerConfigService.add(req))
                 .subscribeOn(Schedulers.boundedElastic())
+                .doOnNext(id -> AdminAuditHolder.describe(exchange, "PROVIDER", String.valueOf(id), req.getProviderCode()))
                 .map(R::ok);
     }
 
@@ -65,25 +69,38 @@ public class ProviderConfigController {
      * @param req 更新请求参数，包含 id 和 versionNo
      */
     @PostMapping("/update")
-    public Mono<R<Void>> update(@Valid @RequestBody ProviderConfigUpdateReq req) {
+    public Mono<R<Void>> update(@Valid @RequestBody ProviderConfigUpdateReq req, ServerWebExchange exchange) {
         // 阻塞型写操作统一放到弹性线程池执行，避免影响响应式主链路。
         return Mono.fromRunnable(() -> providerConfigService.update(req))
                 .subscribeOn(Schedulers.boundedElastic())
+                .doOnSuccess(v -> AdminAuditHolder.describe(exchange, "PROVIDER", String.valueOf(req.getId()), req.getProviderCode()))
                 .thenReturn(R.ok());
     }
 
     /**
-     * 逻辑删除提供商配置
+     * 物理删除提供商配置（含其全部 API Key）
      *
-     * @param id 提供商配置主键
+     * @param id             提供商配置主键
+     * @param cascadeRoutes  是否级联删除引用该提供商的路由规则与 Auto 路由候选，默认 true
      */
     @PostMapping("/delete/{id}")
     public Mono<R<Void>> delete(@PathVariable Long id,
-                                @RequestParam(value = "cascadeRoutes", defaultValue = "true") boolean cascadeRoutes) {
+                                @RequestParam(value = "cascadeRoutes", defaultValue = "true") boolean cascadeRoutes,
+                                ServerWebExchange exchange) {
         // 阻塞型删除操作统一切线程执行。默认级联删除该提供商下的路由规则与 Auto 路由候选。
-        return Mono.fromRunnable(() -> providerConfigService.delete(id, cascadeRoutes))
+        return Mono.fromCallable(() -> providerConfigService.delete(id, cascadeRoutes))
                 .subscribeOn(Schedulers.boundedElastic())
-                .thenReturn(R.ok());
+                .doOnNext(result -> describeDelete(exchange, id, cascadeRoutes, result))
+                .then(Mono.just(R.ok()));
+    }
+
+    /** 审计日志记录被删除的提供商及级联影响范围 */
+    private static void describeDelete(ServerWebExchange exchange, Long id, boolean cascadeRoutes, ProviderDeleteResult result) {
+        AdminAuditHolder.describe(exchange, "PROVIDER", String.valueOf(id), result.providerCode());
+        AdminAuditHolder.summarize(exchange, cascadeRoutes
+                ? String.format("级联删除：API Key %d 条，路由规则 %d 条，Auto 路由候选 %d 条",
+                        result.apiKeys(), result.redirectRules(), result.autoRouteCandidates())
+                : String.format("仅删除提供商与 API Key %d 条", result.apiKeys()));
     }
 
     /**
@@ -120,9 +137,10 @@ public class ProviderConfigController {
      * @param req 包含 id 和 versionNo 的切换请求
      */
     @PostMapping("/toggle")
-    public Mono<R<Void>> toggle(@Valid @RequestBody ProviderConfigToggleReq req) {
+    public Mono<R<Void>> toggle(@Valid @RequestBody ProviderConfigToggleReq req, ServerWebExchange exchange) {
         // 阻塞型写操作统一放到弹性线程池执行，避免影响响应式主链路。
         return Mono.fromRunnable(() -> providerConfigService.toggle(req.getId(), req.getVersionNo()))
+                .doOnSuccess(v -> AdminAuditHolder.describe(exchange, "PROVIDER", String.valueOf(req.getId()), null))
                 .subscribeOn(Schedulers.boundedElastic())
                 .thenReturn(R.ok());
     }

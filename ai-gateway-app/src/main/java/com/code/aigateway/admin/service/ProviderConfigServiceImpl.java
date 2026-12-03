@@ -120,7 +120,7 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
     }
 
     @Override
-    public void delete(Long id, boolean cascadeRoutes) {
+    public ProviderDeleteResult delete(Long id, boolean cascadeRoutes) {
         ProviderConfigDO existing = providerConfigMapper.selectById(id);
         if (existing == null) {
             throw new BizException("CONFIG_NOT_FOUND", "提供商配置不存在，id: " + id);
@@ -138,24 +138,26 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
         }
 
         // 物理删除：提供商、其全部 API Key，以及（级联时）引用它的路由规则与 Auto 路由候选，在同一事务内完成
+        int[] deleted = new int[3];
         transactionTemplate.executeWithoutResult(status -> {
             int providers = providerConfigMapper.hardDeleteById(id);
             if (providers <= 0) {
                 throw new BizException("DB_ERROR", "删除提供商配置失败，id: " + id);
             }
-            int keys = providerApiKeyMapper.deleteByProviderCode(providerCode);
-            int redirects = 0;
-            int autoCandidates = 0;
+            deleted[0] = providerApiKeyMapper.deleteByProviderCode(providerCode);
             if (cascadeRoutes) {
-                redirects = modelRedirectConfigMapper.deleteByProviderCode(providerCode);
-                autoCandidates = autoRouteCandidateMapper.deleteByProviderCode(providerCode);
+                deleted[1] = modelRedirectConfigMapper.deleteByProviderCode(providerCode);
+                deleted[2] = autoRouteCandidateMapper.deleteByProviderCode(providerCode);
             }
             log.info("[提供商配置] 物理删除成功，id: {}，providerCode: {}，级联路由: {}，apiKeys: {}，redirectRules: {}，autoRouteCandidates: {}",
-                    id, providerCode, cascadeRoutes, keys, redirects, autoCandidates);
+                    id, providerCode, cascadeRoutes, deleted[0], deleted[1], deleted[2]);
         });
+
+        ProviderDeleteResult result = new ProviderDeleteResult(providerCode, deleted[0], deleted[1], deleted[2]);
 
         // 删除成功后必须刷新运行时快照，避免已删除配置继续参与路由。
         ensureRuntimeConfigReloaded("admin-delete-provider");
+        return result;
     }
 
     @Override

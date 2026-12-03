@@ -1,5 +1,6 @@
 package com.code.aigateway.admin.controller;
 
+import com.code.aigateway.admin.audit.AdminAuditHolder;
 import com.code.aigateway.admin.model.req.ApiKeyConfigAddReq;
 import com.code.aigateway.admin.model.req.ApiKeyConfigQueryReq;
 import com.code.aigateway.admin.model.req.ApiKeyConfigUpdateReq;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -37,9 +39,11 @@ public class ApiKeyConfigController {
      * @return 含完整明文 key 的响应（仅创建时返回一次）
      */
     @PostMapping("/add")
-    public Mono<R<ApiKeyConfigCreateRsp>> add(@Valid @RequestBody ApiKeyConfigAddReq req) {
+    public Mono<R<ApiKeyConfigCreateRsp>> add(@Valid @RequestBody ApiKeyConfigAddReq req, ServerWebExchange exchange) {
         return Mono.fromCallable(() -> apiKeyConfigService.add(req))
                 .subscribeOn(Schedulers.boundedElastic())
+                .doOnNext(rsp -> AdminAuditHolder.describe(exchange, "API_KEY_CONFIG",
+                        rsp.getId() == null ? null : String.valueOf(rsp.getId()), req.getName()))
                 .map(R::ok);
     }
 
@@ -47,9 +51,10 @@ public class ApiKeyConfigController {
      * 更新 API Key 配置
      */
     @PostMapping("/update")
-    public Mono<R<Void>> update(@Valid @RequestBody ApiKeyConfigUpdateReq req) {
+    public Mono<R<Void>> update(@Valid @RequestBody ApiKeyConfigUpdateReq req, ServerWebExchange exchange) {
         return Mono.fromRunnable(() -> apiKeyConfigService.update(req))
                 .subscribeOn(Schedulers.boundedElastic())
+                .doOnSuccess(v -> AdminAuditHolder.describe(exchange, "API_KEY_CONFIG", String.valueOf(req.getId()), req.getName()))
                 .thenReturn(R.ok());
     }
 

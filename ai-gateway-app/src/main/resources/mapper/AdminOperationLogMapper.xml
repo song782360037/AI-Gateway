@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.code.aigateway.admin.mapper.AdminOperationLogMapper">
+
+    <sql id="pageConditions">
+        <if test="req.adminUsername != null and req.adminUsername != ''">
+            AND l.admin_username LIKE CONCAT(#{req.adminUsername}, '%')
+        </if>
+        <if test="req.action != null and req.action != ''">
+            AND l.action LIKE CONCAT(#{req.action}, '%')
+        </if>
+        <if test="req.success != null">
+            AND l.success = #{req.success}
+        </if>
+        <if test="req.startTime != null">
+            AND l.create_time &gt;= #{req.startTime}
+        </if>
+        <if test="req.endTime != null">
+            AND l.create_time &lt;= #{req.endTime}
+        </if>
+    </sql>
+
+    <select id="selectPage" resultType="com.code.aigateway.admin.model.dataobject.AdminOperationLogDO">
+        SELECT l.id, l.admin_username, l.method, l.path, l.action, l.target_type, l.target_id, l.target_name,
+               l.summary, l.client_ip, l.status_code, l.success, l.error_message, l.duration_ms, l.create_time
+        FROM admin_operation_log l
+        <where>
+            <include refid="pageConditions"/>
+        </where>
+        ORDER BY l.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*)
+        FROM admin_operation_log l
+        <where>
+            <include refid="pageConditions"/>
+        </where>
+    </select>
+
+    <delete id="deleteBefore">
+        DELETE FROM admin_operation_log
+        WHERE create_time &lt; #{before}
+    </delete>
+
+</mapper>

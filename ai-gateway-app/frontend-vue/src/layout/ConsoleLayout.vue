@@ -64,6 +64,10 @@
           <el-icon><Document /></el-icon>
           <span>请求日志</span>
         </el-menu-item>
+        <el-menu-item index="/operation-log">
+          <el-icon><List /></el-icon>
+          <span>操作日志</span>
+        </el-menu-item>
         <el-menu-item index="/system-monitor">
           <el-icon><Monitor /></el-icon>
           <span>系统监控</span>
@@ -267,6 +271,7 @@ import {
   DataAnalysis,
   Document,
   Key,
+  List,
   Monitor,
   Operation,
   SwitchButton,

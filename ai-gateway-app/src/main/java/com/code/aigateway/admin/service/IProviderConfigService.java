@@ -30,7 +30,16 @@ public interface IProviderConfigService {
      * @param cascadeRoutes 为 true 时一并物理删除引用该提供商的路由规则与 Auto 路由候选；
      *                      为 false 时若存在引用则抛出 CONFIG_CONFLICT
      */
-    void delete(Long id, boolean cascadeRoutes);
+    /**
+     * 物理删除提供商（含其全部 API Key），可选择级联删除引用它的路由规则与 Auto 路由候选。
+     *
+     * @return 删除结果，含 providerCode 与各级联删除数量，供审计日志使用
+     */
+    ProviderDeleteResult delete(Long id, boolean cascadeRoutes);
+
+    /** 提供商删除结果 */
+    record ProviderDeleteResult(String providerCode, int apiKeys, int redirectRules, int autoRouteCandidates) {
+    }
 
     /**
      * 切换提供商配置启用/禁用状态
