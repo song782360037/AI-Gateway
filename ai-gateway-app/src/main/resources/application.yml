@@ -146,7 +146,7 @@ management:
           include: livenessState
         # 就绪探针：依赖（DB/Redis）与上游提供商可达性；部分提供商不可达（DEGRADED）不影响就绪
         readiness:
-          include: readinessState,db,redis,providerUpstream
+          include: readinessState,db,redis,providerUpstreamProbe
   info:
     env:
       enabled: true
