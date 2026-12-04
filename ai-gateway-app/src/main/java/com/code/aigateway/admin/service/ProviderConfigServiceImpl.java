@@ -8,6 +8,7 @@ import com.code.aigateway.admin.model.dataobject.ProviderApiKeyDO;
 import com.code.aigateway.admin.model.dataobject.ProviderConfigDO;
 import com.code.aigateway.admin.model.dto.ProviderApiKeyCountDTO;
 import com.code.aigateway.admin.model.req.ProviderApiKeyAddReq;
+import com.code.aigateway.admin.model.req.ProviderApiKeyItemReq;
 import com.code.aigateway.admin.model.req.ProviderConfigAddReq;
 import com.code.aigateway.admin.model.req.ProviderConfigQueryReq;
 import com.code.aigateway.admin.model.req.ProviderConfigUpdateReq;
@@ -25,8 +26,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -117,6 +120,8 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
                 throw new BizException("CONFIG_CONCURRENT_MODIFIED",
                         "数据已被其他请求修改，请刷新后重试，id: " + req.getId());
             }
+            // Key 与提供商在同一事务内保存：认证方式从「无需 Key」切回 API Key 后，可在本次保存中一并加 Key
+            syncApiKeysOnUpdate(req.getApiKeys(), record, existing.getProviderCode());
             log.info("[提供商配置] 更新成功，id: {}，providerCode: {}", req.getId(), req.getProviderCode());
         });
 
@@ -429,6 +434,88 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
             return Map.of();
         }
         return CustomHeaderUtils.parseHeadersJson(json);
+    }
+
+    /**
+     * 随提供商更新全量同步 API Key（在 Provider 更新事务内调用，任一步失败整体回滚）。
+     *
+     * <p>{@code items} 为 null 时不改动 Key；非 null 表示该提供商 Key 的期望全量状态：</p>
+     * <ul>
+     *   <li>带 id：更新备注/启用/权重/排序，乐观锁失败抛 CONFIG_CONCURRENT_MODIFIED</li>
+     *   <li>不带 id：新增，目标认证方式为「无需 Key」时拒绝</li>
+     *   <li>库中存在但未出现在列表中的 Key：物理删除</li>
+     * </ul>
+     * 与 ProviderApiKeyServiceImpl 的单 Key 接口保持相同保护：API Key 模式下不能把启用 Key 清空。
+     */
+    private void syncApiKeysOnUpdate(List<ProviderApiKeyItemReq> items, ProviderConfigDO record, String existingCode) {
+        if (items == null) {
+            return;
+        }
+
+        List<ProviderApiKeyDO> existingKeys = providerApiKeyMapper.selectByProviderCode(existingCode);
+        Map<Long, ProviderApiKeyDO> existingById = existingKeys.stream()
+                .collect(Collectors.toMap(ProviderApiKeyDO::getId, k -> k));
+        Set<Long> retainedIds = new HashSet<>();
+        LocalDateTime now = LocalDateTime.now();
+        int enabledAfter = 0;
+
+        for (ProviderApiKeyItemReq item : items) {
+            if (!item.isNew()) {
+                ProviderApiKeyDO current = existingById.get(item.getId());
+                if (current == null) {
+                    throw new BizException("BAD_REQUEST", "API Key 不存在或已被删除，请刷新后重试，id: " + item.getId());
+                }
+                ProviderApiKeyDO update = new ProviderApiKeyDO();
+                update.setId(item.getId());
+                update.setVersionNo(item.getVersionNo());
+                update.setRemark(item.getRemark() != null ? item.getRemark() : current.getRemark());
+                update.setEnabled(item.getEnabled() != null ? item.getEnabled() : current.getEnabled());
+                update.setWeight(item.getWeight() != null ? item.getWeight() : current.getWeight());
+                update.setSortOrder(item.getSortOrder() != null ? item.getSortOrder() : current.getSortOrder());
+                update.setUpdater("system");
+                update.setUpdateTime(now);
+                if (providerApiKeyMapper.updateById(update) <= 0) {
+                    throw new BizException("CONFIG_CONCURRENT_MODIFIED",
+                            "API Key 已被其他请求修改，请刷新后重试，id: " + item.getId());
+                }
+                retainedIds.add(item.getId());
+                if (Boolean.TRUE.equals(update.getEnabled())) {
+                    enabledAfter++;
+                }
+                continue;
+            }
+
+            // 无需 Key 的 Provider 不携带认证头，新增 Key 不会生效，只会造成"已配 Key"的误解
+            if (record.isNoAuth()) {
+                throw new BizException("BAD_REQUEST", "认证方式为「无需 Key」的提供商不能同时添加 API Key");
+            }
+            if (item.getApiKey() == null || item.getApiKey().isBlank()) {
+                throw new BizException("BAD_REQUEST", "新增的 API Key 不能为空");
+            }
+            ProviderApiKeyAddReq addReq = new ProviderApiKeyAddReq();
+            addReq.setApiKey(item.getApiKey());
+            addReq.setRemark(item.getRemark());
+            addReq.setEnabled(item.getEnabled());
+            addReq.setWeight(item.getWeight());
+            addReq.setSortOrder(item.getSortOrder());
+            insertApiKey(record.getProviderCode(), addReq);
+            if (!Boolean.FALSE.equals(item.getEnabled())) {
+                enabledAfter++;
+            }
+        }
+
+        for (ProviderApiKeyDO current : existingKeys) {
+            if (!retainedIds.contains(current.getId())) {
+                providerApiKeyMapper.deleteById(current.getId());
+            }
+        }
+
+        boolean hadEnabledKey = existingKeys.stream().anyMatch(k -> Boolean.TRUE.equals(k.getEnabled()));
+        if (!record.isNoAuth() && hadEnabledKey && enabledAfter == 0) {
+            throw new BizException("BAD_REQUEST", "不能删除或禁用最后一个启用的 API Key，至少保留一个可用 Key");
+        }
+        log.info("[提供商配置] 同步 API Key 完成，providerCode: {}，保留 {}，新增 {}，同步后启用 {}",
+                record.getProviderCode(), retainedIds.size(), items.size() - retainedIds.size(), enabledAfter);
     }
 
     /**

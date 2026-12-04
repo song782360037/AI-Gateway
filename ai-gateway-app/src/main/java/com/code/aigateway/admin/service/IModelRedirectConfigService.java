@@ -4,6 +4,7 @@ import com.code.aigateway.admin.model.req.ModelRedirectConfigAddReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigQueryReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigUpdateReq;
 import com.code.aigateway.admin.model.rsp.ModelRedirectConfigRsp;
+import com.code.aigateway.admin.model.rsp.ModelRedirectSyncResult;
 import com.code.aigateway.common.result.PageResult;
 
 import java.util.List;
@@ -47,4 +48,15 @@ public interface IModelRedirectConfigService {
      * 查询去重后的对外模型名称列表（跨 Provider 去重）
      */
     List<String> listDistinctAliasNames();
+
+    /**
+     * 一键精确配置：为上游每个模型创建「别名 = 模型名」的精确匹配规则。
+     *
+     * <p>该提供商下已有同别名精确规则（任意目标模型）的跳过。</p>
+     *
+     * @param providerCode 目标提供商编码
+     * @param models       上游模型标识列表
+     * @return 同步结果（新建 / 跳过数量）
+     */
+    ModelRedirectSyncResult syncExactRules(String providerCode, List<String> models);
 }

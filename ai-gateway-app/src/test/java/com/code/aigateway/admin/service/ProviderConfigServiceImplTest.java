@@ -4,8 +4,10 @@ import com.code.aigateway.admin.mapper.AutoRouteCandidateMapper;
 import com.code.aigateway.admin.mapper.ModelRedirectConfigMapper;
 import com.code.aigateway.admin.mapper.ProviderApiKeyMapper;
 import com.code.aigateway.admin.mapper.ProviderConfigMapper;
+import com.code.aigateway.admin.model.dataobject.ProviderApiKeyDO;
 import com.code.aigateway.admin.model.dataobject.ProviderConfigDO;
 import com.code.aigateway.admin.model.req.ProviderApiKeyAddReq;
+import com.code.aigateway.admin.model.req.ProviderApiKeyItemReq;
 import com.code.aigateway.admin.model.req.ProviderConfigAddReq;
 import com.code.aigateway.admin.model.req.ProviderConfigUpdateReq;
 import com.code.aigateway.common.exception.BizException;
@@ -22,12 +24,17 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,6 +50,7 @@ class ProviderConfigServiceImplTest {
     private ModelRedirectConfigMapper modelRedirectConfigMapper;
     private ProviderApiKeyMapper providerApiKeyMapper;
     private RuntimeConfigRefreshService runtimeConfigRefreshService;
+    private ApiKeyEncryptor apiKeyEncryptor;
     private TransactionTemplate transactionTemplate;
     private ProviderConfigServiceImpl service;
 
@@ -60,9 +68,10 @@ class ProviderConfigServiceImplTest {
         Mockito.when(txManager.getTransaction(any(TransactionDefinition.class))).thenReturn(txStatus);
         transactionTemplate = new TransactionTemplate(txManager);
 
+        apiKeyEncryptor = Mockito.mock(ApiKeyEncryptor.class);
         service = new ProviderConfigServiceImpl(
                 providerConfigMapper, modelRedirectConfigMapper, providerApiKeyMapper, autoRouteCandidateMapper,
-                runtimeConfigRefreshService, transactionTemplate, Mockito.mock(ApiKeyEncryptor.class));
+                runtimeConfigRefreshService, transactionTemplate, apiKeyEncryptor);
     }
 
     // ==================== 新增 Provider 成功场景 ====================
@@ -492,6 +501,210 @@ class ProviderConfigServiceImplTest {
             when(providerConfigMapper.selectById(1L)).thenReturn(existing);
             when(providerConfigMapper.updateById(any())).thenReturn(1);
             when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+        }
+    }
+
+    // ==================== 更新 Provider 时同步 API Key ====================
+
+    @Nested
+    @DisplayName("update - 同步 API Key")
+    class UpdateSyncApiKeys {
+
+        @Test
+        @DisplayName("apiKeys 为 null：不触碰 Key")
+        void update_nullApiKeys_doesNotTouchKeys() {
+            ProviderConfigUpdateReq req = buildUpdateReq();
+            req.setAuthMode("API_KEY");
+            stubExistingProvider("API_KEY");
+
+            service.update(req);
+
+            verify(providerApiKeyMapper, Mockito.never()).selectByProviderCode(any());
+        }
+
+        @Test
+        @DisplayName("带 id 的更新、不带 id 的新增、未提交的删除")
+        void update_syncsUpdatesInsertsAndDeletes() {
+            ProviderConfigUpdateReq req = buildUpdateReq();
+            req.setAuthMode("API_KEY");
+            stubExistingProvider("API_KEY");
+            stubEncryptor();
+            ProviderApiKeyDO keep = stubKey(11L, 3L, true);
+            ProviderApiKeyDO drop = stubKey(12L, 7L, true);
+            when(providerApiKeyMapper.selectByProviderCode("openai-test")).thenReturn(List.of(keep, drop));
+            when(providerApiKeyMapper.updateById(any())).thenReturn(1);
+            when(providerApiKeyMapper.countByProviderCodeAndPrefix(any(), any())).thenReturn(0);
+
+            ProviderApiKeyItemReq update = new ProviderApiKeyItemReq();
+            update.setId(11L);
+            update.setVersionNo(3L);
+            update.setRemark("主 Key");
+            update.setEnabled(true);
+            update.setWeight(10);
+            update.setSortOrder(1);
+            ProviderApiKeyItemReq add = new ProviderApiKeyItemReq();
+            add.setApiKey("sk-new-key-123456789");
+            add.setRemark("备用");
+            req.setApiKeys(List.of(update, add));
+
+            service.update(req);
+
+            ArgumentCaptor<ProviderApiKeyDO> updated = ArgumentCaptor.forClass(ProviderApiKeyDO.class);
+            verify(providerApiKeyMapper).updateById(updated.capture());
+            assertEquals(11L, updated.getValue().getId());
+            assertEquals("主 Key", updated.getValue().getRemark());
+            assertEquals(10, updated.getValue().getWeight());
+            verify(providerApiKeyMapper).deleteById(12L);
+            ArgumentCaptor<ProviderApiKeyDO> inserted = ArgumentCaptor.forClass(ProviderApiKeyDO.class);
+            verify(providerApiKeyMapper).insert(inserted.capture());
+            assertEquals("openai-test", inserted.getValue().getProviderCode());
+            assertEquals("ct", inserted.getValue().getApiKeyCiphertext());
+            verify(runtimeConfigRefreshService).reloadFromDb("admin-update-provider");
+        }
+
+        @Test
+        @DisplayName("认证方式从 NONE 切回 API_KEY：同一次保存内新增 Key")
+        void update_switchesToApiKeyAndInsertsKeyInSameSave() {
+            ProviderConfigUpdateReq req = buildUpdateReq();
+            req.setAuthMode("API_KEY");
+            stubExistingProvider("NONE");
+            stubEncryptor();
+            when(providerApiKeyMapper.selectByProviderCode("openai-test")).thenReturn(List.of());
+            when(providerApiKeyMapper.countByProviderCodeAndPrefix(any(), any())).thenReturn(0);
+
+            ProviderApiKeyItemReq add = new ProviderApiKeyItemReq();
+            add.setApiKey("sk-new-key-123456789");
+            req.setApiKeys(List.of(add));
+
+            service.update(req);
+
+            verify(providerApiKeyMapper).insert(any(ProviderApiKeyDO.class));
+        }
+
+        @Test
+        @DisplayName("认证方式为 NONE 时新增 Key 被拒绝")
+        void update_noAuthRejectsNewKeys() {
+            ProviderConfigUpdateReq req = buildUpdateReq();
+            req.setAuthMode("NONE");
+            stubExistingProvider("NONE");
+            when(providerApiKeyMapper.selectByProviderCode("openai-test")).thenReturn(List.of());
+
+            ProviderApiKeyItemReq add = new ProviderApiKeyItemReq();
+            add.setApiKey("sk-new-key-123456789");
+            req.setApiKeys(List.of(add));
+
+            BizException ex = assertThrows(BizException.class, () -> service.update(req));
+            assertEquals("BAD_REQUEST", ex.getCode());
+        }
+
+        @Test
+        @DisplayName("新增项明文为空被拒绝")
+        void update_blankNewKeyRejected() {
+            ProviderConfigUpdateReq req = buildUpdateReq();
+            req.setAuthMode("API_KEY");
+            stubExistingProvider("API_KEY");
+            when(providerApiKeyMapper.selectByProviderCode("openai-test")).thenReturn(List.of());
+
+            ProviderApiKeyItemReq add = new ProviderApiKeyItemReq();
+            add.setApiKey("   ");
+            req.setApiKeys(List.of(add));
+
+            BizException ex = assertThrows(BizException.class, () -> service.update(req));
+            assertEquals("BAD_REQUEST", ex.getCode());
+        }
+
+        @Test
+        @DisplayName("禁用最后一个启用 Key 被拒绝")
+        void update_disablingLastEnabledKeyRejected() {
+            ProviderConfigUpdateReq req = buildUpdateReq();
+            req.setAuthMode("API_KEY");
+            stubExistingProvider("API_KEY");
+            stubKey(11L, 3L, true);
+            when(providerApiKeyMapper.selectByProviderCode("openai-test")).thenReturn(List.of(stubKey(11L, 3L, true)));
+            when(providerApiKeyMapper.updateById(any())).thenReturn(1);
+
+            ProviderApiKeyItemReq update = new ProviderApiKeyItemReq();
+            update.setId(11L);
+            update.setVersionNo(3L);
+            update.setEnabled(false);
+            req.setApiKeys(List.of(update));
+
+            BizException ex = assertThrows(BizException.class, () -> service.update(req));
+            assertEquals("BAD_REQUEST", ex.getCode());
+            assertTrue(ex.getMessage().contains("最后一个启用的 API Key"));
+        }
+
+        @Test
+        @DisplayName("已有 Key 的乐观锁冲突时整体失败")
+        void update_keyVersionConflictFails() {
+            ProviderConfigUpdateReq req = buildUpdateReq();
+            req.setAuthMode("API_KEY");
+            stubExistingProvider("API_KEY");
+            stubKey(11L, 3L, true);
+            when(providerApiKeyMapper.selectByProviderCode("openai-test")).thenReturn(List.of(stubKey(11L, 3L, true)));
+            when(providerApiKeyMapper.updateById(any())).thenReturn(0);
+
+            ProviderApiKeyItemReq update = new ProviderApiKeyItemReq();
+            update.setId(11L);
+            update.setVersionNo(3L);
+            req.setApiKeys(List.of(update));
+
+            BizException ex = assertThrows(BizException.class, () -> service.update(req));
+            assertEquals("CONFIG_CONCURRENT_MODIFIED", ex.getCode());
+        }
+
+        @Test
+        @DisplayName("NONE → API_KEY 切换且未带 Key：允许保存（路由时跳过该 Provider）")
+        void update_switchToApiKeyWithoutKeysAllowed() {
+            ProviderConfigUpdateReq req = buildUpdateReq();
+            req.setAuthMode("API_KEY");
+            stubExistingProvider("NONE");
+            when(providerApiKeyMapper.selectByProviderCode("openai-test")).thenReturn(List.of());
+
+            req.setApiKeys(List.of());
+
+            service.update(req);
+
+            verify(providerApiKeyMapper, Mockito.never()).insert(any());
+        }
+
+        private ProviderConfigUpdateReq buildUpdateReq() {
+            ProviderConfigUpdateReq req = new ProviderConfigUpdateReq();
+            req.setId(1L);
+            req.setVersionNo(0L);
+            req.setProviderCode("openai-test");
+            req.setProviderType("OPENAI");
+            req.setBaseUrl("http://localhost:11434");
+            req.setSupportedProtocols(List.of());
+            req.setCustomHeaders(Map.of());
+            return req;
+        }
+
+        private void stubExistingProvider(String existingAuthMode) {
+            ProviderConfigDO existing = new ProviderConfigDO();
+            existing.setId(1L);
+            existing.setProviderCode("openai-test");
+            existing.setAuthMode(existingAuthMode);
+            when(providerConfigMapper.selectById(1L)).thenReturn(existing);
+            when(providerConfigMapper.updateById(any())).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+        }
+
+        private void stubEncryptor() {
+            when(apiKeyEncryptor.encrypt(anyString())).thenReturn(new ApiKeyEncryptor.EncryptResult("iv", "ct"));
+            when(apiKeyEncryptor.mask(anyString())).thenReturn("sk-n****6789");
+        }
+
+        private ProviderApiKeyDO stubKey(long id, long versionNo, boolean enabled) {
+            ProviderApiKeyDO key = new ProviderApiKeyDO();
+            key.setId(id);
+            key.setProviderCode("openai-test");
+            key.setVersionNo(versionNo);
+            key.setEnabled(enabled);
+            key.setRemark("old");
+            key.setWeight(100);
+            key.setSortOrder(0);
+            return key;
         }
     }
 }

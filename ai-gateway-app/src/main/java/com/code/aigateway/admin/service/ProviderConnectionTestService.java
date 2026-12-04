@@ -55,7 +55,7 @@ public class ProviderConnectionTestService {
      * 加载提供商配置并解密 API Key（阻塞操作，调用方需切线程）
      *
      * @param providerId 提供商配置主键
-     * @return 加载结果，配置不存在或无可用 Key 时返回 null（通过 {@link #getLoadFailureReason()} 获取原因）
+     * @return 加载结果，配置不存在或（API Key 模式下）无可用 Key 时返回 null（通过 {@link #getLoadFailureReason()} 获取原因）
      */
     public TestContext loadTestContext(Long providerId) {
         return loadContext(providerConfigMapper.selectById(providerId), "连接测试");
@@ -88,12 +88,15 @@ public class ProviderConnectionTestService {
             return null;
         }
         List<ProviderApiKeyDO> keys = providerApiKeyMapper.selectEnabledByProviderCode(config.getProviderCode());
-        if (keys.isEmpty()) {
+        if (keys.isEmpty() && !config.isNoAuth()) {
             lastLoadFailureReason = "提供商 " + config.getProviderCode() + " 无可用 API Key，请添加并启用至少一个 Key";
             log.warn("[{}] Provider {} 无可用 API Key", scene, config.getProviderCode());
             return null;
         }
-        String apiKey = apiKeyEncryptor.decrypt(keys.get(0).getApiKeyIv(), keys.get(0).getApiKeyCiphertext());
+        // 无需 Key 的 Provider 不携带认证头（如本地 Ollama），以空 Key 构建上下文
+        String apiKey = keys.isEmpty()
+                ? ""
+                : apiKeyEncryptor.decrypt(keys.get(0).getApiKeyIv(), keys.get(0).getApiKeyCiphertext());
         ProviderType providerType = ProviderType.valueOf(config.getProviderType());
         return new TestContext(config.getProviderCode(), providerType, trimTrailingSlash(config.getBaseUrl()), apiKey);
     }

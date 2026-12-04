@@ -291,7 +291,7 @@ class ProviderApiKeyServiceImplTest {
 
             service.delete(1L);
 
-            verify(providerApiKeyMapper).softDeleteById(1L);
+            verify(providerApiKeyMapper).deleteById(1L);
             verify(runtimeConfigRefreshService).reloadFromDb("admin-apikey-delete");
         }
     }

@@ -7,13 +7,24 @@
           <span class="expand-panel__provider">{{ providerCode }}</span>
           <span v-if="!loading" class="expand-table-header__count">· {{ routes.length }} 条</span>
         </div>
-        <el-button size="small" @click="emit('addRedirect', providerCode)">
-          <el-icon style="margin-right: 4px"><Plus /></el-icon>添加路由规则
-        </el-button>
+        <div class="expand-panel__actions">
+          <el-button size="small" :loading="syncing" @click="handleSyncExact">
+            <el-icon style="margin-right: 4px"><MagicStick /></el-icon>一键精确配置
+          </el-button>
+          <el-button size="small" @click="emit('addRedirect', providerCode)">
+            <el-icon style="margin-right: 4px"><Plus /></el-icon>添加路由规则
+          </el-button>
+        </div>
       </div>
 
       <div class="expand-panel__body">
-        <el-table v-loading="loading" :data="routes" size="small" element-loading-text="加载中...">
+        <el-table
+          v-loading="loading"
+          :data="routes"
+          size="small"
+          max-height="420"
+          element-loading-text="加载中..."
+        >
           <el-table-column prop="aliasName" label="对外模型别名" min-width="150">
             <template #default="{ row }">
               <span class="cell-primary mono">{{ row.aliasName }}</span>
@@ -78,8 +89,9 @@
 
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
-import { Delete, Edit, Plus } from '@element-plus/icons-vue'
-import { fetchModelRedirectsByProvider } from '../../api/model-redirect-config'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Delete, Edit, MagicStick, Plus } from '@element-plus/icons-vue'
+import { fetchModelRedirectsByProvider, syncExactRoutes } from '../../api/model-redirect-config'
 import type { MatchType, ModelRedirectConfigRsp } from '../../types/model'
 
 const props = defineProps<{
@@ -144,6 +156,34 @@ function refresh() {
   return loadRoutes()
 }
 
+const syncing = ref(false)
+
+/** 拉取上游全部模型，为每个模型创建「别名 = 模型名」的精确规则，已存在的跳过 */
+async function handleSyncExact() {
+  try {
+    await ElMessageBox.confirm(
+      `将从上游获取「${props.providerCode}」的全部模型，并为每个模型创建精确匹配规则（别名 = 模型名），已存在的规则会跳过。是否继续？`,
+      '一键精确配置',
+      { type: 'info', confirmButtonText: '开始同步' },
+    )
+  } catch {
+    return
+  }
+
+  syncing.value = true
+  try {
+    const result = await syncExactRoutes(props.providerCode)
+    ElMessage.success(
+      `同步完成：新增 ${result.created} 条，跳过 ${result.skipped} 条`,
+    )
+    await loadRoutes()
+  } catch {
+    // 请求层已统一提示
+  } finally {
+    syncing.value = false
+  }
+}
+
 watch(
   () => props.providerCode,
   () => {
@@ -156,6 +196,12 @@ defineExpose({ refresh })
 </script>
 
 <style scoped>
+.expand-panel__actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .action-icon-btn {
   padding: 4px;
   border: none;

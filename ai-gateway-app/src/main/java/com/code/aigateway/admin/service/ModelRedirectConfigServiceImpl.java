@@ -7,6 +7,7 @@ import com.code.aigateway.admin.model.req.ModelRedirectConfigAddReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigQueryReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigUpdateReq;
 import com.code.aigateway.admin.model.rsp.ModelRedirectConfigRsp;
+import com.code.aigateway.admin.model.rsp.ModelRedirectSyncResult;
 import com.code.aigateway.common.exception.BizException;
 import com.code.aigateway.common.result.PageResult;
 import com.code.aigateway.core.router.GlobPatternUtil;
@@ -17,7 +18,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 模型重定向配置管理服务实现
@@ -117,7 +122,7 @@ public class ModelRedirectConfigServiceImpl implements IModelRedirectConfigServi
         }
 
         transactionTemplate.executeWithoutResult(status -> {
-            int rows = modelRedirectConfigMapper.softDeleteById(id);
+            int rows = modelRedirectConfigMapper.deleteById(id);
             if (rows <= 0) {
                 throw new BizException("DB_ERROR", "删除重定向配置失败，id: " + id);
             }
@@ -181,6 +186,56 @@ public class ModelRedirectConfigServiceImpl implements IModelRedirectConfigServi
     @Override
     public List<String> listDistinctAliasNames() {
         return modelRedirectConfigMapper.selectDistinctAliasNames();
+    }
+
+    @Override
+    public ModelRedirectSyncResult syncExactRules(String providerCode, List<String> models) {
+        validateProviderExists(providerCode);
+
+        // 已有同别名精确规则（任意目标模型）即跳过，避免同一别名在同一提供商下出现两个候选
+        Set<String> existingAliases = new HashSet<>(
+                modelRedirectConfigMapper.selectExactAliasNamesByProviderCode(providerCode));
+
+        List<ModelRedirectConfigDO> inserts = new ArrayList<>();
+        int skipped = 0;
+        Set<String> seen = new HashSet<>();
+        for (String model : models) {
+            if (model == null || model.isBlank() || !seen.add(model)) {
+                continue;
+            }
+            // alias_name / target_model 均为 varchar(128)，超长模型名无法建规则
+            if (existingAliases.contains(model) || model.length() > 128) {
+                skipped++;
+                continue;
+            }
+            ModelRedirectConfigDO record = new ModelRedirectConfigDO();
+            record.setAliasName(model);
+            record.setProviderCode(providerCode);
+            record.setTargetModel(model);
+            record.setMatchType(MatchType.EXACT.name());
+            record.setEnabled(true);
+            record.setVersionNo(0L);
+            record.setCreator("");
+            record.setUpdater("");
+            record.setDeleted(false);
+            record.setCreateTime(LocalDateTime.now());
+            record.setUpdateTime(LocalDateTime.now());
+            inserts.add(record);
+        }
+
+        if (!inserts.isEmpty()) {
+            transactionTemplate.executeWithoutResult(status -> {
+                for (ModelRedirectConfigDO record : inserts) {
+                    if (modelRedirectConfigMapper.insert(record) <= 0) {
+                        throw new BizException("DB_ERROR", "新增重定向配置失败: " + record.getAliasName());
+                    }
+                }
+            });
+            // 写入后统一刷新一次运行时快照，避免逐条插入反复重建
+            ensureRuntimeConfigReloaded("admin-sync-exact-routes");
+        }
+        log.info("[重定向配置] 一键精确配置完成，provider: {}，新建: {}，跳过: {}", providerCode, inserts.size(), skipped);
+        return new ModelRedirectSyncResult(inserts.size(), skipped);
     }
 
     // ==================== 内部方法 ====================

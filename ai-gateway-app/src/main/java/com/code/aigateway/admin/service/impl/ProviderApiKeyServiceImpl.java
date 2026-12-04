@@ -133,7 +133,7 @@ public class ProviderApiKeyServiceImpl implements IProviderApiKeyService {
             if (enabledCount <= 1) {
                 throw new BizException("BAD_REQUEST", "不能删除最后一个启用的 API Key，至少保留一个可用 Key");
             }
-            providerApiKeyMapper.softDeleteById(id);
+            providerApiKeyMapper.deleteById(id);
         });
 
         runtimeConfigRefreshService.reloadFromDb("admin-apikey-delete");

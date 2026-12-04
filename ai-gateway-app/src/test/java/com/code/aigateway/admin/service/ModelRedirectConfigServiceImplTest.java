@@ -5,16 +5,19 @@ import com.code.aigateway.admin.mapper.ProviderConfigMapper;
 import com.code.aigateway.admin.model.dataobject.ModelRedirectConfigDO;
 import com.code.aigateway.admin.model.dataobject.ProviderConfigDO;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigUpdateReq;
+import com.code.aigateway.admin.model.rsp.ModelRedirectSyncResult;
 import com.code.aigateway.common.exception.BizException;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
-
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -153,5 +156,79 @@ class ModelRedirectConfigServiceImplTest {
         ProviderConfigDO provider = new ProviderConfigDO();
         provider.setProviderCode(providerCode);
         when(providerConfigMapper.selectByProviderCode(providerCode)).thenReturn(provider);
+    }
+
+    // ==================== syncExactRules 一键精确配置 ====================
+
+    @Nested
+    @DisplayName("syncExactRules - 一键精确配置")
+    class SyncExactRules {
+
+        @Test
+        @DisplayName("新模型创建规则，已有同别名精确规则跳过，重复/空模型忽略")
+        void sync_createsAndSkips() {
+            mockProviderExists("ollama");
+            when(modelRedirectConfigMapper.selectExactAliasNamesByProviderCode("ollama"))
+                    .thenReturn(List.of("qwen2", "gpt-4o"));
+            when(modelRedirectConfigMapper.insert(any(ModelRedirectConfigDO.class))).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+
+            ModelRedirectSyncResult result = service.syncExactRules("ollama",
+                    List.of("qwen2", "mistral", "mistral", " "));
+
+            assertEquals(1, result.created());
+            assertEquals(1, result.skipped());
+            assertEquals(2, result.getTotal());
+            ArgumentCaptor<ModelRedirectConfigDO> captor = ArgumentCaptor.forClass(ModelRedirectConfigDO.class);
+            verify(modelRedirectConfigMapper).insert(captor.capture());
+            assertEquals("mistral", captor.getValue().getAliasName());
+            assertEquals("mistral", captor.getValue().getTargetModel());
+            assertEquals("EXACT", captor.getValue().getMatchType());
+            assertEquals("ollama", captor.getValue().getProviderCode());
+            assertEquals(Boolean.TRUE, captor.getValue().getEnabled());
+            assertEquals(Boolean.FALSE, captor.getValue().getDeleted());
+            verify(runtimeConfigRefreshService).reloadFromDb("admin-sync-exact-routes");
+        }
+
+        @Test
+        @DisplayName("全部已存在：不写库、不刷新快照")
+        void sync_allExisting_noWriteNoReload() {
+            mockProviderExists("ollama");
+            when(modelRedirectConfigMapper.selectExactAliasNamesByProviderCode("ollama"))
+                    .thenReturn(List.of("qwen2"));
+
+            ModelRedirectSyncResult result = service.syncExactRules("ollama", List.of("qwen2"));
+
+            assertEquals(0, result.created());
+            assertEquals(1, result.skipped());
+            verify(modelRedirectConfigMapper, Mockito.never()).insert(any());
+            verify(runtimeConfigRefreshService, Mockito.never()).reloadFromDb(any());
+        }
+
+        @Test
+        @DisplayName("提供商不存在：拒绝")
+        void sync_providerNotFound_rejected() {
+            when(providerConfigMapper.selectByProviderCode("ghost")).thenReturn(null);
+
+            BizException ex = assertThrows(BizException.class,
+                    () -> service.syncExactRules("ghost", List.of("m")));
+
+            assertEquals("CONFIG_NOT_FOUND", ex.getCode());
+        }
+
+        @Test
+        @DisplayName("快照刷新失败：显式报错")
+        void sync_reloadFailed_throws() {
+            mockProviderExists("ollama");
+            when(modelRedirectConfigMapper.selectExactAliasNamesByProviderCode("ollama"))
+                    .thenReturn(List.of());
+            when(modelRedirectConfigMapper.insert(any(ModelRedirectConfigDO.class))).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(false);
+
+            BizException ex = assertThrows(BizException.class,
+                    () -> service.syncExactRules("ollama", List.of("m")));
+
+            assertEquals("CONFIG_REFRESH_FAILED", ex.getCode());
+        }
     }
 }

@@ -119,15 +119,14 @@ public interface ProviderApiKeyMapper {
     int updateById(ProviderApiKeyDO record);
 
     /**
-     * 逻辑删除
+     * 物理删除单个 API Key（与提供商删除口径一致；Key 密文无追溯价值，保留软删行只会占用唯一键）
      */
-    @Update("""
-            UPDATE provider_api_key
-            SET deleted = 1
+    @Delete("""
+            DELETE FROM provider_api_key
             WHERE id = #{id}
               AND deleted = 0
             """)
-    int softDeleteById(@Param("id") Long id);
+    int deleteById(@Param("id") Long id);
 
     /** 物理删除指定提供商下的全部 Key（随提供商级联删除）。 */
     @Delete("""

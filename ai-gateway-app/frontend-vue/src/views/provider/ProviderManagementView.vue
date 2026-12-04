@@ -725,7 +725,9 @@ function initSortable() {
       const [moved] = list.splice(oldIndex, 1)
       list.splice(newIndex, 0, moved)
 
-      const maxPriority = providerPage.list[0]?.priority ?? list.length
+      // 基准取当前页最大优先级与行数的较大值：新增提供商默认 priority=0，
+      // 全为 0 时若以第一行为基准会算出负数，被后端 @Min(0) 拒绝导致排序失效
+      const maxPriority = Math.max(...list.map((item) => item.priority), list.length)
       const priorityItems = list.map((item, idx) => ({
         id: item.id,
         versionNo: item.versionNo,

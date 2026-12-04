@@ -1,8 +1,10 @@
 package com.code.aigateway.admin.model.req;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.util.List;
@@ -69,4 +71,11 @@ public class ProviderConfigUpdateReq {
     /** thinking 参数兼容模式：full=完整官方参数（默认），simplified=仅输出 type 字段（适用于 MiMo 等第三方 API）；空值不更新 */
     @Pattern(regexp = "full|simplified", message = "thinking 兼容模式只能为 full 或 simplified")
     private String thinkingCompatMode;
+    /**
+     * 随提供商一并保存的 API Key 全量状态。
+     * <p>为 null 时不改动 Key；非 null 时：带 id 的项更新，不带 id 的项新增，库中存在但未出现的 Key 被删除。</p>
+     */
+    @Size(max = 50, message = "单次最多提交 50 个 API Key")
+    @Valid
+    private List<ProviderApiKeyItemReq> apiKeys;
 }

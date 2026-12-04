@@ -3,10 +3,14 @@ package com.code.aigateway.admin.controller;
 import com.code.aigateway.admin.audit.AdminAuditHolder;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigAddReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigQueryReq;
+import com.code.aigateway.admin.model.req.ModelRedirectSyncExactReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigToggleReq;
 import com.code.aigateway.admin.model.req.ModelRedirectConfigUpdateReq;
 import com.code.aigateway.admin.model.rsp.ModelRedirectConfigRsp;
+import com.code.aigateway.admin.model.rsp.ModelRedirectSyncResult;
 import com.code.aigateway.admin.service.IModelRedirectConfigService;
+import com.code.aigateway.admin.service.ProviderConnectionTestService;
+import com.code.aigateway.common.exception.BizException;
 import com.code.aigateway.common.result.PageResult;
 import com.code.aigateway.common.result.R;
 import jakarta.validation.Valid;
@@ -23,6 +27,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 模型重定向配置管理接口
@@ -34,6 +39,7 @@ import java.util.List;
 public class ModelRedirectConfigController {
 
     private final IModelRedirectConfigService modelRedirectConfigService;
+    private final ProviderConnectionTestService connectionTestService;
 
     /**
      * 新增模型重定向配置
@@ -115,6 +121,44 @@ public class ModelRedirectConfigController {
     public Mono<R<List<String>>> listDistinctAliasNames() {
         return Mono.fromCallable(() -> modelRedirectConfigService.listDistinctAliasNames())
                 .subscribeOn(Schedulers.boundedElastic())
+                .map(R::ok);
+    }
+
+    /**
+     * 一键精确配置：拉取上游模型列表，为每个模型创建「别名 = 模型名」的精确规则
+     * <p>
+     * 已有同别名精确规则的模型自动跳过；单次同步只刷新一次运行时快照。
+     * 上游模型列表为响应式 HTTP 调用，DB 读写切到弹性线程池。
+     * </p>
+     *
+     * @param req 包含 providerCode 的请求
+     * @return 新建 / 恢复 / 跳过数量
+     */
+    @PostMapping("/sync-exact")
+    public Mono<R<ModelRedirectSyncResult>> syncExact(@Valid @RequestBody ModelRedirectSyncExactReq req,
+                                                      ServerWebExchange exchange) {
+        String providerCode = req.getProviderCode();
+        // 注意：loadTestContext 返回 null 时 Mono.fromCallable 会直接完成（空 Mono → HTTP 200 空体），
+        // 必须用 Optional 包住，保证 null 也能走到错误分支
+        return Mono.fromCallable(() -> Optional.ofNullable(connectionTestService.loadTestContextByProviderCode(providerCode)))
+                .subscribeOn(Schedulers.boundedElastic())
+                .flatMap(ctx -> ctx.isPresent()
+                        ? connectionTestService.fetchUpstreamModels(ctx.get())
+                        : Mono.<List<String>>error(new BizException("BAD_REQUEST",
+                                "无法获取上游模型：" + connectionTestService.getLoadFailureReason())))
+                .flatMap(models -> {
+                    if (models.isEmpty()) {
+                        return Mono.<ModelRedirectSyncResult>error(new BizException("BAD_REQUEST",
+                                "上游未返回任何模型，请检查该提供商是否支持 /v1/models 接口"));
+                    }
+                    return Mono.fromCallable(() -> modelRedirectConfigService.syncExactRules(providerCode, models))
+                            .subscribeOn(Schedulers.boundedElastic());
+                })
+                .onErrorMap(ex -> !(ex instanceof BizException), ex -> new BizException("BAD_REQUEST",
+                        "获取上游模型列表失败: " + ex.getMessage()))
+                .doOnNext(result -> AdminAuditHolder.describe(exchange, "MODEL_REDIRECT", null,
+                        String.format("%s 一键精确配置：新建 %d，跳过 %d",
+                                providerCode, result.created(), result.skipped())))
                 .map(R::ok);
     }
 

@@ -72,15 +72,17 @@ public interface ModelRedirectConfigMapper {
     int updateById(ModelRedirectConfigDO record);
 
     /**
-     * 逻辑删除重定向配置，避免物理删除造成引用追溯困难。
+     * 物理删除单条重定向配置。
+     * <p>唯一键 (alias_name, match_type, provider_code, target_model, deleted) 含 deleted，
+     * 逻辑删除会让"删除→再建→再删"撞唯一键，且系统没有回收站入口，因此与提供商一致改为物理删除；
+     * 历史请求日志只保存别名与 provider_code 字符串，不受影响。</p>
      */
-    @Update("""
-            UPDATE model_redirect_config
-            SET deleted = 1
+    @Delete("""
+            DELETE FROM model_redirect_config
             WHERE id = #{id}
               AND deleted = 0
             """)
-    int softDeleteById(@Param("id") Long id);
+    int deleteById(@Param("id") Long id);
 
     /** 物理删除引用指定提供商的全部路由规则（随提供商级联删除，含已软删的规则）。 */
     @Delete("""
@@ -250,4 +252,16 @@ public interface ModelRedirectConfigMapper {
               AND deleted = 0
             """)
     int existsEnabledRedirectByProviderCode(@Param("providerCode") String providerCode);
+
+    /**
+     * 查询指定提供商下已有精确规则的别名（去重），供「一键精确配置」跳过已存在的模型。
+     */
+    @Select("""
+            SELECT DISTINCT alias_name
+            FROM model_redirect_config
+            WHERE provider_code = #{providerCode}
+              AND match_type = 'EXACT'
+              AND deleted = 0
+            """)
+    List<String> selectExactAliasNamesByProviderCode(@Param("providerCode") String providerCode);
 }

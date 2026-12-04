@@ -9,7 +9,7 @@
   >
     <div class="dialog-intro">
       <p class="eyebrow">提供商配置</p>
-      <p>维护提供商的基础连接信息、认证方式和运行时调度配置。使用 API Key 认证的提供商，新增后请在编辑面板中添加至少一个 API Key。</p>
+      <p>维护提供商的基础连接信息、认证方式和运行时调度配置。API Key 在下方「API Key 管理」中直接填写，随本表单一起保存。</p>
     </div>
 
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
@@ -56,56 +56,86 @@
         </div>
       </section>
 
-      <!-- API Key 管理：紧跟基础信息，Key 是提供商可用的前提 -->
-      <section v-if="isEdit && !isNoAuth" class="dialog-section">
+      <!-- API Key 管理：新增/编辑均内联维护，随表单一起保存 -->
+      <section v-if="!isNoAuth" class="dialog-section">
         <div class="dialog-section__head">
-          <div style="display: flex; justify-content: space-between; align-items: center">
+          <div class="key-section__head">
             <div>
-              <h4>API Key 管理</h4>
-              <p>为此提供商管理 API Key，至少保留一个启用的 Key。</p>
+              <h4>
+                API Key 管理
+                <span v-if="!apiKeyLoading" class="key-section__count">{{ keyRows.length }}</span>
+              </h4>
+              <p>在此直接添加或调整 Key，点击「保存」后统一生效；至少保留一个启用的 Key。</p>
             </div>
-            <el-button type="primary" size="small" @click="openAddKeyDialog">
-              <el-icon style="margin-right: 4px"><Plus /></el-icon>添加 Key
+            <el-button
+              type="primary"
+              size="small"
+              :icon="Plus"
+              :disabled="apiKeysLoadFailed"
+              @click="addKeyRow"
+            >
+              添加 Key
             </el-button>
           </div>
         </div>
         <el-table
-          :data="displayApiKeys"
           v-loading="apiKeyLoading"
+          :data="keyRows"
+          row-key="localId"
           size="small"
           style="width: 100%"
-          empty-text="暂无 API Key，请点击上方按钮添加"
+          :empty-text="apiKeysLoadFailed ? 'API Key 列表加载失败，请关闭后重试' : '暂无 API Key，请点击「添加 Key」'"
         >
-          <el-table-column prop="apiKeyMasked" label="API Key" min-width="160" />
-          <el-table-column prop="remark" label="备注" min-width="120">
+          <el-table-column label="API Key" min-width="210">
             <template #default="{ row }">
-              {{ row.remark || '—' }}
+              <el-input
+                v-if="row.id === undefined"
+                v-model="row.apiKey"
+                type="password"
+                show-password
+                placeholder="输入 API Key 明文"
+              />
+              <span v-else class="mono">{{ row.apiKeyMasked }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="70" align="center">
+          <el-table-column label="备注" min-width="150">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.enabled ? 'success' : 'info'">
-                {{ row.enabled ? '启用' : '禁用' }}
-              </el-tag>
+              <el-input v-model="row.remark" placeholder="如：生产主 Key" />
             </template>
           </el-table-column>
-          <el-table-column prop="weight" label="权重" width="60" align="center" />
-          <el-table-column prop="sortOrder" label="排序" width="60" align="center" />
-          <el-table-column label="操作" width="120" align="center">
+          <el-table-column label="权重" width="110">
             <template #default="{ row }">
-              <el-tooltip content="编辑">
-                <el-button link type="primary" :icon="Edit" @click="openEditKeyDialog(row)" />
-              </el-tooltip>
-              <el-tooltip :content="row.enabled ? '禁用' : '启用'">
-                <el-button
-                  link
-                  :type="row.enabled ? 'warning' : 'success'"
-                  :icon="row.enabled ? Remove : CirclePlus"
-                  @click="handleToggleKey(row)"
-                />
-              </el-tooltip>
-              <el-tooltip content="删除">
-                <el-button link type="danger" :icon="Delete" @click="handleDeleteKey(row)" />
+              <el-input-number
+                v-model="row.weight"
+                :min="1"
+                :step="10"
+                :controls="false"
+                size="small"
+                style="width: 100%"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="排序" width="96">
+            <template #default="{ row }">
+              <el-input-number
+                v-model="row.sortOrder"
+                :min="0"
+                :step="1"
+                :controls="false"
+                size="small"
+                style="width: 100%"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="启用" width="60" align="center">
+            <template #default="{ row }">
+              <el-switch v-model="row.enabled" size="small" />
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="52" align="center">
+            <template #default="{ row }">
+              <el-tooltip content="移除此 Key">
+                <el-button link type="danger" :icon="Delete" @click="removeKeyRow(row)" />
               </el-tooltip>
             </template>
           </el-table-column>
@@ -262,51 +292,6 @@
 
     </el-form>
 
-    <!-- Key 添加/编辑弹窗（嵌套在 Provider 编辑弹窗内） -->
-    <el-dialog
-      v-model="keyDialogVisible"
-      :title="editingKey ? '编辑 Key' : '添加 Key'"
-      width="480px"
-      destroy-on-close
-      append-to-body
-      class="admin-dialog"
-      modal-class="admin-dialog-overlay"
-    >
-      <el-form :model="keyForm" :rules="keyRules" ref="keyFormRef" label-position="top">
-        <el-form-item v-if="!editingKey" label="API Key" prop="apiKey">
-          <el-input
-            v-model="keyForm.apiKey"
-            type="password"
-            show-password
-            placeholder="输入 API Key 明文"
-          />
-        </el-form-item>
-        <el-form-item label="备注" prop="remark">
-          <el-input v-model="keyForm.remark" placeholder="如：生产主 Key、备用 Key" />
-        </el-form-item>
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px">
-          <el-form-item label="权重" prop="weight">
-            <el-input-number v-model="keyForm.weight" :min="1" :step="10" style="width: 100%" />
-          </el-form-item>
-          <el-form-item label="排序号" prop="sortOrder">
-            <el-input-number v-model="keyForm.sortOrder" :min="0" :step="1" style="width: 100%" />
-          </el-form-item>
-        </div>
-        <el-form-item v-if="editingKey" label="启用状态">
-          <el-switch
-            v-model="keyForm.enabled"
-            inline-prompt
-            active-text="启用"
-            inactive-text="禁用"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="keyDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitKeyForm">保存</el-button>
-      </template>
-    </el-dialog>
-
     <template #footer>
       <div class="dialog-footer">
         <el-button @click="emit('close')">取消</el-button>
@@ -320,8 +305,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import type { FormInstance, FormRules } from 'element-plus'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Delete, Edit, Remove, CirclePlus, Check, Link } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { Plus, Delete, Check, Link } from '@element-plus/icons-vue'
 import type {
   ProviderConfigAddReq,
   ProviderConfigRsp,
@@ -331,31 +316,15 @@ import type {
   ProviderAuthMode,
   ProviderApiKeyRsp,
   ProviderApiKeyAddReq,
-  ProviderApiKeyUpdateReq,
+  ProviderApiKeyItemReq,
 } from '../../types/provider'
 import { PROTECTED_HEADERS, VALID_HEADER_NAME_REGEX, hasCrlf } from '../../constants/customHeaders'
-import {
-  fetchApiKeys,
-  addApiKey,
-  updateApiKey,
-  deleteApiKey,
-  toggleApiKey,
-} from '../../api/provider-api-key'
+import { fetchApiKeys } from '../../api/provider-api-key'
 
 /** 自定义请求头列表项 */
 interface HeaderItem {
   key: string
   value: string
-}
-
-/** 新增模式下本地维护的 API Key 项 */
-interface LocalApiKey {
-  _tempId: number
-  apiKey: string
-  remark: string
-  enabled: boolean
-  weight: number
-  sortOrder: number
 }
 
 interface ProviderFormModel {
@@ -436,15 +405,12 @@ function syncFormState(value?: ProviderConfigRsp | null) {
   initialSnapshot.value = nextForm
   Object.assign(form, nextForm)
 
-  // 切换模式时清空本地 Key 列表
-  if (!value) {
-    localApiKeys.value = []
-  }
-
+  // 编辑模式加载已有 Key；新增模式 Key 行为空，由用户内联添加
   if (value?.providerCode) {
     loadApiKeys(value.providerCode)
   } else {
-    apiKeys.value = []
+    keyRows.value = []
+    initialKeyRows.value = []
   }
 }
 
@@ -549,6 +515,7 @@ function removeHeader(index: number) {
 
 function resetForm() {
   Object.assign(form, initialSnapshot.value)
+  resetKeyRows()
   formRef.value?.clearValidate()
 }
 
@@ -590,202 +557,170 @@ async function submit() {
     supportedProtocols: form.supportedProtocols,
   }
 
+  // 无需 Key 的提供商不提交 Key 列表（已配置的 Key 保留、不参与调用，后端也会拒绝新增）
+  if (isNoAuth.value) {
+    if (isEdit.value) {
+      emit('submit', { ...basePayload, id: form.id, versionNo: form.versionNo })
+    } else {
+      emit('submit', basePayload)
+    }
+    return
+  }
+  if (!validateKeyRows()) return
+
   if (isEdit.value) {
-    emit('submit', { ...basePayload, id: form.id, versionNo: form.versionNo })
-  } else if (isNoAuth.value) {
-    // 无需 Key 的提供商不提交 Key 列表（后端也会拒绝）
-    emit('submit', basePayload)
+    // 编辑态由 isEdit 保证 id/versionNo 已回填
+    const updatePayload: ProviderConfigUpdateReq = {
+      ...basePayload,
+      id: form.id as number,
+      versionNo: form.versionNo as number,
+      // Key 列表加载失败时不提交，后端按"不改动"处理，避免误删全部 Key
+      apiKeys: apiKeysLoadFailed.value ? undefined : buildApiKeyItems(),
+    }
+    emit('submit', updatePayload)
   } else {
-    const apiKeysPayload = localApiKeys.value.map((k) => ({
-      providerCode: form.providerCode,
-      apiKey: k.apiKey,
-      remark: k.remark,
-      enabled: k.enabled,
-      weight: k.weight,
-      sortOrder: k.sortOrder,
-    }))
-    emit('submit', { ...basePayload, apiKeys: apiKeysPayload })
+    emit('submit', { ...basePayload, apiKeys: buildApiKeysForCreate() })
   }
 }
 
-/* ==================== API Key 管理 ==================== */
+/* ==================== API Key 管理（内联，随表单保存） ==================== */
 
-const apiKeys = ref<ProviderApiKeyRsp[]>([])
-const apiKeyLoading = ref(false)
-const keyDialogVisible = ref(false)
-const editingKey = ref<ProviderApiKeyRsp | null>(null)
-const keyFormRef = ref<FormInstance>()
-const keyForm = reactive({
-  apiKey: '',
-  remark: '',
-  enabled: true,
-  weight: 100,
-  sortOrder: 0,
-})
-// 编辑模式下 apiKey 字段隐藏，不需要 required 校验
-const keyRules = computed<FormRules>(() => ({
-  apiKey: editingKey.value
-    ? []
-    : [{ required: true, message: '请输入 API Key', trigger: 'blur' }],
-}))
-
-/** 新增模式下本地维护的 API Key 列表 */
-const localApiKeys = ref<LocalApiKey[]>([])
-let localTempIdCounter = 0
-
-/** 对 API Key 进行简易脱敏显示（前4位 + **** + 后4位） */
-function maskApiKey(key: string): string {
-  if (key.length <= 8) return '****' + key.slice(-4)
-  return key.slice(0, 4) + '****' + key.slice(-4)
+/** 表单内联维护的 Key 行：已有 Key 带 id/versionNo，新 Key 仅存在于本地 */
+interface KeyRow {
+  localId: number
+  id?: number
+  versionNo?: number
+  /** 仅新增行有明文 */
+  apiKey: string
+  apiKeyMasked?: string
+  remark: string
+  enabled: boolean
+  weight: number
+  sortOrder: number
 }
 
-/** 表格展示用的统一数据源 */
-const displayApiKeys = computed<ProviderApiKeyRsp[]>(() => {
-  if (isEdit.value) return apiKeys.value
-  return localApiKeys.value.map((k) => ({
-    id: k._tempId,
-    providerCode: form.providerCode,
-    apiKeyMasked: maskApiKey(k.apiKey),
-    remark: k.remark,
-    enabled: k.enabled,
-    weight: k.weight,
-    sortOrder: k.sortOrder,
-    versionNo: 0,
-  }))
-})
+const keyRows = ref<KeyRow[]>([])
+/** 打开表单时（或 Key 加载完成时）的初始行，供「重置」回退 */
+const initialKeyRows = ref<KeyRow[]>([])
+const apiKeyLoading = ref(false)
+/** 编辑模式下 Key 列表加载失败时为 true：此时不能提交 Key 全量状态，否则会把已有 Key 全部删掉 */
+const apiKeysLoadFailed = ref(false)
+let keyRowSeq = 0
+
+function toKeyRow(src: Partial<ProviderApiKeyRsp>): KeyRow {
+  return {
+    localId: ++keyRowSeq,
+    id: src.id,
+    versionNo: src.versionNo,
+    apiKey: '',
+    apiKeyMasked: src.apiKeyMasked,
+    remark: src.remark || '',
+    enabled: src.enabled ?? true,
+    weight: src.weight ?? 100,
+    sortOrder: src.sortOrder ?? 0,
+  }
+}
+
+function addKeyRow() {
+  keyRows.value.push(toKeyRow({}))
+}
+
+function removeKeyRow(row: KeyRow) {
+  keyRows.value = keyRows.value.filter((k) => k.localId !== row.localId)
+}
+
+function resetKeyRows() {
+  keyRows.value = initialKeyRows.value.map((k) => ({ ...k }))
+}
 
 async function loadApiKeys(providerCode: string) {
   apiKeyLoading.value = true
+  apiKeysLoadFailed.value = false
   try {
-    apiKeys.value = await fetchApiKeys(providerCode)
+    const rows = (await fetchApiKeys(providerCode)).map((k) => toKeyRow(k))
+    keyRows.value = rows
+    initialKeyRows.value = rows.map((k) => ({ ...k }))
   } catch {
-    ElMessage.error('加载 API Key 列表失败')
+    ElMessage.error('加载 API Key 列表失败，本次保存不会改动已有 Key')
+    keyRows.value = []
+    initialKeyRows.value = []
+    apiKeysLoadFailed.value = true
   } finally {
     apiKeyLoading.value = false
   }
 }
 
-function openAddKeyDialog() {
-  editingKey.value = null
-  keyForm.apiKey = ''
-  keyForm.remark = ''
-  keyForm.enabled = true
-  keyForm.weight = 100
-  keyForm.sortOrder = 0
-  keyDialogVisible.value = true
+/** 新增 Key 行必须填写明文；返回 false 时中断提交 */
+function validateKeyRows(): boolean {
+  for (const row of keyRows.value) {
+    if (row.id === undefined && !row.apiKey.trim()) {
+      ElMessage.error('新增的 API Key 不能为空，请填写明文或移除该行')
+      return false
+    }
+  }
+  return true
 }
 
-function openEditKeyDialog(row: ProviderApiKeyRsp) {
-  editingKey.value = row
-  keyForm.apiKey = ''
-  keyForm.remark = row.remark || ''
-  keyForm.enabled = row.enabled
-  keyForm.weight = row.weight
-  keyForm.sortOrder = row.sortOrder
-  keyDialogVisible.value = true
-}
-
-async function submitKeyForm() {
-  const valid = await keyFormRef.value?.validate().catch(() => false)
-  if (!valid) return
-
-  if (isEdit.value) {
-    // 编辑模式：调后端 API
-    try {
-      if (editingKey.value) {
-        const req: ProviderApiKeyUpdateReq = {
-          id: editingKey.value.id,
-          versionNo: editingKey.value.versionNo,
-          remark: keyForm.remark,
-          enabled: keyForm.enabled,
-          weight: keyForm.weight,
-          sortOrder: keyForm.sortOrder,
+/** 编辑模式：提交 Key 的全量状态（带 id 更新，不带 id 新增，未提交的删除） */
+function buildApiKeyItems(): ProviderApiKeyItemReq[] {
+  return keyRows.value.map((row) =>
+    row.id === undefined
+      ? {
+          apiKey: row.apiKey.trim(),
+          remark: row.remark,
+          enabled: row.enabled,
+          weight: row.weight,
+          sortOrder: row.sortOrder,
         }
-        await updateApiKey(req)
-        ElMessage.success('Key 更新成功')
-      } else {
-        const req: ProviderApiKeyAddReq = {
-          providerCode: form.providerCode,
-          apiKey: keyForm.apiKey,
-          remark: keyForm.remark,
-          enabled: true,
-          weight: keyForm.weight,
-          sortOrder: keyForm.sortOrder,
-        }
-        await addApiKey(req)
-        ElMessage.success('Key 添加成功')
-      }
-      keyDialogVisible.value = false
-      await loadApiKeys(form.providerCode)
-    } catch (e: any) {
-      ElMessage.error(e?.message || '操作失败')
-    }
-  } else {
-    // 新增模式：只操作本地列表
-    if (editingKey.value) {
-      const localKey = localApiKeys.value.find((k) => k._tempId === editingKey.value!.id)
-      if (localKey) {
-        localKey.remark = keyForm.remark
-        localKey.enabled = keyForm.enabled
-        localKey.weight = keyForm.weight
-        localKey.sortOrder = keyForm.sortOrder
-      }
-      ElMessage.success('Key 更新成功')
-    } else {
-      localApiKeys.value.push({
-        _tempId: ++localTempIdCounter,
-        apiKey: keyForm.apiKey,
-        remark: keyForm.remark,
-        enabled: true,
-        weight: keyForm.weight,
-        sortOrder: keyForm.sortOrder,
-      })
-      ElMessage.success('Key 添加成功')
-    }
-    keyDialogVisible.value = false
-  }
+      : {
+          id: row.id,
+          versionNo: row.versionNo,
+          remark: row.remark,
+          enabled: row.enabled,
+          weight: row.weight,
+          sortOrder: row.sortOrder,
+        },
+  )
 }
 
-async function handleToggleKey(row: ProviderApiKeyRsp) {
-  if (isEdit.value) {
-    try {
-      await toggleApiKey(row.id, row.versionNo, !row.enabled)
-      ElMessage.success(row.enabled ? '已禁用' : '已启用')
-      await loadApiKeys(form.providerCode)
-    } catch (e: any) {
-      ElMessage.error(e?.message || '操作失败')
-    }
-  } else {
-    const localKey = localApiKeys.value.find((k) => k._tempId === row.id)
-    if (localKey) {
-      localKey.enabled = !localKey.enabled
-      ElMessage.success(localKey.enabled ? '已启用' : '已禁用')
-    }
-  }
-}
-
-async function handleDeleteKey(row: ProviderApiKeyRsp) {
-  if (isEdit.value) {
-    try {
-      await ElMessageBox.confirm('确定删除此 API Key？删除后不可恢复。', '确认删除', {
-        type: 'warning',
-      })
-      await deleteApiKey(row.id)
-      ElMessage.success('已删除')
-      await loadApiKeys(form.providerCode)
-    } catch (e: any) {
-      if (e !== 'cancel') {
-        ElMessage.error(e?.message || '删除失败')
-      }
-    }
-  } else {
-    localApiKeys.value = localApiKeys.value.filter((k) => k._tempId !== row.id)
-    ElMessage.success('已删除')
-  }
+/** 新增模式：随提供商一并创建的 Key 列表 */
+function buildApiKeysForCreate(): ProviderApiKeyAddReq[] {
+  return keyRows.value.map((row) => ({
+    providerCode: form.providerCode,
+    apiKey: row.apiKey.trim(),
+    remark: row.remark,
+    enabled: row.enabled,
+    weight: row.weight,
+    sortOrder: row.sortOrder,
+  }))
 }
 </script>
 
 <style scoped>
+/* API Key 区块头部：标题与「添加 Key」按钮同排 */
+.key-section__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+}
+
+.key-section__head > div {
+  min-width: 0;
+}
+
+.key-section__count {
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
 /* 表单项下方的说明文字 */
 .form-item-hint {
   width: 100%;

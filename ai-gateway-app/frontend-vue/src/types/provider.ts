@@ -47,6 +47,11 @@ export interface ProviderConfigUpdateReq {
   supportedProtocols?: string[]
   customHeaders?: Record<string, string>
   thinkingCompatMode?: ThinkingCompatMode
+  /**
+   * 随提供商一并保存的 API Key 全量状态。
+   * 不传表示不改动；带 id 的项更新，不带 id 的项新增，未提交的已有 Key 会被删除。
+   */
+  apiKeys?: ProviderApiKeyItemReq[]
 }
 
 export interface ProviderConfigRsp {
@@ -87,6 +92,18 @@ export interface ProviderApiKeyRsp {
 export interface ProviderApiKeyAddReq {
   providerCode: string
   apiKey: string
+  remark?: string
+  enabled?: boolean
+  weight?: number
+  sortOrder?: number
+}
+
+/** 随提供商更新一并提交的 API Key 项（无 id 即新增） */
+export interface ProviderApiKeyItemReq {
+  id?: number
+  versionNo?: number
+  /** 仅新增项使用 */
+  apiKey?: string
   remark?: string
   enabled?: boolean
   weight?: number

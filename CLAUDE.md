@@ -155,6 +155,10 @@ Provider API Key 使用 AES-256-GCM 加密存储（`provider_config.api_key_ciph
 - 路由用占位条目 `ProviderKeyEntry.ANONYMOUS`（apiKey 为空串，日志中 Key 标识显示 `无需Key`），`providerKeyEntries` 为空列表，不做 Key 降级。
 - `RouteResult.providerAuthMode` 经 `internalContext` 的 `GatewayMetadataKeys.PROVIDER_AUTH_MODE` 传给 Provider 客户端；`resolveRuntimeConfig` 仅在 `NONE` 时放行空 Key，各客户端的 `applyAuthHeader` 在 Key 为空时不发认证头。
 - `NONE` 模式下已配置的 Key 不删除、不参与调用，且禁止新增 Key（后端校验 + 前端隐藏入口）。
+- Provider 表单内的 API Key 区块是**内联全量编辑**：新增/编辑都随表单一次「保存」提交（`ProviderConfigAddReq.apiKeys` / `ProviderConfigUpdateReq.apiKeys`）。更新接口中 `apiKeys == null` 表示不改动；非 null 时带 id 更新、不带 id 新增、未提交的已有 Key 软删，API_KEY 模式下清空启用 Key 会被拒绝。单 Key 接口 `/admin/provider-api-key/*` 仍保留。
+- 路由规则「一键精确配置」（`POST /admin/model-redirect-config/sync-exact`）：拉上游 `/v1/models`，为每个模型建 `别名 = 模型名` 的 EXACT 规则；该提供商下已有同别名精确规则（任意目标）的跳过。
+- 路由规则（`model_redirect_config`）与 Provider API Key（`provider_api_key`）的**单条删除也是物理删除**（`ModelRedirectConfigMapper.deleteById` / `ProviderApiKeyMapper.deleteById`），与提供商删除口径一致；表上的 `deleted` 列仅为兼容存量软删行保留，查询仍带 `deleted = 0`。`supported_model`、`auto_route_*`、`api_key_config` 仍是逻辑删除。
+- `loadTestContext*` 返回 null 时在响应式链里是**空 Mono**而不是错误，`flatMap` 不会执行；调用方需用 `Optional`/`switchIfEmpty` 显式转成错误，否则会返回 HTTP 200 空体。
 - YAML 兜底路由（`gateway.providers`）不支持无 Key 模式。
 
 ### 跨协议转换约定（App 层 ProviderClient / SDK Adapter）
