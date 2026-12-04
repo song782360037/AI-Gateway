@@ -135,6 +135,32 @@ class OpenAiProviderClientTest {
     }
 
     @Test
+    void chat_toolResultError_isKeptAsTextNote() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequest(false);
+        UnifiedMessage assistant = new UnifiedMessage();
+        assistant.setRole("assistant");
+        assistant.setToolCalls(List.of(toolCall("call_fail", "bash")));
+        UnifiedMessage tool = new UnifiedMessage();
+        tool.setRole("tool");
+        tool.setToolCallId("call_fail");
+        tool.setToolResultError(true);
+        tool.setParts(List.of(textPart("command not found")));
+        request.setMessages(List.of(request.getMessages().get(0), assistant, tool));
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        // OpenAI Chat 的 tool 消息没有 is_error 字段，错误语义以文本说明保留
+        JsonNode toolMessage = objectMapper.readTree(requestBody.get()).get("messages").get(3);
+        assertEquals("[Tool execution failed]\ncommand not found", toolMessage.get("content").asText());
+    }
+
+    @Test
     void chat_parallelToolResultImages_mergeIntoTrailingUserMessageInCallOrder() throws Exception {
         startServer(exchange -> {
             captureRequest(exchange);

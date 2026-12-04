@@ -398,6 +398,84 @@ class OpenAiResponsesProviderClientTest {
     }
 
     @Test
+    void chat_withToolResultError_keepsErrorAsTextNote() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE, """
+                    {
+                      "id": "resp_tool_error_001",
+                      "object": "response",
+                      "model": "gpt-4o",
+                      "status": "completed",
+                      "output": [
+                        {
+                          "type": "message",
+                          "role": "assistant",
+                          "content": [
+                            {"type": "output_text", "text": "处理完成"}
+                          ]
+                        }
+                      ],
+                      "usage": {"input_tokens": 12, "output_tokens": 6, "total_tokens": 18}
+                    }
+                    """);
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedToolCall textCall = new UnifiedToolCall();
+        textCall.setId("call_1");
+        textCall.setType("function");
+        textCall.setToolName("get_weather");
+        textCall.setArgumentsJson("{\"city\":\"Shanghai\"}");
+        UnifiedToolCall imageCall = new UnifiedToolCall();
+        imageCall.setId("call_2");
+        imageCall.setType("function");
+        imageCall.setToolName("get_weather");
+        imageCall.setArgumentsJson("{\"city\":\"Beijing\"}");
+        UnifiedMessage assistantMsg = new UnifiedMessage();
+        assistantMsg.setRole("assistant");
+        assistantMsg.setParts(List.of());
+        assistantMsg.setToolCalls(List.of(textCall, imageCall));
+
+        UnifiedMessage failedText = new UnifiedMessage();
+        failedText.setRole("tool");
+        failedText.setToolCallId("call_1");
+        failedText.setToolResultError(true);
+        failedText.setParts(List.of(textPart("service unavailable")));
+
+        UnifiedPart image = new UnifiedPart();
+        image.setType("image");
+        image.setBase64Data("iVBORw0KGgo=");
+        image.setMimeType("image/png");
+        UnifiedMessage failedImage = new UnifiedMessage();
+        failedImage.setRole("tool");
+        failedImage.setToolCallId("call_2");
+        failedImage.setToolResultError(true);
+        failedImage.setParts(List.of(textPart("screenshot of the error"), image));
+
+        UnifiedMessage userMsg = new UnifiedMessage();
+        userMsg.setRole("user");
+        userMsg.setParts(List.of(textPart("查天气")));
+
+        StepVerifier.create(providerClient.chat(buildToolHistoryRequest(false, List.of(userMsg, assistantMsg, failedText, failedImage))))
+                .assertNext(response -> assertEquals("resp_tool_error_001", response.getId()))
+                .verifyComplete();
+
+        // function_call_output 没有 is_error 字段：纯文本结果前置说明，带图片的结果在 content 数组最前面加说明
+        JsonNode input = objectMapper.readTree(requestBody.get()).get("input");
+        assertEquals(5, input.size());
+        JsonNode textOutput = input.get(3);
+        assertEquals("function_call_output", textOutput.get("type").asText());
+        assertEquals("[Tool execution failed]\nservice unavailable", textOutput.get("output").asText());
+        JsonNode imageOutput = input.get(4);
+        assertEquals("function_call_output", imageOutput.get("type").asText());
+        assertEquals("input_text", imageOutput.at("/output/0/type").asText());
+        assertEquals("[Tool execution failed]", imageOutput.at("/output/0/text").asText());
+        assertEquals("screenshot of the error", imageOutput.at("/output/1/text").asText());
+        assertEquals("input_image", imageOutput.at("/output/2/type").asText());
+    }
+
+    @Test
     void chat_withOpaqueToolHistory_reusesMappedToolCallId() throws Exception {
         startServer(exchange -> {
             captureRequest(exchange);

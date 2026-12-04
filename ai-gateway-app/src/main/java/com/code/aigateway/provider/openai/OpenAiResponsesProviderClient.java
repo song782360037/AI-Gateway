@@ -299,7 +299,22 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                     output.put("call_id", "openai-responses".equals(request.getRequestProtocol()) ? msg.getToolCallId()
                             : mapToolCallIdForResponses(msg.getToolCallId(), toolCallIdMappings));
                     boolean hasMedia = msg.getParts() != null && msg.getParts().stream().anyMatch(p -> "image".equals(p.getType()));
-                    output.put("output", hasMedia ? buildMessageInputItem("user", msg).get("content") : extractTextContent(msg));
+                    boolean toolError = Boolean.TRUE.equals(msg.getToolResultError());
+                    Object result;
+                    if (!hasMedia) {
+                        // function_call_output 没有 is_error 字段，以文本说明保留错误语义
+                        String text = extractTextContent(msg);
+                        result = toolError ? OpenAiProviderClient.withToolResultErrorNote(text) : text;
+                    } else {
+                        result = buildMessageInputItem("user", msg).get("content");
+                        if (toolError && result instanceof List<?> parts) {
+                            List<Object> withNote = new ArrayList<>();
+                            withNote.add(Map.of("type", "input_text", "text", OpenAiProviderClient.TOOL_RESULT_ERROR_NOTE));
+                            withNote.addAll(parts);
+                            result = withNote;
+                        }
+                    }
+                    output.put("output", result);
                     input.add(output);
                 }
                 default -> log.warn("[OpenAI Responses] 忽略不支持的角色: {}", msg.getRole());

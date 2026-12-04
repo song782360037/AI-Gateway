@@ -68,6 +68,19 @@ class DefaultCapabilityCheckerTest {
     }
 
     @Test
+    void validate_toolResultError_passesThroughToAllUpstreams() {
+        // Anthropic is_error 的 tool_result 由 OpenAI 两个上游以文本说明保留语义，不在预检拦截
+        UnifiedMessage toolMessage = new UnifiedMessage();
+        toolMessage.setRole("tool");
+        toolMessage.setToolResultError(true);
+        UnifiedRequest request = new UnifiedRequest();
+        request.setMessages(List.of(toolMessage));
+
+        assertDoesNotThrow(() -> capabilityChecker.validate(request, openAiRoute()));
+        assertDoesNotThrow(() -> capabilityChecker.validate(request, openAiResponsesRoute()));
+    }
+
+    @Test
     void validate_plainTextRequest_doesNotThrow() {
         UnifiedPart textPart = new UnifiedPart();
         textPart.setType("text");

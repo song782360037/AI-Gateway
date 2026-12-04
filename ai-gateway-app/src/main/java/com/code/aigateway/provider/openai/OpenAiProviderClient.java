@@ -440,7 +440,8 @@ public class OpenAiProviderClient extends AbstractProviderClient {
      * 构建 tool 消息的文本内容；图片不能放在 OpenAI Chat 的 tool 消息里，按 tool_call_id 暂存待挪移。
      */
     private String buildToolContent(UnifiedMessage msg, Map<String, List<UnifiedPart>> toolImages) {
-        StringBuilder text = new StringBuilder();
+        // OpenAI Chat 的 tool 消息没有 is_error 字段，以文本说明保留错误语义
+        StringBuilder text = new StringBuilder(Boolean.TRUE.equals(msg.getToolResultError()) ? TOOL_RESULT_ERROR_NOTE : "");
         List<UnifiedPart> images = new ArrayList<>();
         if (msg.getParts() != null) {
             for (UnifiedPart part : msg.getParts()) {
@@ -539,6 +540,14 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     /** 被中断、没有结果回传的工具调用所使用的占位结果文本。 */
     private static final String INTERRUPTED_TOOL_RESULT =
             "Tool execution was interrupted before a result was produced.";
+
+    /** Anthropic is_error 的 tool_result 在 OpenAI 协议中没有对应字段，以该文本说明保留其语义。 */
+    static final String TOOL_RESULT_ERROR_NOTE = "[Tool execution failed]";
+
+    /** 为纯文本的工具结果加上错误说明；供 Responses 上游的 function_call_output 复用。 */
+    static String withToolResultErrorNote(String text) {
+        return text == null || text.isEmpty() ? TOOL_RESULT_ERROR_NOTE : TOOL_RESULT_ERROR_NOTE + "\n" + text;
+    }
 
     /**
      * 修复 tool_calls / tool 消息配对，避免上游因不完整的工具序列返回 400。

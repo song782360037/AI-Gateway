@@ -69,10 +69,7 @@ public class DefaultCapabilityChecker implements CapabilityChecker {
                     && message.getToolCalls().stream().anyMatch(call -> call.getThoughtSignature() != null)) {
                 throw unsupported("contents", "Signed Gemini tool calls require a Gemini upstream");
             }
-            if (Boolean.TRUE.equals(message.getToolResultError())
-                    && provider != ProviderType.ANTHROPIC && provider != ProviderType.GEMINI) {
-                throw unsupported("messages", "This upstream cannot preserve the tool result error flag");
-            }
+            // Anthropic is_error 的 tool_result 由 OpenAI 两个上游以文本说明保留语义，其余上游原生支持
             if (message.getParts() == null) {
                 continue;
             }
