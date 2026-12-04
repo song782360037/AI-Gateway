@@ -297,7 +297,7 @@ class OpenAiResponsesProtocolAdapterTest {
         }
 
         @Test
-        @DisplayName("Responses 专属 content 保留原始结构")
+        @DisplayName("Responses 专属 content 保留原始结构（如仅含上游 file_id 的 input_file）")
         void parse_unsupportedContentType_fallback() {
             Map<String, Object> request = Map.of(
                     "model", "gpt-4o",
@@ -306,7 +306,7 @@ class OpenAiResponsesProtocolAdapterTest {
                                     "type", "message",
                                     "role", "user",
                                     "content", List.of(
-                                            Map.of("type", "input_file", "file_data", "dGVzdA==")
+                                            Map.of("type", "input_file", "file_id", "file-abc123")
                                     )
                             )
                     )
@@ -317,7 +317,34 @@ class OpenAiResponsesProtocolAdapterTest {
             assertThat(result.getMessages()).hasSize(1);
             assertThat(result.getMessages().getFirst().getParts().getFirst().getType()).isEqualTo("responses_native");
             assertThat(result.getMessages().getFirst().getParts().getFirst().getAttributes())
-                    .containsEntry("responses_native", Map.of("type", "input_file", "file_data", "dGVzdA=="));
+                    .containsEntry("responses_native", Map.of("type", "input_file", "file_id", "file-abc123"));
+        }
+
+        @Test
+        @DisplayName("带 file_data 的 input_file 解析为统一 file part 以支持跨协议传递")
+        void parse_inputFileWithData_mapsToUnifiedFile() {
+            Map<String, Object> request = Map.of(
+                    "model", "gpt-4o",
+                    "input", List.of(
+                            Map.of(
+                                    "type", "message",
+                                    "role", "user",
+                                    "content", List.of(
+                                            Map.of("type", "input_file", "filename", "doc.pdf",
+                                                    "file_data", "data:application/pdf;base64,dGVzdA==")
+                                    )
+                            )
+                    )
+            );
+
+            UnifiedRequest result = adapter.parse(request);
+
+            assertThat(result.getMessages()).hasSize(1);
+            UnifiedPart part = result.getMessages().getFirst().getParts().getFirst();
+            assertThat(part.getType()).isEqualTo(UnifiedPart.TYPE_FILE);
+            assertThat(part.getFileName()).isEqualTo("doc.pdf");
+            assertThat(part.getFileMimeType()).isEqualTo("application/pdf");
+            assertThat(part.getBase64Data()).isEqualTo("dGVzdA==");
         }
     }
 

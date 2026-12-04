@@ -33,6 +33,9 @@ public enum ErrorCode {
     /** 提供商速率限制 */
     PROVIDER_RATE_LIMIT,
 
+    /** 提供商服务过载（如 Anthropic 529 overloaded_error），可重试/Failover */
+    PROVIDER_OVERLOADED,
+
     /** API Key 限流（网关层面） */
     RATE_LIMITED,
 

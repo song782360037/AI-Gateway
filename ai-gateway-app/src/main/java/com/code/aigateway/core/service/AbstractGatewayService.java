@@ -1,12 +1,16 @@
 package com.code.aigateway.core.service;
 
+import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.GatewayMetadataKeys;
 import com.code.aigateway.core.capability.CapabilityChecker;
 import com.code.aigateway.core.capability.ProtocolTransformAnalyzer;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.core.protocol.ProtocolAdapter;
+import com.code.aigateway.core.ratelimit.RateLimitService;
 import com.code.aigateway.core.resilience.FailoverStrategy;
+import com.code.aigateway.core.resilience.RuntimeMetricsTracker;
 import com.code.aigateway.core.router.ModelRouter;
+import com.code.aigateway.core.router.PromptCacheAffinityRouter;
 import com.code.aigateway.core.router.RoutePlan;
 import com.code.aigateway.core.router.RouteResult;
 import com.code.aigateway.core.trace.TraceDetails;
@@ -18,6 +22,8 @@ import com.code.aigateway.provider.ProviderClientFactory;
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedResponse;
+import com.code.aigateway.sdk.model.UnifiedUsage;
+import org.springframework.beans.factory.annotation.Autowired;
 import reactor.core.publisher.Mono;
 
 import java.util.HashMap;
@@ -36,6 +42,18 @@ public abstract class AbstractGatewayService {
     protected final RequestStatsCollector requestStatsCollector;
     protected final FailoverStrategy failoverStrategy;
     protected final ActiveRequestTracker activeRequestTracker;
+
+    @Autowired(required = false)
+    protected PromptCacheAffinityRouter promptCacheAffinityRouter;
+
+    @Autowired(required = false)
+    protected RuntimeMetricsTracker runtimeMetricsTracker;
+
+    @Autowired(required = false)
+    protected RateLimitService rateLimitService;
+
+    @Autowired(required = false)
+    protected GatewayProperties gatewayProperties;
 
     protected AbstractGatewayService(ModelRouter modelRouter, CapabilityChecker capabilityChecker, ProviderClientFactory providerClientFactory, RequestStatsCollector requestStatsCollector, FailoverStrategy failoverStrategy, ActiveRequestTracker activeRequestTracker) {
         this.modelRouter = modelRouter;
@@ -78,9 +96,14 @@ public abstract class AbstractGatewayService {
                                     && "openai".equals(response.getProvider())))
                             ? response.getNativePayload() : adapter.encodeResponse(response);
                     requestStatsCollector.collectSuccess(context, response.getUsage());
+                    long latencyMs = context != null ? context.elapsedMs() : 0L;
+                    recordSuccessFeedback(unifiedRequest, context, response.getUsage(), latencyMs);
                     return encoded;
                 })
-                .doOnError(ex -> requestStatsCollector.collectError(context, ex));
+                .doOnError(ex -> {
+                    requestStatsCollector.collectError(context, ex);
+                    recordFailureFeedback(context, ex);
+                });
     }
 
     /**
@@ -104,6 +127,12 @@ public abstract class AbstractGatewayService {
     protected List<RouteResult> resolveCandidates(UnifiedRequest unifiedRequest, RequestStatsContext context) {
         if (context != null) {
             context.setTerminalStage("ROUTING");
+            if (unifiedRequest != null) {
+                if (unifiedRequest.getInternalContext() == null) {
+                    unifiedRequest.setInternalContext(new HashMap<>());
+                }
+                unifiedRequest.getInternalContext().put(GatewayMetadataKeys.STATS_CONTEXT, context);
+            }
         }
         RoutePlan routePlan;
         try {
@@ -304,6 +333,70 @@ public abstract class AbstractGatewayService {
             case RANDOM -> "Weighted random selection";
             case FALLBACK -> "Fallback by sort order";
         };
+    }
+
+    /** 成功回调：续期 Prompt Cache 亲和绑定、更新实时 EWMA 评分指标、记账 TPM 用量 */
+    protected void recordSuccessFeedback(UnifiedRequest request, RequestStatsContext context,
+                                         UnifiedUsage usage, long latencyMs) {
+        if (context == null) {
+            return;
+        }
+        String providerCode = context.getFinalProviderCode();
+        String targetModel = context.getFinalTargetModel();
+        if (promptCacheAffinityRouter != null && providerCode != null && request != null) {
+            Object rawKey = request.getInternalContext() != null
+                    ? request.getInternalContext().get(GatewayMetadataKeys.PROMPT_CACHE_AFFINITY_KEY)
+                    : null;
+            String affinityKey = rawKey instanceof String s ? s : promptCacheAffinityRouter.resolveAffinityKey(request);
+            if (affinityKey != null) {
+                promptCacheAffinityRouter.recordBinding(affinityKey, providerCode, context.getProviderKeyId());
+            }
+        }
+        if (runtimeMetricsTracker != null && providerCode != null && targetModel != null) {
+            runtimeMetricsTracker.recordSuccess(providerCode, targetModel, latencyMs);
+        }
+        recordTpmIfEnabled(context, usage);
+    }
+
+    /** 失败回调：仅将上游健康故障计入实时 EWMA 可靠性，排除客户端参数/鉴权/限流错误 */
+    protected void recordFailureFeedback(RequestStatsContext context, Throwable ex) {
+        if (runtimeMetricsTracker == null || context == null) {
+            return;
+        }
+        if (ex instanceof GatewayException gex) {
+            ErrorCode code = gex.getErrorCode();
+            if (code == ErrorCode.INVALID_REQUEST
+                    || code == ErrorCode.AUTH_FAILED
+                    || code == ErrorCode.MODEL_NOT_FOUND
+                    || code == ErrorCode.CAPABILITY_NOT_SUPPORTED
+                    || code == ErrorCode.RATE_LIMITED
+                    || code == ErrorCode.CONTEXT_LENGTH_EXCEEDED
+                    || code == ErrorCode.PROVIDER_BAD_REQUEST
+                    || code == ErrorCode.PROVIDER_RESOURCE_NOT_FOUND) {
+                return;
+            }
+        }
+        if (context.getFinalProviderCode() != null && context.getFinalTargetModel() != null) {
+            runtimeMetricsTracker.recordFailure(context.getFinalProviderCode(), context.getFinalTargetModel());
+        }
+    }
+
+    protected void recordTpmIfEnabled(RequestStatsContext context, UnifiedUsage usage) {
+        if (rateLimitService == null || context == null || context.getApiKeyHash() == null || usage == null) {
+            return;
+        }
+        long defaultTpm = gatewayProperties != null && gatewayProperties.getRateLimit() != null
+                ? gatewayProperties.getRateLimit().getDefaultTpm() : 0L;
+        if (defaultTpm <= 0) {
+            return;
+        }
+        long tokens = usage.getTotalTokens() != null && usage.getTotalTokens() > 0
+                ? usage.getTotalTokens()
+                : (usage.getInputTokens() != null ? usage.getInputTokens() : 0L)
+                  + (usage.getOutputTokens() != null ? usage.getOutputTokens() : 0L);
+        if (tokens > 0) {
+            rateLimitService.recordTpmUsage(context.getApiKeyHash(), tokens);
+        }
     }
 
     protected static UnifiedRequest.ProviderExecutionContext buildExecutionContext(RouteResult routeResult, String correlationId) {

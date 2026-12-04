@@ -148,6 +148,33 @@ class OpenAiChatRequestParser {
             }
             return part;
         }
+        if ("file".equals(type) && map.get("file") instanceof Map<?, ?> fileMap) {
+            UnifiedPart part = new UnifiedPart();
+            part.setType(UnifiedPart.TYPE_FILE);
+            if (fileMap.get("filename") instanceof String fn) part.setFileName(fn);
+            if (fileMap.get("file_id") instanceof String fid) part.setFileUri(fid);
+            if (fileMap.get("file_data") instanceof String fileData) {
+                UnifiedPart parsed = ProtocolUtils.parseDataUri(fileData);
+                if (parsed.getBase64Data() != null) {
+                    part.setBase64Data(parsed.getBase64Data());
+                    part.setFileMimeType(parsed.getMimeType());
+                    part.setMimeType(parsed.getMimeType());
+                } else {
+                    part.setBase64Data(fileData);
+                }
+            }
+            return part;
+        }
+        if ("input_audio".equals(type) && map.get("input_audio") instanceof Map<?, ?> audioMap) {
+            UnifiedPart part = new UnifiedPart();
+            part.setType(UnifiedPart.TYPE_FILE);
+            String format = audioMap.get("format") instanceof String f && !f.isBlank() ? f : "wav";
+            String mime = "audio/" + format;
+            part.setFileMimeType(mime);
+            part.setMimeType(mime);
+            if (audioMap.get("data") instanceof String data) part.setBase64Data(data);
+            return part;
+        }
         return ProtocolUtils.textPart("");
     }
 
@@ -230,6 +257,9 @@ class OpenAiChatRequestParser {
 
     private UnifiedToolChoice normalizeToolChoice(UnifiedToolChoice choice, List<UnifiedTool> tools) {
         if (choice == null || !"specific".equals(choice.getType())) return choice;
+        if (choice.getToolName() == null || choice.getToolName().isBlank()) {
+            throw new ProtocolException(ErrorCode.INVALID_REQUEST, "tool_choice.function.name is required", "tool_choice.function.name");
+        }
         if (tools == null || tools.isEmpty()) {
             throw new ProtocolException(ErrorCode.INVALID_REQUEST, "tool_choice requires non-empty tools", "tool_choice");
         }
@@ -333,6 +363,7 @@ class OpenAiChatRequestParser {
         if ("json_schema".equals(type) && m.get("json_schema") instanceof Map<?, ?> schema) {
             Map<String, Object> s = (Map<String, Object>) schema;
             format.setName((String) s.get("name"));
+            format.setDescription((String) s.get("description"));
             format.setStrict((Boolean) s.get("strict"));
             format.setSchema((Map<String, Object>) s.get("schema"));
         }

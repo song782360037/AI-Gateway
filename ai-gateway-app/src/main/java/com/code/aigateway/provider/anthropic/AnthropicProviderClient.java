@@ -104,8 +104,15 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             builder.defaultHeader("X-Correlation-Id", correlationId);
         }
         String beta = inboundHeader(request, "anthropic-beta");
-        if (beta != null) {
-            builder.defaultHeader("anthropic-beta", beta);
+        // simplified 兼容模式面向第三方 Anthropic 兼容中转，不透传 anthropic-beta 防止未知特性头触发 400
+        if (beta != null && !isSimplifiedThinkingMode(request)) {
+            String sanitizedBeta = java.util.Arrays.stream(beta.split(","))
+                    .map(String::trim)
+                    .filter(s -> !s.isEmpty())
+                    .collect(java.util.stream.Collectors.joining(","));
+            if (!sanitizedBeta.isEmpty()) {
+                builder.defaultHeader("anthropic-beta", sanitizedBeta);
+            }
         }
         return builder.build();
     }
@@ -126,29 +133,38 @@ public class AnthropicProviderClient extends AbstractProviderClient {
 
     /**
      * 调用上游 Anthropic count_tokens 端点，返回精确的 input token 数。
-     * <p>不计费、不触发推理，仅用于 token 预估。</p>
+     * <p>不计费、不触发推理，仅用于 token 预估；支持多 Key 降级与瞬态重试。</p>
      */
     public Mono<Integer> countTokens(UnifiedRequest request) {
-        ProviderRuntimeConfig config = resolveRuntimeConfig(request);
         Map<String, Object> requestBody = buildCountTokensBody(request);
+        String providerCode = resolveRuntimeConfig(request).providerName();
+        Mono<Integer> call = withKeyDegradedRetry(request, config -> {
+            Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request), request)
+                    .post()
+                    .uri(COUNT_TOKENS_PATH)
+                    .body(BodyInserters.fromValue(requestBody))
+                    .retrieve()
+                    .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
+                    .bodyToMono(JsonNode.class)
+                    .timeout(Duration.ofSeconds(config.timeoutSeconds()));
 
-        return buildWebClient(config, extractCorrelationId(request), request)
-                .post()
-                .uri(COUNT_TOKENS_PATH)
-                .body(BodyInserters.fromValue(requestBody))
-                .retrieve()
-                .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
-                .bodyToMono(JsonNode.class)
-                .timeout(Duration.ofSeconds(config.timeoutSeconds()))
-                .onErrorMap(this::mapTransportError)
-                .transform(mono -> withCircuitBreaker(config.providerName(), request.getModel(), mono))
-                .map(json -> json.path("input_tokens").asInt());
+            if (config.maxRetries() > 0) {
+                responseMono = responseMono.retryWhen(buildRetrySpec(config, getStatsContext(request)));
+            }
+
+            return responseMono
+                    .onErrorMap(this::mapTransportError)
+                    .map(json -> json.path("input_tokens").asInt());
+        });
+        return withCircuitBreaker(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     @Override
     public Mono<UnifiedResponse> chat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, false);
-        return withKeyDegradedRetry(request, config -> {
+        String providerCode = resolveRuntimeConfig(request).providerName();
+        Mono<UnifiedResponse> call = withKeyDegradedRetry(request, config -> {
             Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request), request)
                     .post()
                     .uri(MESSAGES_PATH)
@@ -162,29 +178,33 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                 responseMono = responseMono.retryWhen(buildRetrySpec(config, getStatsContext(request)));
             }
 
-            return withCircuitBreaker(config.providerName(), request.getModel(), responseMono)
+            return responseMono
                     .onErrorMap(this::mapTransportError)
                     .map(this::parseResponse);
         });
+        return withCircuitBreaker(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     @Override
     public Flux<UnifiedStreamEvent> streamChat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, true);
+        String providerCode = resolveRuntimeConfig(request).providerName();
         boolean nativeServerTools = request.anthropicServerToolParam() != null;
         AtomicBoolean firstTokenReceived = new AtomicBoolean(false);
 
-        return withStreamKeyDegradedRetry(request, config -> {
+        Flux<UnifiedStreamEvent> call = withStreamKeyDegradedRetry(request, config -> {
             // 每次 Key 重试使用全新的状态跟踪器，避免残留脏数据
             AnthropicStreamState state = new AnthropicStreamState();
-            Flux<ServerSentEvent<String>> sseFlux = buildWebClient(config, extractCorrelationId(request), request)
-                    .post()
-                    .uri(MESSAGES_PATH)
-                    .body(BodyInserters.fromValue(requestBody))
-                    .retrieve()
-                    .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
-                    .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
-                    .timeout(Duration.ofSeconds(config.timeoutSeconds()));
+            Flux<ServerSentEvent<String>> sseFlux = applyStreamTimeouts(
+                    buildWebClient(config, extractCorrelationId(request), request)
+                            .post()
+                            .uri(MESSAGES_PATH)
+                            .body(BodyInserters.fromValue(requestBody))
+                            .retrieve()
+                            .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
+                            .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {}),
+                    config);
 
             if (config.maxRetries() > 0) {
                 sseFlux = sseFlux
@@ -192,11 +212,13 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                         .retryWhen(buildStreamRetrySpec(config, firstTokenReceived, getStatsContext(request)));
             }
 
-            return withCircuitBreakerFlux(config.providerName(), request.getModel(), sseFlux)
+            return sseFlux
                     .onErrorMap(this::mapTransportError)
                     .concatMap(event -> parseStreamEvent(event, state, nativeServerTools))
                     .doFinally(signal -> state.clear());
         }, firstTokenReceived);
+        return withCircuitBreakerFlux(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     // ==================== 请求构建 ====================
@@ -248,9 +270,25 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         }
         body.put("max_tokens", maxTokens);
 
-        // system prompt 单独传入
+        // system prompt 单独传入；同时吸收对话开头的前导 developer/system 文本消息（现代 OpenAI SDK 常用 developer 角色）
+        StringBuilder systemBuilder = new StringBuilder();
         if (request.getSystemPrompt() != null && !request.getSystemPrompt().isBlank()) {
-            body.put("system", request.getSystemPrompt());
+            systemBuilder.append(request.getSystemPrompt());
+        }
+        if (request.getMessages() != null) {
+            for (UnifiedMessage msg : request.getMessages()) {
+                if (!"developer".equals(msg.getRole()) && !"system".equals(msg.getRole())) {
+                    break;
+                }
+                String text = extractTextContent(msg);
+                if (text != null && !text.isBlank()) {
+                    if (!systemBuilder.isEmpty()) systemBuilder.append("\n\n");
+                    systemBuilder.append(text);
+                }
+            }
+        }
+        if (!systemBuilder.isEmpty()) {
+            body.put("system", systemBuilder.toString());
         }
 
         // 转换消息列表（角色映射 + 连续 tool_result 合并）
@@ -258,9 +296,11 @@ public class AnthropicProviderClient extends AbstractProviderClient {
 
         // 生成配置
         // 根据 thinkingCompatMode 决定是否使用简化模式：
-        // 第三方 Anthropic 兼容 API（如 MiMo）不支持 budget_tokens、summary、output_config 等扩展字段，
+        // 第三方 Anthropic 兼容 API（如 MiMo）不支持 budget_tokens、output_config 等扩展字段，
         // 收到不认识的字段会返回 400 Param Incorrect
         boolean simplified = isSimplifiedThinkingMode(request);
+        boolean thinkingEnabled = false;
+        Integer thinkingBudget = null;
         if (request.getGenerationConfig() != null) {
             if (request.getGenerationConfig().getTemperature() != null) {
                 body.put("temperature", request.getGenerationConfig().getTemperature());
@@ -279,6 +319,28 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                         request.getGenerationConfig().getReasoning(), simplified);
                 if (thinking != null && !thinking.isEmpty()) {
                     body.put("thinking", thinking);
+                    thinkingEnabled = !"disabled".equals(thinking.get("type"));
+                    if (thinking.get("budget_tokens") instanceof Number n) {
+                        thinkingBudget = n.intValue();
+                    }
+                }
+            }
+        }
+        // Anthropic 强约束：开启 thinking 时 max_tokens 必须严格大于 budget_tokens，
+        // 且跨协议传来的 temperature(!=1) / top_k / 低值 top_p 会触发 400
+        if (thinkingEnabled) {
+            if (thinkingBudget != null && maxTokens <= thinkingBudget) {
+                body.put("max_tokens", thinkingBudget + DEFAULT_MAX_TOKENS);
+            }
+            if (!"anthropic".equals(request.getRequestProtocol())) {
+                Object temp = body.get("temperature");
+                if (temp instanceof Number n && Math.abs(n.doubleValue() - 1.0) > 1e-6) {
+                    body.remove("temperature");
+                }
+                body.remove("top_k");
+                Object topP = body.get("top_p");
+                if (topP instanceof Number n && n.doubleValue() < 0.95) {
+                    body.remove("top_p");
                 }
             }
         }
@@ -288,25 +350,34 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         if (!toolsDisabled && request.getTools() != null && !request.getTools().isEmpty()) {
             body.put("tools", buildTools(request.getTools()));
         }
+        Boolean disableParallelFromGen = request.getGenerationConfig() != null
+                && Boolean.FALSE.equals(request.getGenerationConfig().getParallelToolCalls())
+                ? Boolean.TRUE : null;
         if (request.getToolChoice() != null) {
-            Object toolChoice = buildToolChoice(request.getToolChoice());
+            Object toolChoice = buildToolChoice(request.getToolChoice(), disableParallelFromGen);
             if (toolChoice != null) {
                 body.put("tool_choice", toolChoice);
             }
+        } else if (Boolean.TRUE.equals(disableParallelFromGen) && !toolsDisabled
+                && request.getTools() != null && !request.getTools().isEmpty()) {
+            // 跨协议 OpenAI parallel_tool_calls=false 且未显式传 tool_choice 时，自动构造 auto + disable_parallel_tool_use
+            Map<String, Object> autoNoParallel = new LinkedHashMap<>();
+            autoNoParallel.put("type", "auto");
+            autoNoParallel.put("disable_parallel_tool_use", true);
+            body.put("tool_choice", autoNoParallel);
         }
 
-        // output_config：format（结构化输出）+ effort（推理强度，位于请求顶层而非 thinking 内部）
+        // output_config：format（Anthropic 官方扁平 JSON Schema 结构）+ effort（推理强度，位于请求顶层而非 thinking 内部）
         Map<String, Object> outputConfig = new LinkedHashMap<>();
         if (request.getResponseFormat() != null && "json_schema".equals(request.getResponseFormat().getType())) {
             Map<String, Object> formatInner = new LinkedHashMap<>();
             formatInner.put("type", "json_schema");
-            Map<String, Object> jsonSchema = new LinkedHashMap<>();
-            jsonSchema.put("name", request.getResponseFormat().getName());
-            if (request.getResponseFormat().getStrict() != null) {
-                jsonSchema.put("strict", request.getResponseFormat().getStrict());
+            if (request.getResponseFormat().getSchema() != null) {
+                formatInner.put("schema", ToolSchemaSanitizer.sanitize(
+                        request.getResponseFormat().getSchema(),
+                        ToolSchemaSanitizer.Target.ANTHROPIC,
+                        Boolean.TRUE.equals(request.getResponseFormat().getStrict())));
             }
-            jsonSchema.put("schema", request.getResponseFormat().getSchema());
-            formatInner.put("json_schema", jsonSchema);
             outputConfig.put("format", formatInner);
         }
         if (request.getGenerationConfig() != null) {
@@ -369,19 +440,28 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         boolean simplifiedThinking = isSimplifiedThinkingMode(request);
 
         List<Map<String, Object>> messages = new ArrayList<>();
+        boolean seenConversation = false;
         for (UnifiedMessage msg : request.getMessages()) {
+            if (!seenConversation && ("developer".equals(msg.getRole()) || "system".equals(msg.getRole()))) {
+                // 前导 developer/system 已吸收进顶层 system 字段
+                continue;
+            }
+            seenConversation = true;
             switch (msg.getRole()) {
                 case "user" -> appendMessage(messages, buildUserMessage(msg));
+                case "system", "developer" -> appendMessage(messages, buildUserMessage(msg));
                 case "assistant" -> appendMessage(messages, buildAssistantMessage(msg, simplifiedThinking));
                 case "tool" -> {
-                    // tool → user + tool_result content block
+                    // tool → user + tool_result content block（使用可变列表避免后续 repairToolPairing 合并时抛 UnsupportedOperationException）
                     Map<String, Object> toolResult = new LinkedHashMap<>();
                     toolResult.put("type", "tool_result");
                     toolResult.put("tool_use_id", msg.getToolCallId() != null ? msg.getToolCallId() : "");
                     toolResult.put("content", buildUserMessage(msg).get("content"));
                     if (msg.getToolResultError() != null) toolResult.put("is_error", msg.getToolResultError());
 
-                    appendMessage(messages, Map.of("role", "user", "content", List.of(toolResult)));
+                    List<Object> toolBlocks = new ArrayList<>();
+                    toolBlocks.add(toolResult);
+                    appendMessage(messages, new LinkedHashMap<>(Map.of("role", "user", "content", toolBlocks)));
                 }
                 default -> log.warn("[Anthropic] 忽略不支持的角色: {}", msg.getRole());
             }
@@ -466,12 +546,25 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             results.add(result);
         }
         openToolIds.clear();
-        if (!messages.isEmpty() && "user".equals(messages.getLast().get("role"))
-                && messages.getLast().get("content") instanceof List<?> existing) {
-            ((List<Object>) existing).addAll(results);
-            return true;
+        // Anthropic 要求 user 消息中所有 tool_result 块必须位于 text/image 等普通内容块之前
+        if (!messages.isEmpty() && "user".equals(messages.getLast().get("role"))) {
+            List<Object> existing = new ArrayList<>();
+            appendContent(existing, messages.getLast().get("content"));
+            List<Object> merged = new ArrayList<>(existing.size() + results.size());
+            int insertIdx = 0;
+            while (insertIdx < existing.size()
+                    && existing.get(insertIdx) instanceof Map<?, ?> m
+                    && "tool_result".equals(m.get("type"))) {
+                merged.add(existing.get(insertIdx++));
+            }
+            merged.addAll(results);
+            while (insertIdx < existing.size()) {
+                merged.add(existing.get(insertIdx++));
+            }
+            messages.set(messages.size() - 1, Map.of("role", "user", "content", merged));
+        } else {
+            messages.add(new LinkedHashMap<>(Map.of("role", "user", "content", results)));
         }
-        messages.add(Map.of("role", "user", "content", results));
         return true;
     }
 
@@ -519,6 +612,11 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                 }
             } else if ("image".equals(part.getType())) {
                 content.add(buildAnthropicImageBlock(part));
+            } else if (UnifiedPart.TYPE_FILE.equals(part.getType())) {
+                Map<String, Object> docBlock = buildAnthropicDocumentBlock(part);
+                if (docBlock != null) {
+                    content.add(docBlock);
+                }
             }
         }
 
@@ -528,6 +626,31 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             return Map.of("role", "user", "content", map.get("text"));
         }
         return Map.of("role", "user", "content", content);
+    }
+
+    /** 构建 Anthropic document 内容块（PDF/纯文本文件跨协议传递） */
+    private Map<String, Object> buildAnthropicDocumentBlock(UnifiedPart part) {
+        Map<String, Object> source = new LinkedHashMap<>();
+        String mime = part.getFileMimeType() != null ? part.getFileMimeType()
+                : (part.getMimeType() != null ? part.getMimeType() : "application/pdf");
+        if (part.getBase64Data() != null && !part.getBase64Data().isBlank()) {
+            source.put("type", "base64");
+            source.put("media_type", mime);
+            source.put("data", part.getBase64Data());
+        } else if (part.getFileUri() != null && !part.getFileUri().isBlank()) {
+            source.put("type", "url");
+            source.put("url", part.getFileUri());
+        } else {
+            return null;
+        }
+        Map<String, Object> block = new LinkedHashMap<>();
+        block.put("type", "document");
+        block.put("source", source);
+        if (part.getFileName() != null && !part.getFileName().isBlank()) {
+            block.put("title", part.getFileName());
+        }
+        attachCacheControl(block, part);
+        return block;
     }
 
     /**
@@ -750,8 +873,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             return Map.of("role", "assistant", "content", List.of());
         }
         if (content.size() == 1 && content.getFirst() instanceof Map<?, ?> map
-                && "text".equals(map.get("type"))) {
-            // 纯文本消息用字符串简化
+                && "text".equals(map.get("type")) && !map.containsKey("cache_control")) {
+            // 纯文本且无 cache_control 时用字符串简化
             return Map.of("role", "assistant", "content", map.get("text"));
         }
         return Map.of("role", "assistant", "content", content);
@@ -786,7 +909,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                 toolDef.put("description", tool.getDescription());
             }
             if (tool.getInputSchema() != null) {
-                toolDef.put("input_schema", ToolSchemaSanitizer.sanitize(tool.getInputSchema(), ToolSchemaSanitizer.Target.ANTHROPIC));
+                toolDef.put("input_schema", ToolSchemaSanitizer.sanitize(
+                        tool.getInputSchema(), ToolSchemaSanitizer.Target.ANTHROPIC, Boolean.TRUE.equals(tool.getStrict())));
             }
             if (tool.getStrict() != null) {
                 toolDef.put("strict", tool.getStrict());
@@ -808,24 +932,26 @@ public class AnthropicProviderClient extends AbstractProviderClient {
      * auto → {"type":"auto"}, required → {"type":"any"}, specific → {"type":"tool","name":...}
      * </p>
      */
-    private Object buildToolChoice(UnifiedToolChoice choice) {
+    private Object buildToolChoice(UnifiedToolChoice choice, Boolean fallbackDisableParallel) {
         if (choice.getType() == null) {
             return null;
         }
+        Boolean disableParallel = choice.getDisableParallelToolUse() != null
+                ? choice.getDisableParallelToolUse() : fallbackDisableParallel;
         return switch (choice.getType()) {
             case "auto" -> {
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("type", "auto");
-                if (choice.getDisableParallelToolUse() != null) {
-                    result.put("disable_parallel_tool_use", choice.getDisableParallelToolUse());
+                if (disableParallel != null) {
+                    result.put("disable_parallel_tool_use", disableParallel);
                 }
                 yield result;
             }
             case "required" -> {
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("type", "any");
-                if (choice.getDisableParallelToolUse() != null) {
-                    result.put("disable_parallel_tool_use", choice.getDisableParallelToolUse());
+                if (disableParallel != null) {
+                    result.put("disable_parallel_tool_use", disableParallel);
                 }
                 yield result;
             }
@@ -833,8 +959,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
                 Map<String, Object> result = new LinkedHashMap<>();
                 result.put("type", "tool");
                 result.put("name", choice.getToolName());
-                if (choice.getDisableParallelToolUse() != null) {
-                    result.put("disable_parallel_tool_use", choice.getDisableParallelToolUse());
+                if (disableParallel != null) {
+                    result.put("disable_parallel_tool_use", disableParallel);
                 }
                 yield result;
             }
@@ -1009,6 +1135,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         usage.setOutputTokens(state.outputTokens != null ? state.outputTokens : 0);
         usage.setCachedInputTokens(state.cachedInputTokens);
         usage.setCacheCreationInputTokens(state.cacheCreationInputTokens);
+        usage.setCacheCreation5mInputTokens(state.cacheCreation5mInputTokens);
+        usage.setCacheCreation1hInputTokens(state.cacheCreation1hInputTokens);
         usage.setRawInputTokens(state.rawInputTokens);
         if (state.totalTokens != null) {
             usage.setTotalTokens(state.totalTokens);
@@ -1149,6 +1277,8 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         usage.setOutputTokens(state.outputTokens);
         usage.setCachedInputTokens(state.cachedInputTokens);
         usage.setCacheCreationInputTokens(state.cacheCreationInputTokens);
+        usage.setCacheCreation5mInputTokens(state.cacheCreation5mInputTokens);
+        usage.setCacheCreation1hInputTokens(state.cacheCreation1hInputTokens);
         usage.setRawInputTokens(state.rawInputTokens);
         if (state.totalTokens != null) {
             usage.setTotalTokens(state.totalTokens);
@@ -1211,6 +1341,13 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         if (cacheCreationTokens != null) {
             usage.setCacheCreationInputTokens(cacheCreationTokens);
         }
+        JsonNode cacheCreationDetail = usageNode.get("cache_creation");
+        if (cacheCreationDetail != null && cacheCreationDetail.isObject()) {
+            Integer ephemeral5m = readIntField(cacheCreationDetail, "ephemeral_5m_input_tokens");
+            Integer ephemeral1h = readIntField(cacheCreationDetail, "ephemeral_1h_input_tokens");
+            if (ephemeral5m != null) usage.setCacheCreation5mInputTokens(ephemeral5m);
+            if (ephemeral1h != null) usage.setCacheCreation1hInputTokens(ephemeral1h);
+        }
         // 保存原始值供协议编码还原，然后归一化为总量
         usage.setRawInputTokens(usage.getInputTokens());
         normalizeAnthropicInputTokens(usage);
@@ -1218,9 +1355,9 @@ public class AnthropicProviderClient extends AbstractProviderClient {
     }
 
     /**
-     * 合并流式 Anthropic usage，兼容输入 token 可能延迟出现在后续事件的情况。
-     * <p>归一化 inputTokens 以包含缓存部分，统一语义。
-     * 使用 rawInputTokens 作为"已归一化"标志，避免多次调用时重复累加。</p>
+     * 合并流式 Anthropic usage，兼容输入 token 与缓存字段可能在不同事件分批到达的情况。
+     * <p>始终以 {@code state.rawInputTokens} 保存 Anthropic 净输入值，每次重新计算归一化总量
+     * {@code state.inputTokens = rawInputTokens + cacheRead + cacheCreation}，彻底杜绝双重累加。</p>
      */
     private void mergeAnthropicUsage(AnthropicStreamState state, JsonNode usageNode) {
         if (usageNode == null || usageNode.isNull() || usageNode.isMissingNode()) {
@@ -1233,38 +1370,33 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         Integer cacheCreationTokens = readIntField(usageNode, "cache_creation_input_tokens");
 
         if (inputTokens != null) {
-            state.inputTokens = inputTokens;
-            // 新的 input_tokens 到达，重置归一化标志
-            state.rawInputTokens = null;
+            state.rawInputTokens = inputTokens;
         }
         if (outputTokens != null) {
             state.outputTokens = outputTokens;
         }
-        // 缓存字段变更时也需要重新归一化
-        boolean cacheChanged = false;
         if (cacheReadTokens != null) {
-            cacheChanged = cacheChanged || !cacheReadTokens.equals(state.cachedInputTokens);
             state.cachedInputTokens = cacheReadTokens;
         }
         if (cacheCreationTokens != null) {
-            cacheChanged = cacheChanged || !cacheCreationTokens.equals(state.cacheCreationInputTokens);
             state.cacheCreationInputTokens = cacheCreationTokens;
         }
-        // 归一化：rawInputTokens 未设置（首次/新inputTokens）或缓存字段发生变化时累加
-        int cachedTotal = nullToZero(state.cachedInputTokens) + nullToZero(state.cacheCreationInputTokens);
-        boolean needNormalize = state.inputTokens != null && cachedTotal > 0
-                && (state.rawInputTokens == null || cacheChanged);
-        if (needNormalize) {
-            state.rawInputTokens = state.inputTokens;
-            state.inputTokens += cachedTotal;
-        } else if (state.inputTokens != null && state.rawInputTokens == null) {
-            // 无缓存时 rawInputTokens 等于 inputTokens，保证字段始终可用
-            state.rawInputTokens = state.inputTokens;
+        JsonNode cacheCreationDetail = usageNode.get("cache_creation");
+        if (cacheCreationDetail != null && cacheCreationDetail.isObject()) {
+            Integer ephemeral5m = readIntField(cacheCreationDetail, "ephemeral_5m_input_tokens");
+            Integer ephemeral1h = readIntField(cacheCreationDetail, "ephemeral_1h_input_tokens");
+            if (ephemeral5m != null) state.cacheCreation5mInputTokens = ephemeral5m;
+            if (ephemeral1h != null) state.cacheCreation1hInputTokens = ephemeral1h;
         }
-        if (totalTokens != null) {
-            state.totalTokens = needNormalize ? totalTokens + cachedTotal : totalTokens;
-        } else if (state.inputTokens != null && state.outputTokens != null) {
+
+        int cachedTotal = nullToZero(state.cachedInputTokens) + nullToZero(state.cacheCreationInputTokens);
+        if (state.rawInputTokens != null) {
+            state.inputTokens = state.rawInputTokens + cachedTotal;
+        }
+        if (state.inputTokens != null && state.outputTokens != null) {
             state.totalTokens = state.inputTokens + state.outputTokens;
+        } else if (totalTokens != null) {
+            state.totalTokens = totalTokens + cachedTotal;
         }
     }
 

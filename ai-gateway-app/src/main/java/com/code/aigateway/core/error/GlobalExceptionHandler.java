@@ -10,7 +10,9 @@ import com.code.aigateway.core.stats.RequestStatsContext;
 import jakarta.validation.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.support.WebExchangeBindException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -62,8 +64,12 @@ public class GlobalExceptionHandler {
             return Mono.empty();
         }
         ProtocolAdapter adapter = resolveAdapter(exchange);
-        HttpStatus status = mapStatus(ex.getErrorCode());
-        return Mono.just(ResponseEntity.status(status)
+        HttpStatusCode status = mapStatus(ex.getErrorCode(), adapter.getProtocolType());
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(status);
+        if (ex.getRetryAfterSeconds() != null && ex.getRetryAfterSeconds() > 0) {
+            builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()));
+        }
+        return Mono.just(builder
                 .body(adapter.buildError(
                         ex.getMessage(),
                         adapter.mapErrorType(ex.getErrorCode()),
@@ -179,16 +185,19 @@ public class GlobalExceptionHandler {
         }
     }
 
-    private HttpStatus mapStatus(ErrorCode errorCode) {
+    private HttpStatusCode mapStatus(ErrorCode errorCode, com.code.aigateway.sdk.model.ProtocolType protocol) {
         return switch (errorCode) {
-            case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED, CONTEXT_LENGTH_EXCEEDED -> HttpStatus.BAD_REQUEST;
+            case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED,
+                 CONTEXT_LENGTH_EXCEEDED, PROVIDER_BAD_REQUEST -> HttpStatus.BAD_REQUEST;
+            case PROVIDER_RESOURCE_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case AUTH_FAILED -> HttpStatus.UNAUTHORIZED;
-            case RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
-            case PROVIDER_RATE_LIMIT -> HttpStatus.TOO_MANY_REQUESTS;
+            case RATE_LIMITED, PROVIDER_RATE_LIMIT -> HttpStatus.TOO_MANY_REQUESTS;
+            case PROVIDER_OVERLOADED -> protocol == com.code.aigateway.sdk.model.ProtocolType.ANTHROPIC
+                    ? HttpStatusCode.valueOf(529) : HttpStatus.SERVICE_UNAVAILABLE;
             case PROVIDER_CIRCUIT_OPEN -> HttpStatus.SERVICE_UNAVAILABLE;
-            case PROVIDER_AUTH_ERROR, PROVIDER_BAD_REQUEST, PROVIDER_RESOURCE_NOT_FOUND -> HttpStatus.BAD_GATEWAY;
-            case PROVIDER_NOT_FOUND, PROVIDER_DISABLED, PROVIDER_ERROR, STREAM_PARSE_ERROR -> HttpStatus.BAD_GATEWAY;
-            case PROVIDER_SERVER_ERROR, PROVIDER_RESPONSE_TOO_LARGE -> HttpStatus.BAD_GATEWAY;
+            case PROVIDER_AUTH_ERROR, PROVIDER_NOT_FOUND, PROVIDER_DISABLED,
+                 PROVIDER_ERROR, STREAM_PARSE_ERROR, PROVIDER_SERVER_ERROR,
+                 PROVIDER_RESPONSE_TOO_LARGE -> HttpStatus.BAD_GATEWAY;
             case PROVIDER_TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
             case CONFIG_NOT_FOUND, CONFIG_CONFLICT -> HttpStatus.BAD_REQUEST;
             case CONFIG_CONCURRENT_MODIFIED -> HttpStatus.CONFLICT;

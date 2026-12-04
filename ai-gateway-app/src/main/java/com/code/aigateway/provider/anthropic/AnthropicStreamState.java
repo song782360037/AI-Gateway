@@ -18,6 +18,8 @@ class AnthropicStreamState {
     Integer outputTokens;
     Integer cachedInputTokens;
     Integer cacheCreationInputTokens;
+    Integer cacheCreation5mInputTokens;
+    Integer cacheCreation1hInputTokens;
     Integer totalTokens;
     final Map<Integer, String> toolIds = new HashMap<>();
     final java.util.Set<Integer> explicitEmptyInputs = new java.util.HashSet<>();

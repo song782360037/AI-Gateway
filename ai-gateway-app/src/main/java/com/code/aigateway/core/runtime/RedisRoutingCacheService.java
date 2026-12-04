@@ -53,6 +53,24 @@ public class RedisRoutingCacheService {
     }
 
     /**
+     * 获取 Redis 中记录的最新路由快照版本号（用于多实例间轻量版本探测）。
+     *
+     * @return 版本号；不存在或读取异常时返回 null
+     */
+    public Long getVersion() {
+        try {
+            String raw = stringRedisTemplate.opsForValue().get(CacheConstants.KEY_CONFIG_VERSION);
+            if (raw == null || raw.isBlank()) {
+                return null;
+            }
+            return Long.parseLong(raw.trim());
+        } catch (Exception ex) {
+            log.warn("[Redis 路由缓存] 读取版本号失败", ex);
+            return null;
+        }
+    }
+
+    /**
      * 获取整份路由快照 JSON。
      */
     public String getSnapshot() {

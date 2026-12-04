@@ -10,10 +10,9 @@ spring:
   profiles:
     active: local
 
-  # WebFlux 请求体缓冲区限制（默认 256KB，AI 模型请求体较大需调高）
-  # 多模态请求（含 base64 图片/文件）可达数十 MB，100MB 确保不因缓冲区溢出丢失请求
+  # WebFlux 请求体缓冲区限制（默认 32MB，可通过 GATEWAY_MAX_IN_MEMORY_SIZE 按需调整，避免默认堆下大并发 OOM）
   codec:
-    max-in-memory-size: 100MB
+    max-in-memory-size: ${GATEWAY_MAX_IN_MEMORY_SIZE:32MB}
 
   # 优雅停机：等待在途请求完成
   lifecycle:
@@ -144,9 +143,9 @@ management:
         # 存活探针只看进程自身，不因上游/依赖故障触发重启
         liveness:
           include: livenessState
-        # 就绪探针：依赖（DB/Redis）与上游提供商可达性；部分提供商不可达（DEGRADED）不影响就绪
+        # 就绪探针：聚焦本服务及核心依赖（DB/Redis）；外部上游连通性通过 /actuator/health 观测，不因第三方抖动误摘自身流量
         readiness:
-          include: readinessState,db,redis,providerUpstreamProbe
+          include: readinessState,db,redis
   info:
     env:
       enabled: true

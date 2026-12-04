@@ -16,6 +16,7 @@ import com.code.aigateway.admin.model.dataobject.SupportedModelDO;
 import com.code.aigateway.common.util.CustomHeaderUtils;
 import com.code.aigateway.sdk.model.ProtocolType;
 import com.code.aigateway.core.resilience.CircuitBreakerManager;
+import com.code.aigateway.core.resilience.RuntimeMetricsTracker;
 import com.code.aigateway.core.router.GlobPatternUtil;
 import com.code.aigateway.core.router.MatchType;
 import com.code.aigateway.core.router.RouteCandidate;
@@ -29,6 +30,7 @@ import com.code.aigateway.infra.crypto.ApiKeyEncryptor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.ZoneOffset;
@@ -39,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -94,6 +97,10 @@ public class RuntimeConfigRefreshService {
     /** 熔断器管理器，用于在快照替换后清理已下线 Provider/模型的诊断状态 */
     private final CircuitBreakerManager circuitBreakerManager;
 
+    /** 运行时动态评分追踪器（可选注入，兼容既有单测构造器） */
+    @Autowired(required = false)
+    private RuntimeMetricsTracker runtimeMetricsTracker;
+
     /**
      * 本地版本号生成器。
      *
@@ -102,6 +109,9 @@ public class RuntimeConfigRefreshService {
      */
     private final AtomicLong versionSequence = new AtomicLong(0L);
 
+    /** 串行化 DB 重载与 Redis 预热，避免并发刷新导致本地与远端版本乱序覆盖 */
+    private final ReentrantLock reloadLock = new ReentrantLock();
+
     /**
      * 从数据库重新加载配置并刷新运行时快照。
      *
@@ -109,6 +119,7 @@ public class RuntimeConfigRefreshService {
      * @return true 表示刷新成功；false 表示刷新失败且已打脏标记
      */
     public boolean reloadFromDb(String source) {
+        reloadLock.lock();
         try {
             // 1. 查询所有启用中的提供商配置，作为路由候选的基础数据。
             List<ProviderConfigDO> providerConfigs = providerConfigMapper.selectAllEnabled();
@@ -218,8 +229,11 @@ public class RuntimeConfigRefreshService {
             log.info("[运行时配置刷新] 刷新成功，来源: {}，版本: {}，provider数: {}，精确alias数: {}，模式规则数: {}，auto规则数: {}，支持模型数: {}，全局自定义头数: {}",
                     source, version, providerMap.size(), aliasRouteMap.size(), patternRoutes.size(), autoRouteMap.size(), supportedModels.size(), globalCustomHeaders.size());
 
-            // 清理已删除 Provider 的轮询计数器，避免内存泄漏
+            // 清理已删除 Provider 的轮询计数器与运行时指标，避免内存泄漏
             providerKeySelector.cleanupStaleCounters(providerMap.keySet());
+            if (runtimeMetricsTracker != null) {
+                runtimeMetricsTracker.cleanupStaleProviders(providerMap.keySet());
+            }
             return true;
         } catch (Exception ex) {
             // 12. 任意环节异常都不能影响主流程，需要打脏标记并记录错误日志。
@@ -227,6 +241,8 @@ public class RuntimeConfigRefreshService {
             routingSnapshotHolder.setDirty(true);
             redisRoutingCacheService.markDirty();
             return false;
+        } finally {
+            reloadLock.unlock();
         }
     }
 

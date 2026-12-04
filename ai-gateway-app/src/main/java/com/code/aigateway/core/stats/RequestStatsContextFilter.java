@@ -45,6 +45,8 @@ public class RequestStatsContextFilter implements WebFilter {
                 ? exchange.getRequest().getMethod().name() : null);
         // 读取 CorrelationIdWebFilter 设置的链路追踪 ID
         context.setCorrelationId(exchange.getAttribute(CorrelationIdWebFilter.CORRELATION_ID_ATTR));
+        // 提取会话亲和请求头，供 PromptCacheAffinityRouter 实现多轮对话/Agent 粘性路由
+        captureSessionHeaders(exchange.getRequest(), context);
         exchange.getAttributes().put(RequestStatsContext.ATTRIBUTE_KEY, context);
 
         // 注册活跃请求到跟踪器（此时 model/stream 尚未解析，后续由 Controller 补充）
@@ -82,5 +84,18 @@ public class RequestStatsContextFilter implements WebFilter {
         return remoteAddress != null && remoteAddress.getAddress() != null
                 ? remoteAddress.getAddress().getHostAddress()
                 : "unknown";
+    }
+
+    private static final String[] SESSION_AFFINITY_HEADERS = {
+            "x-session-id", "x-bf-session-id", "anthropic-session-id", "x-conversation-id"
+    };
+
+    private void captureSessionHeaders(ServerHttpRequest request, RequestStatsContext context) {
+        for (String header : SESSION_AFFINITY_HEADERS) {
+            String value = request.getHeaders().getFirst(header);
+            if (value != null && !value.isBlank()) {
+                context.setInboundHeader(header, value.trim());
+            }
+        }
     }
 }

@@ -20,6 +20,7 @@ public class ReasoningSemanticMapper {
     private static final int MEDIUM_BUDGET = 4096;
     // Claude 4+ 推荐的 high 级别预算为 16384，确保深度思考有足够的 token 空间
     private static final int HIGH_BUDGET = 16384;
+    private static final int XHIGH_BUDGET = 32768;
     private static final String DEFAULT_EFFORT = "high";
 
     // ===================== OpenAI =====================
@@ -51,7 +52,16 @@ public class ReasoningSemanticMapper {
      * 将统一语义映射为 OpenAI Responses reasoning 对象。
      */
     public Map<String, Object> toOpenAiResponsesReasoning(UnifiedReasoningConfig reasoning) {
-        if (reasoning == null || !Boolean.TRUE.equals(reasoning.getEnabled())) {
+        if (reasoning == null) {
+            return null;
+        }
+        if (Boolean.FALSE.equals(reasoning.getEnabled())) {
+            // 显式关闭推理（如从 Anthropic thinking.type=disabled 或 Gemini thinkingBudget=0 跨协议映射）
+            Map<String, Object> disabled = new LinkedHashMap<>();
+            disabled.put("effort", "none");
+            return disabled;
+        }
+        if (!Boolean.TRUE.equals(reasoning.getEnabled())) {
             return null;
         }
         Map<String, Object> reasoningMap = new LinkedHashMap<>();
@@ -111,7 +121,7 @@ public class ReasoningSemanticMapper {
             return null;
         }
 
-        // 完整模式：输出所有 Anthropic 原生 thinking 字段
+        // 完整模式：输出 Anthropic 官方 thinking 字段（仅 type / budget_tokens / display，不输出不存在的 summary 字段）
         // 有 effort 时优先使用 adaptive 模式（Claude 4.6+），budgetTokens 仅作为 enabled 模式的 fallback。
         // effort 不属于 thinking 对象，而是请求顶层的 output_config.effort，由 toAnthropicEffort 单独输出。
         if (reasoning.getEffort() != null && !reasoning.getEffort().isBlank()) {
@@ -119,13 +129,6 @@ public class ReasoningSemanticMapper {
         } else {
             thinking.put("type", "enabled");
             thinking.put("budget_tokens", toAnthropicBudgetTokens(reasoning));
-        }
-
-        // 传递 summary 参数，确保思考内容可见（Anthropic 默认需要 summary 才能返回思考内容）
-        if (reasoning.getSummary() != null && !reasoning.getSummary().isBlank()) {
-            thinking.put("summary", reasoning.getSummary());
-        } else {
-            thinking.put("summary", "auto");
         }
 
         // 回写 Anthropic thinking.display（summarized/omitted）
@@ -161,9 +164,10 @@ public class ReasoningSemanticMapper {
         if (effort == null || effort.isBlank()) {
             return MEDIUM_BUDGET;
         }
-        return switch (effort) {
-            case "low" -> LOW_BUDGET;
+        return switch (effort.toLowerCase()) {
+            case "minimal", "low" -> LOW_BUDGET;
             case "high" -> HIGH_BUDGET;
+            case "xhigh", "max" -> XHIGH_BUDGET;
             default -> MEDIUM_BUDGET;
         };
     }
@@ -193,9 +197,14 @@ public class ReasoningSemanticMapper {
             config.put("include_thoughts", true);
         } else {
             // 使用 thinking_level（Gemini 3.0）或 thinking_mode（Gemini 3.1）
-            String level = reasoning.getEffort() != null && !reasoning.getEffort().isBlank()
-                    ? reasoning.getEffort()
+            String rawEffort = reasoning.getEffort() != null && !reasoning.getEffort().isBlank()
+                    ? reasoning.getEffort().toLowerCase()
                     : DEFAULT_EFFORT;
+            String level = switch (rawEffort) {
+                case "minimal" -> "low";
+                case "xhigh", "max" -> "high";
+                default -> rawEffort;
+            };
             // 同时输出两种字段名：Gemini 3.0 仅识别 thinking_level，3.1 仅识别 thinking_mode
             // 各版本对未知字段采用忽略策略，不会报错（已验证）
             config.put("thinking_level", level);

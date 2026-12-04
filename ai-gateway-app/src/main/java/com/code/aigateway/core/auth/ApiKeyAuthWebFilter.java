@@ -35,9 +35,11 @@ import reactor.core.scheduler.Schedulers;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HexFormat;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * API Key 认证 WebFilter（含限流）
@@ -60,6 +62,8 @@ public class ApiKeyAuthWebFilter implements WebFilter {
 
     private static final String BEARER_PREFIX = "Bearer ";
     private static final String X_API_KEY = "X-Api-Key";
+    private static final String X_GOOG_API_KEY = "x-goog-api-key";
+    private static final int MAX_KEY_CACHE_SIZE = 4096;
 
     private final GatewayProperties gatewayProperties;
     private final ApiKeyConfigMapper apiKeyConfigMapper;
@@ -67,6 +71,23 @@ public class ApiKeyAuthWebFilter implements WebFilter {
     private final ObjectMapper objectMapper;
     private final RateLimitService rateLimitService;
     private final RequestStatsCollector requestStatsCollector;
+
+    /** API Key 配置本地短 TTL 缓存（减少热路径 MySQL 压力） */
+    private final ConcurrentHashMap<String, CachedApiKey> apiKeyCache = new ConcurrentHashMap<>();
+
+    private record CachedApiKey(ApiKeyConfigDO config, long expiresAtMs) {}
+
+    /** 主动失效指定 Key 哈希的本地缓存（管理端禁用/修改 Key 时可调用） */
+    public void evictApiKeyCache(String keyHash) {
+        if (keyHash != null) {
+            apiKeyCache.remove(keyHash);
+        }
+    }
+
+    /** 清空全部本地 API Key 缓存 */
+    public void clearApiKeyCache() {
+        apiKeyCache.clear();
+    }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
@@ -110,10 +131,9 @@ public class ApiKeyAuthWebFilter implements WebFilter {
             return writeAuthError(exchange, path, "Missing API key", true);
         }
 
-        // SHA-256 哈希后查库校验（阻塞操作切线程）
+        // SHA-256 哈希后优先命中短 TTL 本地缓存，未命中再切线程查库校验
         String keyHash = sha256Hex(rawKey);
-        return Mono.fromCallable(() -> java.util.Optional.ofNullable(apiKeyConfigMapper.selectByHash(keyHash)))
-                .subscribeOn(Schedulers.boundedElastic())
+        return lookupApiKeyConfig(keyHash)
                 .flatMap(optConfig -> {
                     ApiKeyConfigDO config = optConfig.orElse(null);
                     if (config == null) {
@@ -128,6 +148,7 @@ public class ApiKeyAuthWebFilter implements WebFilter {
                     if (context != null) {
                         context.setApiKeyConfigId(config.getId());
                         context.setApiKeyPrefix(config.getKeyPrefix());
+                        context.setApiKeyHash(config.getKeyHash());
                         TraceDetails.AdmissionTrace admission = getOrCreateAdmission(context);
                         admission.setApiKeyPrefix(config.getKeyPrefix());
                         admission.setApiKeyName(config.getName());
@@ -208,18 +229,91 @@ public class ApiKeyAuthWebFilter implements WebFilter {
                         admission.setHourlyLimit(hourlyLimit);
                         admission.setRateLimitDetail("通过（当前严格窗口剩余 " + result.remaining() + "/" + result.limit() + "）");
                     }
-                    return incrementAndContinue(exchange, chain, config);
+                    // 可选 TPM 限流预检与并发流数限制（配置 > 0 时启用）
+                    long tpmLimit = rlProps.getDefaultTpm();
+                    int maxConcurrent = rlProps.getDefaultMaxConcurrent();
+                    int globalMaxConcurrent = rlProps.getGlobalMaxConcurrent();
+                    Mono<Void> proceed = Mono.defer(() -> {
+                        boolean trackPerKey = maxConcurrent > 0;
+                        if ((maxConcurrent > 0 || globalMaxConcurrent > 0)
+                                && !rateLimitService.tryAcquireConcurrency(config.getKeyHash(), maxConcurrent, globalMaxConcurrent)) {
+                            RateLimitResult concResult = new RateLimitResult(false,
+                                    maxConcurrent > 0 ? maxConcurrent : globalMaxConcurrent,
+                                    0, Instant.now().getEpochSecond() + 5);
+                            if (context != null) {
+                                context.setRateLimitTriggered(Boolean.TRUE);
+                                context.setRateLimitReason("concurrency limit exceeded");
+                                context.setTerminalStage("RATE_LIMIT");
+                            }
+                            return writeRateLimitError(exchange, path, concResult);
+                        }
+                        Mono<Void> next = incrementAndContinue(exchange, chain, config);
+                        if (maxConcurrent > 0 || globalMaxConcurrent > 0) {
+                            return next.doFinally(sig -> rateLimitService.releaseConcurrency(config.getKeyHash(), trackPerKey));
+                        }
+                        return next;
+                    });
+                    if (tpmLimit > 0) {
+                        return rateLimitService.checkTpmLimit(config.getKeyHash(), tpmLimit)
+                                .flatMap(tpmResult -> {
+                                    if (!tpmResult.allowed()) {
+                                        if (context != null) {
+                                            context.setRateLimitTriggered(Boolean.TRUE);
+                                            context.setRateLimitReason("TPM limit exceeded: " + tpmLimit);
+                                            context.setTerminalStage("RATE_LIMIT");
+                                        }
+                                        return writeRateLimitError(exchange, path, tpmResult);
+                                    }
+                                    return proceed;
+                                });
+                    }
+                    return proceed;
                 });
     }
 
-    /** 递增使用计数并继续过滤器链 */
+    /** 递增使用计数并继续过滤器链（增加 onErrorResume 容错，避免 DB 抖动破坏已成功的 HTTP 响应） */
     private Mono<Void> incrementAndContinue(ServerWebExchange exchange, WebFilterChain chain, ApiKeyConfigDO config) {
         exchange.getResponse().beforeCommit(() ->
                 Mono.fromRunnable(() -> apiKeyConfigMapper.incrementUsedCount(config.getId()))
                         .subscribeOn(Schedulers.boundedElastic())
+                        .onErrorResume(ex -> {
+                            log.warn("[API Key计数] 递增使用次数失败（不影响响应）: keyId={}, err={}",
+                                    config.getId(), ex.getMessage());
+                            return Mono.empty();
+                        })
                         .then()
         );
         return chain.filter(exchange);
+    }
+
+    /** 查询 API Key 配置：启用了 TTL>0 且非无配置缓存时优先命中短 TTL 本地缓存 */
+    private Mono<java.util.Optional<ApiKeyConfigDO>> lookupApiKeyConfig(String keyHash) {
+        GatewayProperties.RateLimitProperties rlProps = gatewayProperties.getRateLimit();
+        long ttlSeconds = rlProps != null ? rlProps.getApiKeyCacheTtlSeconds() : 0L;
+        if (ttlSeconds > 0) {
+            CachedApiKey cached = apiKeyCache.get(keyHash);
+            long now = System.currentTimeMillis();
+            if (cached != null && now < cached.expiresAtMs()) {
+                return Mono.just(java.util.Optional.ofNullable(cached.config()));
+            }
+        }
+        return Mono.fromCallable(() -> java.util.Optional.ofNullable(apiKeyConfigMapper.selectByHash(keyHash)))
+                .subscribeOn(Schedulers.boundedElastic())
+                .doOnNext(opt -> {
+                    // 仅缓存有效且未配置总额度/次数硬上限（或短 TTL 5s）的配置，避免超卖
+                    if (ttlSeconds > 0 && opt.isPresent()) {
+                        ApiKeyConfigDO cfg = opt.get();
+                        boolean hasTightLimit = cfg.getTotalLimit() != null
+                                || cfg.getTotalTokenLimit() != null
+                                || cfg.getTotalCostLimit() != null;
+                        long effectiveTtlMs = hasTightLimit ? Math.min(ttlSeconds, 5L) * 1000L : ttlSeconds * 1000L;
+                        if (apiKeyCache.size() >= MAX_KEY_CACHE_SIZE) {
+                            long now = System.currentTimeMillis();
+                            apiKeyCache.entrySet().removeIf(e -> e.getValue().expiresAtMs() <= now);
+                        }
+                        apiKeyCache.put(keyHash, new CachedApiKey(cfg, System.currentTimeMillis() + effectiveTtlMs));
+                    }
+                });
     }
 
     // ==================== Token / 成本额度检查 ====================
@@ -359,7 +453,7 @@ public class ApiKeyAuthWebFilter implements WebFilter {
         return gatewayProperties.getAuth() != null && gatewayProperties.getAuth().isEnabled();
     }
 
-    /** 提取 API Key，优先 Authorization: Bearer，回退 X-Api-Key */
+    /** 提取 API Key，支持 Authorization: Bearer、X-Api-Key、Gemini x-goog-api-key 头及 ?key= 参数 */
     private String extractApiKey(ServerWebExchange exchange) {
         String authHeader = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
         if (authHeader != null && authHeader.startsWith(BEARER_PREFIX)) {
@@ -370,8 +464,20 @@ public class ApiKeyAuthWebFilter implements WebFilter {
         }
 
         String apiKey = exchange.getRequest().getHeaders().getFirst(X_API_KEY);
-        if (apiKey != null && apiKey.startsWith("ak-")) {
+        if (apiKey != null && apiKey.trim().startsWith("ak-")) {
             return apiKey.trim();
+        }
+
+        // Gemini 官方 SDK 请求头认证
+        String googKey = exchange.getRequest().getHeaders().getFirst(X_GOOG_API_KEY);
+        if (googKey != null && googKey.trim().startsWith("ak-")) {
+            return googKey.trim();
+        }
+
+        // Gemini REST 兼容查询参数 ?key=ak-xxx
+        String queryKey = exchange.getRequest().getQueryParams().getFirst("key");
+        if (queryKey != null && queryKey.trim().startsWith("ak-")) {
+            return queryKey.trim();
         }
         return null;
     }
@@ -415,12 +521,13 @@ public class ApiKeyAuthWebFilter implements WebFilter {
         return write.doOnSuccess(unused -> requestStatsCollector.collectRejected(context, "AUTH_FAILED", message));
     }
 
-    /** 返回 429 Too Many Requests，携带限流状态信息 */
+    /** 返回 429 Too Many Requests，携带符合 RFC 9110 规范的相对秒数 Retry-After */
     private Mono<Void> writeRateLimitError(ServerWebExchange exchange, String path, RateLimitResult result) {
         ServerHttpResponse response = exchange.getResponse();
         response.setStatusCode(HttpStatus.TOO_MANY_REQUESTS);
         response.getHeaders().set(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
-        response.getHeaders().set(HttpHeaders.RETRY_AFTER, String.valueOf(result.resetAtEpochSeconds()));
+        long retryAfterSeconds = Math.max(1L, result.resetAtEpochSeconds() - Instant.now().getEpochSecond());
+        response.getHeaders().set(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfterSeconds));
 
         ProtocolType protocol = ProtocolResolver.fromPath(path);
         RequestStatsContext context = exchange.getAttribute(RequestStatsContext.ATTRIBUTE_KEY);

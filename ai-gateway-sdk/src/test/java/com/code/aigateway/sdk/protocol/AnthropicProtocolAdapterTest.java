@@ -390,8 +390,8 @@ class AnthropicProtocolAdapterTest {
                 "stop, end_turn",
                 "length, max_tokens",
                 "tool_calls, tool_use",
-                // content_filter → refusal_stop（模型/审核系统拒绝生成）
-                "content_filter, refusal_stop",
+                // content_filter → refusal（Anthropic 官方规范 stop_reason）
+                "content_filter, refusal",
                 // error → end_turn（服务端错误不应通过 stop_reason 编码，避免误导客户端为内容审核拒绝；
                 // 异常应通过 buildError 路径处理，此处仅防御性兜底）
                 "error, end_turn",
@@ -399,15 +399,16 @@ class AnthropicProtocolAdapterTest {
                 "STOP, end_turn",
                 "MAX_TOKENS, max_tokens",
                 "FUNCTION_CALL, tool_use",
-                "SAFETY, refusal_stop",
-                "RECITATION, refusal_stop",
-                // Anthropic 原生 stop_reason 原样透传
+                "SAFETY, refusal",
+                "RECITATION, refusal",
+                // Anthropic 原生 stop_reason 原样透传（兼容历史 refusal_stop 归一为 refusal）
                 "end_turn, end_turn",
                 "max_tokens, max_tokens",
                 "stop_sequence, stop_sequence",
                 "tool_use, tool_use",
                 "pause_turn, pause_turn",
-                "refusal_stop, refusal_stop",
+                "refusal, refusal",
+                "refusal_stop, refusal",
                 "website_tool_use, website_tool_use",
                 // 未知值兜底
                 "unknown_value, end_turn"

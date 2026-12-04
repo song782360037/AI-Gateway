@@ -180,6 +180,9 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
     /** 编码 thinking_delta 为 Chat Completions 的 delta.reasoning_content */
     private List<EncodedEvent> encodeThinkingDelta(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         Map<String, Object> delta = new LinkedHashMap<>();
+        if (ctx.tryMarkFirstContentSent()) {
+            delta.put("role", "assistant");
+        }
         delta.put("reasoning_content", event.getThinkingDelta() != null ? event.getThinkingDelta() : "");
         return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getOutputIndex(), ctx))));
     }
@@ -211,9 +214,17 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         return List.of(EncodedEvent.data(ctx.toJson(chunk)));
     }
 
-    /** Chat uses length for both an exhausted context and an exhausted output budget. */
+    /** Chat uses length for both an exhausted context and an exhausted output budget, and normalizes foreign reasons. */
     private String chatFinishReason(String reason) {
-        return GenerationLimits.isTruncated(reason) ? "length" : reason;
+        if (reason == null) return "stop";
+        if (GenerationLimits.isTruncated(reason)) return "length";
+        return switch (reason) {
+            case "stop", "length", "tool_calls", "content_filter", "function_call" -> reason;
+            case "end_turn", "stop_sequence", "pause_turn", "STOP" -> "stop";
+            case "tool_use", "FUNCTION_CALL" -> "tool_calls";
+            case "refusal", "refusal_stop", "SAFETY", "RECITATION" -> "content_filter";
+            default -> "stop";
+        };
     }
 
     private List<EncodedEvent> encodeToolCallEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {

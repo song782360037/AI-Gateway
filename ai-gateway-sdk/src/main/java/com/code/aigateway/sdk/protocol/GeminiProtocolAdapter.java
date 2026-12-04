@@ -60,11 +60,17 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         unified.setResponseProtocol("gemini");
         unified.setModel(requireString(req, "model", "model is required"));
         unified.setStream(Boolean.TRUE.equals(req.get("stream")));
-        unified.setGenerationConfig(parseGenerationConfig(req.get("generationConfig") instanceof Map<?, ?> gen
-                ? toStringMap(gen) : req));
+        Object genConfigObj = firstNonNull(req, "generationConfig", "generation_config");
+        UnifiedGenerationConfig genConfig = parseGenerationConfig(genConfigObj instanceof Map<?, ?> gen
+                ? toStringMap(gen) : req);
+        unified.setGenerationConfig(genConfig);
+        // 同步 responseFormat 到顶层 UnifiedRequest，确保跨协议路由到 OpenAI/Anthropic 时生效
+        if (genConfig.getResponseFormat() != null) {
+            unified.setResponseFormat(genConfig.getResponseFormat());
+        }
 
-        // 解析系统指令：systemInstruction.parts[].text
-        unified.setSystemPrompt(extractSystemInstruction(req.get("systemInstruction")));
+        // 解析系统指令：systemInstruction / system_instruction
+        unified.setSystemPrompt(extractSystemInstruction(firstNonNull(req, "systemInstruction", "system_instruction")));
 
         // 解析消息内容：contents → messages
         List<Map<String, Object>> contents = requireList(req, "contents", "contents is required");
@@ -73,8 +79,9 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         // 解析工具定义：functionDeclarations → tools
         unified.setTools(parseTools(req.get("tools")));
 
-        // 解析 safetySettings
-        if (req.get("safetySettings") instanceof List<?> safetyList) {
+        // 解析 safetySettings / safety_settings
+        Object safetyObj = firstNonNull(req, "safetySettings", "safety_settings");
+        if (safetyObj instanceof List<?> safetyList) {
             if (unified.getMetadata() == null) {
                 unified.setMetadata(new LinkedHashMap<>());
             }
@@ -235,6 +242,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
 
     /** 编码文本增量流式事件 */
     private List<EncodedEvent> encodeTextDelta(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        ctx.tryMarkFirstContentSent();
         Map<String, Object> textPart = new LinkedHashMap<>();
         textPart.put("text", event.getTextDelta() != null ? event.getTextDelta() : "");
 
@@ -244,6 +252,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
 
     /** 编码思考增量流式事件（Gemini 3+ thought 内容） */
     private List<EncodedEvent> encodeThinkingDelta(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        ctx.tryMarkFirstContentSent();
         Map<String, Object> thoughtPart = new LinkedHashMap<>();
         thoughtPart.put("text", event.getThinkingDelta() != null ? event.getThinkingDelta() : "");
         thoughtPart.put("thought", true);
@@ -254,6 +263,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
 
     /** 编码工具调用开始事件 */
     private List<EncodedEvent> encodeToolCallStream(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        ctx.tryMarkFirstContentSent();
         ctx.geminiTools().start(event);
         return List.of();
     }
@@ -394,21 +404,37 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             else if (part.get("functionResponse") instanceof Map<?, ?> fr) {
                 result.add(parseFunctionResponse(fr, pending, partPath));
             }
-            // inlineData（图片等）
-            else if (part.get("inlineData") instanceof Map<?, ?> inlineRaw) {
+            // inlineData / inline_data（区分图片与 PDF/音频/视频等文件）
+            else if (firstNonNull(part, "inlineData", "inline_data") instanceof Map<?, ?> inlineRaw) {
                 Map<String, Object> inline = toStringMap(inlineRaw);
-                UnifiedPart imgPart = new UnifiedPart();
-                imgPart.setType("image");
-                imgPart.setMimeType((String) inline.get("mimeType"));
-                imgPart.setBase64Data((String) inline.get("data"));
-                textParts.add(imgPart);
+                String mime = (String) firstNonNull(inline, "mimeType", "mime_type");
+                String data = (String) inline.get("data");
+                UnifiedPart mediaPart = new UnifiedPart();
+                if (mime != null && !mime.toLowerCase().startsWith("image/")) {
+                    mediaPart.setType(UnifiedPart.TYPE_FILE);
+                    mediaPart.setFileMimeType(mime);
+                } else {
+                    mediaPart.setType(UnifiedPart.TYPE_IMAGE);
+                }
+                mediaPart.setMimeType(mime);
+                mediaPart.setBase64Data(data);
+                textParts.add(mediaPart);
             }
-            else if (part.get("fileData") instanceof Map<?, ?> file) {
-                UnifiedPart image = new UnifiedPart();
-                image.setType("image");
-                image.setMimeType((String) file.get("mimeType"));
-                image.setUrl((String) file.get("fileUri"));
-                textParts.add(image);
+            else if (firstNonNull(part, "fileData", "file_data") instanceof Map<?, ?> fileRaw) {
+                Map<String, Object> file = toStringMap(fileRaw);
+                String mime = (String) firstNonNull(file, "mimeType", "mime_type");
+                String uri = (String) firstNonNull(file, "fileUri", "file_uri");
+                UnifiedPart mediaPart = new UnifiedPart();
+                if (mime != null && !mime.toLowerCase().startsWith("image/")) {
+                    mediaPart.setType(UnifiedPart.TYPE_FILE);
+                    mediaPart.setFileMimeType(mime);
+                    mediaPart.setFileUri(uri);
+                } else {
+                    mediaPart.setType(UnifiedPart.TYPE_IMAGE);
+                }
+                mediaPart.setMimeType(mime);
+                mediaPart.setUrl(uri);
+                textParts.add(mediaPart);
             }
         }
 
@@ -496,7 +522,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         }
         if (!(toolsObj instanceof Map<?, ?> toolsMap)) return List.of();
         Map<String, Object> tools = toStringMap(toolsMap);
-        Object declarations = tools.get("functionDeclarations");
+        Object declarations = firstNonNull(tools, "functionDeclarations", "function_declarations");
 
         List<UnifiedTool> result = new ArrayList<>();
         if (declarations instanceof List<?> list) {
@@ -577,17 +603,17 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         return choice;
     }
 
-    /** 解析生成配置 */
+    /** 解析生成配置（兼容 camelCase 与 snake_case） */
     @SuppressWarnings("unchecked")
     private UnifiedGenerationConfig parseGenerationConfig(Map<String, Object> req) {
         UnifiedGenerationConfig config = new UnifiedGenerationConfig();
         config.setTemperature(req.get("temperature") instanceof Number n ? n.doubleValue() : null);
-        config.setTopP(req.get("topP") instanceof Number n ? n.doubleValue() : null);
-        config.setTopK(req.get("topK") instanceof Number n ? n.intValue() : null);
-        config.setMaxOutputTokens(req.get("maxOutputTokens") instanceof Number n ? n.intValue() : null);
+        config.setTopP(firstNonNull(req, "topP", "top_p") instanceof Number n ? n.doubleValue() : null);
+        config.setTopK(firstNonNull(req, "topK", "top_k") instanceof Number n ? n.intValue() : null);
+        config.setMaxOutputTokens(firstNonNull(req, "maxOutputTokens", "max_output_tokens") instanceof Number n ? n.intValue() : null);
 
         // stop sequences
-        if (req.get("stopSequences") instanceof List<?> list) {
+        if (firstNonNull(req, "stopSequences", "stop_sequences") instanceof List<?> list) {
             config.setStopSequences(list.stream()
                     .filter(String.class::isInstance)
                     .map(String.class::cast)
@@ -598,22 +624,21 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
         parseGeminiThinkingConfig(req, config);
 
         // 响应 MIME 类型（Gemini response_mime_type / responseMimeType）
-        if (req.get("responseMimeType") instanceof String mime && !mime.isBlank()) {
-            UnifiedResponseFormat format = config.getResponseFormat() != null 
-                ? config.getResponseFormat() : new UnifiedResponseFormat();
+        if (firstNonNull(req, "responseMimeType", "response_mime_type") instanceof String mime && !mime.isBlank()) {
+            UnifiedResponseFormat format = config.getResponseFormat() != null
+                    ? config.getResponseFormat() : new UnifiedResponseFormat();
             format.setType("json_object".equals(mime) || "application/json".equals(mime) ? "json_object" : "text");
             config.setResponseFormat(format);
         }
 
         // 响应 Schema（Gemini response_schema / responseSchema）
-        if (req.get("responseSchema") instanceof Map<?, ?> schema) {
-            UnifiedResponseFormat format = config.getResponseFormat() != null 
-                ? config.getResponseFormat() : new UnifiedResponseFormat();
-            // 仅在当前 mime 为 JSON 时设置 json_schema，避免在 text/plain 场景下错误覆盖
-            if ("text".equals(format.getType())) {
-                format.setType("json_object");
+        if (firstNonNull(req, "responseSchema", "response_schema") instanceof Map<?, ?> schema) {
+            UnifiedResponseFormat format = config.getResponseFormat() != null
+                    ? config.getResponseFormat() : new UnifiedResponseFormat();
+            // 若显式设置了非 JSON MIME（如 text/plain），不强行覆盖为 json_schema
+            if (!"text".equals(format.getType())) {
+                format.setType("json_schema");
             }
-            format.setType("json_schema");
             @SuppressWarnings("unchecked")
             Map<String, Object> s = (Map<String, Object>) schema;
             format.setName((String) s.get("name"));
@@ -621,10 +646,8 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             config.setResponseFormat(format);
         }
 
-        // 响应模态（Gemini response_modalities）— P2 后续迭代，暂不存储
-
         // 候选数量
-        config.setN(req.get("candidateCount") instanceof Number n ? n.intValue() : null);
+        config.setN(firstNonNull(req, "candidateCount", "candidate_count") instanceof Number n ? n.intValue() : null);
 
         return config;
     }
@@ -755,7 +778,7 @@ public class GeminiProtocolAdapter extends AbstractProtocolAdapter {
             case "stop_sequence", "pause_turn" -> "STOP";
             case "tool_use" -> "STOP";
             case "max_tokens" -> "MAX_TOKENS";
-            case "refusal_stop" -> "SAFETY";
+            case "refusal", "refusal_stop" -> "SAFETY";
             default -> "OTHER";
         };
     }

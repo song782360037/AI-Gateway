@@ -49,7 +49,7 @@ class AnthropicRequestParser {
         unified.setStream(Boolean.TRUE.equals(req.get("stream")));
         // 拷贝而非引用：路由层会向 unified.metadata 写入网关内部对象，不能污染客户端原始 metadata（同协议回放时会上行）
         if (req.get("metadata") instanceof Map<?, ?> metadata) {
-            unified.setMetadata(toStringMap(metadata));
+            unified.setMetadata(ProtocolUtils.toStringMap(metadata));
         }
         unified.setSystemPrompt(extractSystemPrompt(req.get("system")));
 
@@ -79,15 +79,27 @@ class AnthropicRequestParser {
             Map<String, Object> oc = toStringMap(outputConfig);
             if (oc.get("format") instanceof Map<?, ?> formatMap) {
                 Map<String, Object> fmt = toStringMap(formatMap);
-                if ("json_schema".equals(fmt.get("type"))
-                        && fmt.get("json_schema") instanceof Map<?, ?> js) {
-                    Map<String, Object> jsMap = toStringMap(js);
-                    UnifiedResponseFormat responseFormat = new UnifiedResponseFormat();
-                    responseFormat.setType("json_schema");
-                    responseFormat.setName((String) jsMap.get("name"));
-                    responseFormat.setSchema((Map<String, Object>) jsMap.get("schema"));
-                    responseFormat.setStrict((Boolean) jsMap.get("strict"));
-                    unified.setResponseFormat(responseFormat);
+                if ("json_schema".equals(fmt.get("type"))) {
+                    if (fmt.get("schema") instanceof Map<?, ?> directSchema) {
+                        // Anthropic 官方扁平结构：{type:"json_schema", schema:{...}}
+                        UnifiedResponseFormat responseFormat = new UnifiedResponseFormat();
+                        responseFormat.setType("json_schema");
+                        responseFormat.setName((String) fmt.get("name"));
+                        responseFormat.setDescription((String) fmt.get("description"));
+                        responseFormat.setSchema((Map<String, Object>) directSchema);
+                        responseFormat.setStrict((Boolean) fmt.get("strict"));
+                        unified.setResponseFormat(responseFormat);
+                    } else if (fmt.get("json_schema") instanceof Map<?, ?> js) {
+                        // 兼容 OpenAI 风格嵌套结构：{type:"json_schema", json_schema:{name, strict, schema}}
+                        Map<String, Object> jsMap = toStringMap(js);
+                        UnifiedResponseFormat responseFormat = new UnifiedResponseFormat();
+                        responseFormat.setType("json_schema");
+                        responseFormat.setName((String) jsMap.get("name"));
+                        responseFormat.setDescription((String) jsMap.get("description"));
+                        responseFormat.setSchema((Map<String, Object>) jsMap.get("schema"));
+                        responseFormat.setStrict((Boolean) jsMap.get("strict"));
+                        unified.setResponseFormat(responseFormat);
+                    }
                 }
             }
             if (oc.get("effort") instanceof String effort && !effort.isBlank()) {
@@ -206,6 +218,13 @@ class AnthropicRequestParser {
                 UnifiedPart part = parseAnthropicImage(block);
                 attachCacheControl(block, part);
                 parts.add(part);
+            } else if ("document".equals(type)) {
+                // Anthropic 文档格式（PDF / 纯文本）：{type:"document", source:{type:"base64"|"url"|"text", ...}}
+                UnifiedPart part = parseAnthropicDocument(block);
+                if (part != null) {
+                    attachCacheControl(block, part);
+                    parts.add(part);
+                }
             } else if ("tool_result".equals(type)) {
                 UnifiedMessage toolMsg = new UnifiedMessage();
                 toolMsg.setRole("tool");
@@ -314,6 +333,42 @@ class AnthropicRequestParser {
         return part;
     }
 
+    /** 解析 Anthropic document 内容块（PDF/文本）为统一 file/text part */
+    private UnifiedPart parseAnthropicDocument(Map<String, Object> block) {
+        Object sourceObj = block.get("source");
+        if (!(sourceObj instanceof Map<?, ?> source)) {
+            return null;
+        }
+        String sourceType = (String) source.get("type");
+        if ("text".equals(sourceType) && source.get("data") instanceof String text) {
+            return ProtocolUtils.textPart(text);
+        }
+        UnifiedPart part = new UnifiedPart();
+        part.setType(UnifiedPart.TYPE_FILE);
+        if (block.get("title") instanceof String title) {
+            part.setFileName(title);
+        }
+        if ("base64".equals(sourceType)) {
+            if (source.get("media_type") instanceof String mediaType) {
+                part.setFileMimeType(mediaType);
+                part.setMimeType(mediaType);
+            }
+            if (source.get("data") instanceof String data) {
+                part.setBase64Data(data);
+            }
+        } else if ("url".equals(sourceType)) {
+            if (source.get("url") instanceof String url) {
+                part.setFileUri(url);
+                part.setUrl(url);
+            }
+            if (source.get("media_type") instanceof String mediaType) {
+                part.setFileMimeType(mediaType);
+                part.setMimeType(mediaType);
+            }
+        }
+        return part;
+    }
+
     /** 从 system 字段提取系统提示词（支持字符串和数组两种格式） */
     @SuppressWarnings("unchecked")
     private String extractSystemPrompt(Object system) {
@@ -388,7 +443,7 @@ class AnthropicRequestParser {
         return result;
     }
 
-    /** 解析工具选择（auto/any/object 格式，含 disable_parallel_tool_use） */
+    /** 解析工具选择（auto/any/none/object 格式，含 disable_parallel_tool_use；any 归一为统一语义 required） */
     private UnifiedToolChoice parseToolChoice(Object toolChoiceObj) {
         if (toolChoiceObj == null) return null;
 
@@ -397,17 +452,17 @@ class AnthropicRequestParser {
             if (!STRING_TOOL_CHOICES.contains(str)) {
                 throw new ProtocolException(ErrorCode.INVALID_REQUEST, "tool_choice must be auto, any or none", "tool_choice");
             }
-            choice.setType(str);
+            choice.setType("any".equals(str) ? "required" : str);
             return choice;
         }
-        // 对象格式：{"type":"tool","name":"xxx"} 或 {"type":"auto","disable_parallel_tool_use":true}
+        // 对象格式：{"type":"tool","name":"xxx"} 或 {"type":"auto"|"any"|"none","disable_parallel_tool_use":true}
         if (toolChoiceObj instanceof Map<?, ?> map) {
             String type = (String) map.get("type");
             if ("tool".equals(type) && map.get("name") instanceof String name && !name.isBlank()) {
                 choice.setType("specific");
                 choice.setToolName(name);
             } else if (STRING_TOOL_CHOICES.contains(type)) {
-                choice.setType(type);
+                choice.setType("any".equals(type) ? "required" : type);
             } else {
                 return null;
             }

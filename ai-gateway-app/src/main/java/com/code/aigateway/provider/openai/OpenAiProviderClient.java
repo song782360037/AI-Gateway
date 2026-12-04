@@ -80,7 +80,8 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     @Override
     public Mono<UnifiedResponse> chat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, false);
-        return withKeyDegradedRetry(request, config -> {
+        String providerCode = resolveRuntimeConfig(request).providerName();
+        Mono<UnifiedResponse> call = withKeyDegradedRetry(request, config -> {
             Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
                     .post()
                     .uri(CHAT_COMPLETIONS_PATH)
@@ -96,30 +97,34 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 responseMono = responseMono.retryWhen(buildRetrySpec(config, getStatsContext(request)));
             }
 
-            return withCircuitBreaker(config.providerName(), request.getModel(), responseMono)
+            return responseMono
                     .onErrorMap(this::mapTransportError)
                     .map(this::parseChatResponse);
         });
+        return withCircuitBreaker(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     @Override
     public Flux<UnifiedStreamEvent> streamChat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, true);
+        String providerCode = resolveRuntimeConfig(request).providerName();
         AtomicBoolean firstTokenReceived = new AtomicBoolean(false);
 
-        return withStreamKeyDegradedRetry(request, config -> {
+        Flux<UnifiedStreamEvent> call = withStreamKeyDegradedRetry(request, config -> {
             // 每次 Key 重试使用全新的状态，避免残留脏数据
             StreamState state = new StreamState();
-            Flux<ServerSentEvent<String>> sseFlux = buildWebClient(config, extractCorrelationId(request))
-                    .post()
-                    .uri(CHAT_COMPLETIONS_PATH)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .accept(MediaType.TEXT_EVENT_STREAM)
-                    .body(BodyInserters.fromValue(requestBody))
-                    .retrieve()
-                    .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
-                    .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
-                    .timeout(Duration.ofSeconds(config.timeoutSeconds()));
+            Flux<ServerSentEvent<String>> sseFlux = applyStreamTimeouts(
+                    buildWebClient(config, extractCorrelationId(request))
+                            .post()
+                            .uri(CHAT_COMPLETIONS_PATH)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .accept(MediaType.TEXT_EVENT_STREAM)
+                            .body(BodyInserters.fromValue(requestBody))
+                            .retrieve()
+                            .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
+                            .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {}),
+                    config);
 
             if (config.maxRetries() > 0) {
                 sseFlux = sseFlux
@@ -127,10 +132,12 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                         .retryWhen(buildStreamRetrySpec(config, firstTokenReceived, getStatsContext(request)));
             }
 
-            return withCircuitBreakerFlux(config.providerName(), request.getModel(), sseFlux)
+            return sseFlux
                     .onErrorMap(this::mapTransportError)
                     .concatMap(event -> parseStreamEvent(event, state));
         }, firstTokenReceived);
+        return withCircuitBreakerFlux(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     // ==================== Embedding ====================
@@ -138,7 +145,8 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     @Override
     public Mono<UnifiedResponse> embedding(UnifiedRequest request) {
         Map<String, Object> requestBody = buildEmbeddingRequestBody(request);
-        return withKeyDegradedRetry(request, config -> {
+        String providerCode = resolveRuntimeConfig(request).providerName();
+        Mono<UnifiedResponse> call = withKeyDegradedRetry(request, config -> {
             Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
                     .post()
                     .uri(EMBEDDINGS_PATH)
@@ -154,10 +162,12 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 responseMono = responseMono.retryWhen(buildRetrySpec(config, getStatsContext(request)));
             }
 
-            return withCircuitBreaker(config.providerName(), request.getModel(), responseMono)
+            return responseMono
                     .onErrorMap(this::mapTransportError)
                     .map(this::parseEmbeddingResponse);
         });
+        return withCircuitBreaker(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     private Map<String, Object> buildEmbeddingRequestBody(UnifiedRequest request) {
@@ -216,27 +226,30 @@ public class OpenAiProviderClient extends AbstractProviderClient {
 
     @Override
     public Mono<UnifiedResponse> rerank(UnifiedRequest request) {
-        ProviderRuntimeConfig config = resolveRuntimeConfig(request);
         Map<String, Object> requestBody = buildRerankRequestBody(request);
+        String providerCode = resolveRuntimeConfig(request).providerName();
+        Mono<UnifiedResponse> call = withKeyDegradedRetry(request, config -> {
+            Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
+                    .post()
+                    .uri(RERANK_PATH)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .body(BodyInserters.fromValue(requestBody))
+                    .retrieve()
+                    .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
+                    .bodyToMono(JsonNode.class)
+                    .timeout(Duration.ofSeconds(config.timeoutSeconds()));
 
-        Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
-                .post()
-                .uri(RERANK_PATH)
-                .contentType(MediaType.APPLICATION_JSON)
-                .accept(MediaType.APPLICATION_JSON)
-                .body(BodyInserters.fromValue(requestBody))
-                .retrieve()
-                .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
-                .bodyToMono(JsonNode.class)
-                .timeout(Duration.ofSeconds(config.timeoutSeconds()));
+            if (config.maxRetries() > 0) {
+                responseMono = responseMono.retryWhen(buildRetrySpec(config, getStatsContext(request)));
+            }
 
-        if (config.maxRetries() > 0) {
-            responseMono = responseMono.retryWhen(buildRetrySpec(config, getStatsContext(request)));
-        }
-
-        return withCircuitBreaker(config.providerName(), request.getModel(), responseMono)
-                .onErrorMap(this::mapTransportError)
-                .map(this::parseRerankResponse);
+            return responseMono
+                    .onErrorMap(this::mapTransportError)
+                    .map(this::parseRerankResponse);
+        });
+        return withCircuitBreaker(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     private Map<String, Object> buildRerankRequestBody(UnifiedRequest request) {
@@ -669,6 +682,13 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     private List<Map<String, Object>> buildTools(List<UnifiedTool> tools) {
         List<Map<String, Object>> result = new ArrayList<>();
         for (UnifiedTool tool : tools) {
+            // OpenAI Chat Completions 仅支持具名 function 工具，跳过来自 Responses/Anthropic/Gemini 的无名服务端内置工具
+            if (tool.getName() == null || tool.getName().isBlank()
+                    || (tool.getToolCategory() != null && tool.getToolCategory().startsWith("server_"))) {
+                log.debug("[OpenAI] 跳过非 function 工具: name={}, category={}, type={}",
+                        tool.getName(), tool.getToolCategory(), tool.getType());
+                continue;
+            }
             Map<String, Object> function = new LinkedHashMap<>();
             function.put("name", tool.getName());
             if (tool.getDescription() != null) {
@@ -681,7 +701,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 function.put("strict", tool.getStrict());
             }
             result.add(Map.of(
-                    "type", tool.getType() == null ? "function" : tool.getType(),
+                    "type", "function",
                     "function", function
             ));
         }
@@ -712,6 +732,9 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         }
         Map<String, Object> jsonSchema = new LinkedHashMap<>();
         jsonSchema.put("name", format.getName());
+        if (format.getDescription() != null) {
+            jsonSchema.put("description", format.getDescription());
+        }
         if (format.getStrict() != null) {
             jsonSchema.put("strict", format.getStrict());
         }
@@ -870,10 +893,14 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             return Flux.error(new GatewayException(ErrorCode.STREAM_PARSE_ERROR, "failed to parse upstream stream chunk"));
         }
 
-        if (chunk.has("error")) {
+        if (chunk.hasNonNull("error")) {
             JsonNode error = chunk.path("error");
-            return Flux.error(isContextLengthError(error) ? upstreamEventError(error, "context length exceeded")
-                    : new GatewayException(ErrorCode.PROVIDER_ERROR, "provider stream failed"));
+            if (isContextLengthError(error)) {
+                return Flux.error(upstreamEventError(error, "context length exceeded"));
+            }
+            String errMsg = error.isTextual() ? error.asText()
+                    : error.path("message").asText("provider stream failed");
+            return Flux.error(new GatewayException(ErrorCode.PROVIDER_ERROR, errMsg));
         }
 
         JsonNode usageNode = chunk.get("usage");
@@ -883,7 +910,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         // 需要提取 usage 为 "usage_only" 事件，供统计层采集
         if (!choices.isArray() || choices.isEmpty()) {
             if (usageNode != null && !usageNode.isNull() && !usageNode.isMissingNode()) {
-                state.pendingUsage = parseUsage(usageNode);
+                state.pendingUsage = parseOpenAiUsage(usageNode);
                 UnifiedStreamEvent usageEvent = new UnifiedStreamEvent();
                 usageEvent.setType("usage_only");
                 usageEvent.setUsage(state.pendingUsage);
@@ -972,7 +999,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 doneEvent.setOutputIndex(index);
                 doneEvent.setFinishReason(finishNode.asText());
                 // 当前 chunk 的 usage 可能为 null（标准 OpenAI 行为），回退到已捕获的 pendingUsage
-                UnifiedUsage usage = parseUsage(usageNode);
+                UnifiedUsage usage = parseOpenAiUsage(usageNode);
                 doneEvent.setUsage(usage != null ? usage : state.pendingUsage);
                 // 解析 logprobs（当请求 logprobs=true 时，上游在携带 finish_reason 的 chunk 中返回 choices[0].logprobs）
                 JsonNode logprobsNode = choice.get("logprobs");
@@ -983,6 +1010,18 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             }
         }
         return Flux.fromIterable(events);
+    }
+
+    /** 解析 OpenAI usage（含 completion_tokens_details.reasoning_tokens，流式与非流式共用） */
+    private UnifiedUsage parseOpenAiUsage(JsonNode usageNode) {
+        UnifiedUsage usage = parseUsage(usageNode);
+        if (usageNode != null && usage != null && usageNode.has("completion_tokens_details")) {
+            JsonNode details = usageNode.get("completion_tokens_details");
+            if (details.has("reasoning_tokens") && !details.get("reasoning_tokens").isNull()) {
+                usage.setReasoningTokens(details.get("reasoning_tokens").asInt());
+            }
+        }
+        return usage;
     }
 
     /**

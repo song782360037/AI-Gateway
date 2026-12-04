@@ -58,6 +58,9 @@ public class RequestStatsContext {
     /** API Key 前缀（脱敏） */
     private String apiKeyPrefix;
 
+    /** API Key SHA-256 哈希（运行时临时用于 TPM 限流记账，不持久化） */
+    private transient String apiKeyHash;
+
     /** 本次请求使用的提供商 API Key（脱敏，前8后4） */
     private String providerApiKeyMasked;
 

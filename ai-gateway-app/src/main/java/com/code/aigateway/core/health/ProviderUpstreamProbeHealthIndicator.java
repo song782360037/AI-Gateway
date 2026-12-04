@@ -68,11 +68,14 @@ public class ProviderUpstreamProbeHealthIndicator implements ReactiveHealthIndic
                 .filter(e -> e.getValue() != null && e.getValue().enabled())
                 .collect(LinkedHashMap::new, (m, e) -> m.put(e.getKey(), e.getValue()), LinkedHashMap::putAll);
         if (enabled.isEmpty()) {
+            cache.clear();
             return Mono.just(Health.down()
                     .withDetail("reason", "no enabled providers")
                     .withDetail("totalProviders", 0)
                     .build());
         }
+        // 清理已删除或已禁用的提供商缓存，避免长周期内存泄漏
+        cache.keySet().retainAll(enabled.keySet());
 
         return reactor.core.publisher.Flux.fromIterable(enabled.keySet())
                 .flatMap(code -> probeCached(code).map(r -> Map.entry(code, r)), PROBE_CONCURRENCY)

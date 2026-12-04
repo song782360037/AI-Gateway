@@ -88,11 +88,10 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
     @Override
     public Mono<UnifiedResponse> chat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, false);
-        return withKeyDegradedRetry(request, config -> {
-            // 诊断：记录发送到上游的请求体摘要
+        String providerCode = resolveRuntimeConfig(request).providerName();
+        Mono<UnifiedResponse> call = withKeyDegradedRetry(request, config -> {
             log.debug("[OpenAI Responses] 发送非流式请求, provider={}, model={}, bodyKeys={}",
-                    config.providerName(), request.getModel(),
-                    requestBody.keySet());
+                    config.providerName(), request.getModel(), requestBody.keySet());
 
             Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
                     .post()
@@ -109,35 +108,37 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                 responseMono = responseMono.retryWhen(buildRetrySpec(config, getStatsContext(request)));
             }
 
-            return withCircuitBreaker(config.providerName(), request.getModel(), responseMono)
+            return responseMono
                     .onErrorMap(this::mapTransportError)
                     .map(this::parseResponse);
         });
+        return withCircuitBreaker(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     @Override
     public Flux<UnifiedStreamEvent> streamChat(UnifiedRequest request) {
         Map<String, Object> requestBody = buildRequestBody(request, true);
+        String providerCode = resolveRuntimeConfig(request).providerName();
         AtomicBoolean firstTokenReceived = new AtomicBoolean(false);
 
-        return withStreamKeyDegradedRetry(request, config -> {
+        Flux<UnifiedStreamEvent> call = withStreamKeyDegradedRetry(request, config -> {
             // 每次 Key 重试使用全新的解析器，避免残留脏数据
             OpenAiResponsesStreamParser state = new OpenAiResponsesStreamParser();
-            // 诊断：记录发送到上游的请求体摘要
             log.debug("[OpenAI Responses] 发送流式请求, provider={}, model={}, bodyKeys={}",
-                    config.providerName(), request.getModel(),
-                    requestBody.keySet());
+                    config.providerName(), request.getModel(), requestBody.keySet());
 
-            Flux<ServerSentEvent<String>> sseFlux = buildWebClient(config, extractCorrelationId(request))
-                    .post()
-                    .uri(RESPONSES_PATH)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .accept(MediaType.TEXT_EVENT_STREAM)
-                    .body(BodyInserters.fromValue(requestBody))
-                    .retrieve()
-                    .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
-                    .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
-                    .timeout(Duration.ofSeconds(config.timeoutSeconds()));
+            Flux<ServerSentEvent<String>> sseFlux = applyStreamTimeouts(
+                    buildWebClient(config, extractCorrelationId(request))
+                            .post()
+                            .uri(RESPONSES_PATH)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .accept(MediaType.TEXT_EVENT_STREAM)
+                            .body(BodyInserters.fromValue(requestBody))
+                            .retrieve()
+                            .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
+                            .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {}),
+                    config);
 
             if (config.maxRetries() > 0) {
                 sseFlux = sseFlux
@@ -145,12 +146,14 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                         .retryWhen(buildStreamRetrySpec(config, firstTokenReceived, getStatsContext(request)));
             }
 
-            return withCircuitBreakerFlux(config.providerName(), request.getModel(), sseFlux)
+            return sseFlux
                     .onErrorMap(this::mapTransportError)
                     .concatMap(event -> parseStreamEvent(event, state,
                             "openai-responses".equals(request.getRequestProtocol()) && request.getNativeHistory() != null
                                     && request.getNativeHistory().containsKey("input")));
         }, firstTokenReceived);
+        return withCircuitBreakerFlux(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     // ==================== 请求构建 ====================
@@ -217,6 +220,11 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                 body.put("tool_choice", toolChoice);
             }
         }
+        if (request.getGenerationConfig() != null && request.getGenerationConfig().getParallelToolCalls() != null) {
+            body.put("parallel_tool_calls", request.getGenerationConfig().getParallelToolCalls());
+        } else if (request.getToolChoice() != null && Boolean.TRUE.equals(request.getToolChoice().getDisableParallelToolUse())) {
+            body.put("parallel_tool_calls", false);
+        }
         // 结构化输出：其他协议的 response_format 映射为 Responses 的 text.format
         //（同协议时下方原生回放会直接使用客户端的 text 字段）
         if (request.getResponseFormat() != null) {
@@ -225,7 +233,7 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         // 同协议：网关没有统一表示的 Responses 专有参数原样回放，避免重建丢失
         preserveNativeHistory(request, body, "openai-responses", "input", "instructions", "text",
                 "include", "truncation", "store", "conversation", "service_tier", "prompt_cache_key",
-                "safety_identifier", "background", "max_tool_calls", "top_logprobs", "metadata");
+                "prompt_cache_retention", "safety_identifier", "background", "max_tool_calls", "top_logprobs", "metadata");
         if (!toolsDisabled) {
             preserveNativeHistory(request, body, "openai-responses", "tool_choice");
         }
@@ -357,6 +365,11 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
                 }
             } else if ("image".equals(part.getType())) {
                 contentList.add(buildResponsesImageContent(part));
+            } else if (UnifiedPart.TYPE_FILE.equals(part.getType())) {
+                Map<String, Object> filePart = buildResponsesFileContent(part);
+                if (filePart != null) {
+                    contentList.add(filePart);
+                }
             }
         }
 
@@ -403,6 +416,26 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
             imageContent.put("detail", part.getAttributes().get("detail"));
         }
         return imageContent;
+    }
+
+    /** 构建 Responses API input_file content 项（跨协议多模态文件透传） */
+    private Map<String, Object> buildResponsesFileContent(UnifiedPart part) {
+        Map<String, Object> fileContent = new LinkedHashMap<>();
+        fileContent.put("type", "input_file");
+        if (part.getFileName() != null && !part.getFileName().isBlank()) {
+            fileContent.put("filename", part.getFileName());
+        }
+        if (part.getBase64Data() != null && !part.getBase64Data().isBlank()) {
+            String mime = part.getFileMimeType() != null ? part.getFileMimeType()
+                    : (part.getMimeType() != null ? part.getMimeType() : "application/pdf");
+            fileContent.put("file_data", "data:" + mime + ";base64," + part.getBase64Data());
+            return fileContent;
+        }
+        if (part.getFileUri() != null && !part.getFileUri().isBlank()) {
+            fileContent.put("file_url", part.getFileUri());
+            return fileContent;
+        }
+        return null;
     }
 
     /**
@@ -605,6 +638,7 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
         UnifiedOutput output = new UnifiedOutput();
         output.setRole("assistant");
         List<UnifiedPart> outputParts = new ArrayList<>();
+        outputParts.addAll(textParts);
         if (!textBuilder.isEmpty()) {
             UnifiedPart part = new UnifiedPart();
             part.setType("text");

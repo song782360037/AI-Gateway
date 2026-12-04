@@ -69,7 +69,9 @@ public class TokenEstimator {
         if (request.getMessages() != null) {
             for (UnifiedMessage msg : request.getMessages()) {
                 total += MESSAGE_OVERHEAD_TOKENS;
-                total += encoding.encode(msg.getRole()).size();
+                if (msg.getRole() != null) {
+                    total += encoding.encode(msg.getRole()).size();
+                }
 
                 // 文本 / thinking 内容
                 if (msg.getParts() != null) {
@@ -83,7 +85,9 @@ public class TokenEstimator {
                 // assistant 消息中的工具调用
                 if (msg.getToolCalls() != null) {
                     for (UnifiedToolCall tc : msg.getToolCalls()) {
-                        total += encoding.encode(tc.getToolName()).size();
+                        if (tc.getToolName() != null) {
+                            total += encoding.encode(tc.getToolName()).size();
+                        }
                         if (tc.getArgumentsJson() != null) {
                             total += encoding.encode(tc.getArgumentsJson()).size();
                         }
@@ -95,7 +99,11 @@ public class TokenEstimator {
         // 工具定义：每条独立编码
         if (request.getTools() != null) {
             for (UnifiedTool tool : request.getTools()) {
-                total += encoding.encode(tool.getName()).size();
+                if (tool.getName() != null) {
+                    total += encoding.encode(tool.getName()).size();
+                } else if (tool.getType() != null) {
+                    total += encoding.encode(tool.getType()).size();
+                }
                 if (tool.getDescription() != null) {
                     total += encoding.encode(tool.getDescription()).size();
                 }
@@ -120,6 +128,16 @@ public class TokenEstimator {
         }
 
         return total;
+    }
+
+    /**
+     * 估算纯文本片段的 token 数（用于流式客户端中途断开且上游未返回 usage 时的输出兜底估算）
+     */
+    public int estimateText(String text, String targetModel) {
+        if (text == null || text.isEmpty()) {
+            return 0;
+        }
+        return selectEncoding(targetModel).encode(text).size();
     }
 
     /**

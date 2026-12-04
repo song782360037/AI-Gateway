@@ -1,9 +1,11 @@
 package com.code.aigateway.core.service;
 
+import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.capability.CapabilityChecker;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.model.StreamContext;
+import com.code.aigateway.core.token.TokenEstimator;
 import com.code.aigateway.sdk.model.UnifiedReasoningConfig;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import com.code.aigateway.sdk.model.UnifiedStreamEvent;
@@ -20,10 +22,14 @@ import com.code.aigateway.provider.AbstractProviderClient;
 import com.code.aigateway.provider.ProviderClient;
 import com.code.aigateway.provider.ProviderClientFactory;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -46,7 +52,12 @@ import java.util.concurrent.atomic.AtomicReference;
 @Service
 public class ChatGatewayService extends AbstractGatewayService {
 
+    private static final int MAX_CANCEL_TEXT_CAPTURE_CHARS = 512 * 1024;
+
     private final ObjectMapper objectMapper;
+
+    @Autowired(required = false)
+    private TokenEstimator tokenEstimator;
 
     public ChatGatewayService(ModelRouter modelRouter, CapabilityChecker capabilityChecker,
                                ProviderClientFactory providerClientFactory,
@@ -67,20 +78,42 @@ public class ChatGatewayService extends AbstractGatewayService {
     }
 
     /**
-     * 处理流式聊天请求（含 usage 统计 + 故障转移）
+     * 处理流式聊天请求（向后兼容入口：错误统一编码为流内错误事件）。
      */
     public Flux<?> streamChat(Object rawRequest, ProtocolAdapter adapter, RequestStatsContext context) {
+        return streamChatInternal(rawRequest, adapter, context, false);
+    }
+
+    /**
+     * 处理 HTTP 入口的流式聊天请求：
+     * <ul>
+     *   <li>首帧未发出前出错：不吞掉异常，向外传播以便 Controller 返回真实 HTTP 状态码与 Retry-After；</li>
+     *   <li>首帧已发出后出错：编码为协议规范的流内错误事件（含 Anthropic event: error）；</li>
+     *   <li>SSE 协议在长思考沉默期自动下发 {@code : keep-alive} 注释心跳防代理 524 断连；</li>
+     *   <li>客户端中途断连且上游未回 usage 时，基于已下发文本本地估算 Token 兜底计费。</li>
+     * </ul>
+     */
+    public Flux<ServerSentEvent<String>> streamChatForHttp(Object rawRequest, ProtocolAdapter adapter, RequestStatsContext context) {
+        return streamChatInternal(rawRequest, adapter, context, true);
+    }
+
+    private Flux<ServerSentEvent<String>> streamChatInternal(Object rawRequest,
+                                                             ProtocolAdapter adapter,
+                                                             RequestStatsContext context,
+                                                             boolean propagatePreStreamError) {
         UnifiedRequest unifiedRequest = adapter.parse(rawRequest);
         onPreRoute(unifiedRequest, context);
         applyActiveRequestInfo(unifiedRequest, context);
         List<RouteResult> candidates = resolveCandidates(unifiedRequest, context);
         String correlationId = context != null ? context.getCorrelationId() : null;
 
-        String responseId = "chatcmpl-" + UUID.randomUUID();
+        String responseId = generateResponseId(adapter.getProtocolType());
         long created = Instant.now().getEpochSecond();
         AtomicReference<UnifiedUsage> finalUsageRef = new AtomicReference<>();
         AtomicReference<UnifiedStreamEvent> deferredEnd = new AtomicReference<>();
         AtomicBoolean downstreamFinished = new AtomicBoolean(false);
+        AtomicBoolean firstFrameEmitted = new AtomicBoolean(false);
+        StringBuilder emittedTextForCancelBilling = new StringBuilder();
 
         // StreamContext 必须在流链外创建，确保首 token 延迟统计标志跨事件共享
         String streamModel = context != null && context.getRouteResult() != null
@@ -90,7 +123,7 @@ public class ChatGatewayService extends AbstractGatewayService {
 
         AtomicReference<Throwable> streamErrorRef = new AtomicReference<>();
 
-        return Flux.concat(
+        Flux<ServerSentEvent<String>> mainStream = Flux.concat(
                     // 流起始事件（如 Anthropic 的 message_start）
                     adapter.initialStreamEvents(streamCtx),
                     // 主事件流：每个 UnifiedStreamEvent 可能产生 0~N 个 SSE 事件
@@ -108,14 +141,13 @@ public class ChatGatewayService extends AbstractGatewayService {
                                     if (isTerminalStreamEvent(event)) {
                                         terminalEventSeen.set(true);
                                     }
+                                    captureEmittedText(event, emittedTextForCancelBilling);
                                 })
                                 .concatWith(Flux.defer(() -> terminalEventSeen.get() ? Flux.empty()
                                         : Flux.error(new GatewayException(ErrorCode.PROVIDER_ERROR,
                                                 "Upstream stream closed before its terminal event"))));
                     }, correlationId, context)
                             .doOnNext(event -> {
-                                // "done" 事件携带 finish_reason 和可能的 usage。
-                                // "usage_only" 事件来自 OpenAI 的 usage-only chunk（choices:[]）。
                                 if ((isTerminalStreamEvent(event) || "usage_only".equals(event.getType()))
                                         && event.getUsage() != null) {
                                     finalUsageRef.set(event.getUsage());
@@ -129,7 +161,6 @@ public class ChatGatewayService extends AbstractGatewayService {
                                 }
                                 var encoded = adapter.encodeStreamEvent(event, streamCtx);
                                 if (isTerminalStreamEvent(event) && adapter.getProtocolType() == ProtocolType.OPENAI_CHAT) {
-                                    // These protocols expose finish_reason in their unnamed final chunk.
                                     return encoded.doOnNext(frame -> downstreamFinished.set(true));
                                 }
                                 return encoded;
@@ -150,15 +181,23 @@ public class ChatGatewayService extends AbstractGatewayService {
                     Flux.defer(() -> adapter.terminalStreamEvents(streamCtx))
                 )
                 .doOnNext(frame -> {
+                    firstFrameEmitted.set(true);
                     String name = frame.event();
                     if ("message_stop".equals(name) || "response.completed".equals(name)
                             || "response.incomplete".equals(name)) {
                         downstreamFinished.set(true);
                     }
                 })
-                .doOnError(ex -> requestStatsCollector.collectError(context, ex))
+                .doOnError(ex -> {
+                    requestStatsCollector.collectError(context, ex);
+                    recordFailureFeedback(context, ex);
+                })
                 .onErrorResume(ex -> {
                     streamErrorRef.set(ex);
+                    // HTTP 延迟提交模式且首帧尚未发出：向外传播异常，由 GlobalExceptionHandler 返回真实 HTTP 状态码
+                    if (propagatePreStreamError && !firstFrameEmitted.get()) {
+                        return Flux.error(ex);
+                    }
                     streamCtx.sdkContext().setIncludeChatUsage(false);
                     var errorEvents = adapter.encodeStreamError(ex, streamCtx);
                     return adapter.getProtocolType() == ProtocolType.OPENAI_CHAT
@@ -171,21 +210,105 @@ public class ChatGatewayService extends AbstractGatewayService {
                     }
                     if (streamErrorRef.get() == null) {
                         requestStatsCollector.collectStreamSuccess(context, finalUsageRef.get());
+                        long latency = streamCtx.getFirstTokenLatencyMs() >= 0
+                                ? streamCtx.getFirstTokenLatencyMs()
+                                : (context != null ? context.elapsedMs() : 0L);
+                        recordSuccessFeedback(unifiedRequest, context, finalUsageRef.get(), latency);
                     }
                 })
                 .doOnCancel(() -> {
-                    // 记录首token响应时间（仅流式请求支持）
                     if (context != null && streamCtx.getFirstTokenLatencyMs() >= 0) {
                         context.setFirstTokenLatencyMs(streamCtx.getFirstTokenLatencyMs());
                     }
                     if (streamErrorRef.get() == null) {
                         if (downstreamFinished.get()) {
                             requestStatsCollector.collectStreamSuccess(context, finalUsageRef.get());
+                            long latency = streamCtx.getFirstTokenLatencyMs() >= 0
+                                    ? streamCtx.getFirstTokenLatencyMs()
+                                    : (context != null ? context.elapsedMs() : 0L);
+                            recordSuccessFeedback(unifiedRequest, context, finalUsageRef.get(), latency);
                         } else {
-                            requestStatsCollector.collectStreamCancelled(context, finalUsageRef.get());
+                            UnifiedUsage cancelUsage = finalUsageRef.get();
+                            if (cancelUsage == null) {
+                                cancelUsage = estimateCancelFallbackUsage(
+                                        unifiedRequest, streamCtx.getModel(), emittedTextForCancelBilling);
+                            }
+                            requestStatsCollector.collectStreamCancelled(context, cancelUsage);
+                            recordTpmIfEnabled(context, cancelUsage);
                         }
                     }
                 });
+
+        // SSE 协议（非 Gemini NDJSON）启用长思考沉默期心跳注释帧，防止 Nginx/ALB/Cloudflare 524 切断连接
+        int keepaliveSeconds = propagatePreStreamError && adapter.isSse() && gatewayProperties != null
+                && gatewayProperties.getHttpClient() != null
+                ? gatewayProperties.getHttpClient().getSseKeepaliveSeconds() : 0;
+        if (keepaliveSeconds > 0) {
+            Sinks.One<Void> doneSignal = Sinks.one();
+            Flux<ServerSentEvent<String>> keepaliveFlux = Flux.interval(Duration.ofSeconds(keepaliveSeconds))
+                    .map(tick -> {
+                        firstFrameEmitted.set(true);
+                        return ServerSentEvent.<String>builder().comment("keep-alive").build();
+                    })
+                    .takeUntilOther(doneSignal.asMono());
+            return Flux.merge(
+                    mainStream.doFinally(sig -> doneSignal.tryEmitEmpty()),
+                    keepaliveFlux
+            );
+        }
+        return mainStream;
+    }
+
+    private static String generateResponseId(ProtocolType protocol) {
+        String id = UUID.randomUUID().toString();
+        if (protocol == null) {
+            return "chatcmpl-" + id;
+        }
+        return switch (protocol) {
+            case ANTHROPIC -> "msg_" + id;
+            case OPENAI_RESPONSES -> "resp_" + id;
+            case GEMINI -> "gemini-" + id;
+            default -> "chatcmpl-" + id;
+        };
+    }
+
+    private static void captureEmittedText(UnifiedStreamEvent event, StringBuilder collector) {
+        if (event == null || collector.length() >= MAX_CANCEL_TEXT_CAPTURE_CHARS) {
+            return;
+        }
+        String chunk = null;
+        if ("text_delta".equals(event.getType())) {
+            chunk = event.getTextDelta();
+        } else if ("thinking_delta".equals(event.getType())) {
+            chunk = event.getThinkingDelta();
+        } else if ("tool_call_delta".equals(event.getType())) {
+            chunk = event.getArgumentsDelta();
+        }
+        if (chunk != null && !chunk.isEmpty()) {
+            int remaining = MAX_CANCEL_TEXT_CAPTURE_CHARS - collector.length();
+            collector.append(chunk.length() <= remaining ? chunk : chunk.substring(0, remaining));
+        }
+    }
+
+    /** 流式客户端中途 Cancel 且上游未返回 usage 时，基于已下发文本与请求体进行本地 Token 估算兜底计费 */
+    private UnifiedUsage estimateCancelFallbackUsage(UnifiedRequest request, String targetModel, StringBuilder emittedText) {
+        if (tokenEstimator == null || emittedText.isEmpty()) {
+            return null;
+        }
+        try {
+            int outputTokens = tokenEstimator.estimateText(emittedText.toString(), targetModel);
+            int inputTokens = tokenEstimator.estimate(request, targetModel);
+            if (inputTokens <= 0 && outputTokens <= 0) {
+                return null;
+            }
+            UnifiedUsage fallback = new UnifiedUsage();
+            fallback.setInputTokens(inputTokens);
+            fallback.setOutputTokens(outputTokens);
+            fallback.setTotalTokens(inputTokens + outputTokens);
+            return fallback;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     // ==================== Chat 特有逻辑 ====================

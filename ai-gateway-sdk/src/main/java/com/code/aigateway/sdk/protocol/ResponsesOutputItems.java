@@ -12,6 +12,7 @@ import java.util.Map;
 final class ResponsesOutputItems {
     final List<Map<String, Object>> items = new ArrayList<>();
     final Map<Integer, StringBuilder> fragments = new LinkedHashMap<>();
+    final Map<Integer, StringBuilder> signatures = new LinkedHashMap<>();
     final Map<Integer, Integer> toolsBySlot = new HashMap<>();
     private final StreamRetentionBudget budget = new StreamRetentionBudget();
     private final ToolCallSlots slots = new ToolCallSlots(budget);
@@ -33,10 +34,24 @@ final class ResponsesOutputItems {
         fragments.get(index).append(value);
     }
 
+    /** Accumulate chunked signature deltas for a reasoning output item. */
+    void appendSignature(int index, String value) {
+        if (value == null || value.isEmpty()) return;
+        budget.reserveText(value);
+        signatures.computeIfAbsent(index, ignored -> new StringBuilder()).append(value);
+    }
+
+    /** Return accumulated signature text (or null if none) and release buffer reference. */
+    String consumeSignature(int index) {
+        StringBuilder sb = signatures.remove(index);
+        return sb != null && !sb.isEmpty() ? sb.toString() : null;
+    }
+
     /** Drop snapshots once the terminal event has been serialized. */
     void clear() {
         items.clear();
         fragments.clear();
+        signatures.clear();
         toolsBySlot.clear();
         slots.clear();
         budget.clear();

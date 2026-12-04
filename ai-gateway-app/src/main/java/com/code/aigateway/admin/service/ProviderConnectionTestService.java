@@ -10,8 +10,10 @@ import com.code.aigateway.provider.ProviderType;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
@@ -43,13 +45,25 @@ public class ProviderConnectionTestService {
     /** 连接测试专用超时，不宜过长 */
     private static final int TEST_TIMEOUT_SECONDS = 10;
 
-    /** 最近一次 loadTestContext 返回 null 的原因 */
-    private String lastLoadFailureReason;
+    /** 最近一次 loadTestContext 返回 null 的原因（ThreadLocal 隔离，避免并发串扰） */
+    private final ThreadLocal<String> lastLoadFailureReason = new ThreadLocal<>();
 
     private final ProviderConfigMapper providerConfigMapper;
     private final ProviderApiKeyMapper providerApiKeyMapper;
     private final ApiKeyEncryptor apiKeyEncryptor;
     private final WebClient.Builder webClientBuilder;
+
+    @Autowired(required = false)
+    private ReactorClientHttpConnector clientHttpConnector;
+
+    /** 构建独立隔离的 WebClient，绝不修改共享的 webClientBuilder 实例 */
+    private WebClient buildIsolatedClient(String baseUrl) {
+        WebClient.Builder cloned = webClientBuilder.clone().baseUrl(baseUrl);
+        if (clientHttpConnector != null) {
+            cloned.clientConnector(clientHttpConnector);
+        }
+        return cloned.build();
+    }
 
     /**
      * 加载提供商配置并解密 API Key（阻塞操作，调用方需切线程）
@@ -65,7 +79,7 @@ public class ProviderConnectionTestService {
      * 获取最近一次 loadTestContext 返回 null 的原因
      */
     public String getLoadFailureReason() {
-        return lastLoadFailureReason;
+        return lastLoadFailureReason.get();
     }
 
     /**
@@ -82,14 +96,14 @@ public class ProviderConnectionTestService {
      * 公共加载逻辑：从 ProviderConfigDO 构建 TestContext（解密 API Key）
      */
     private TestContext loadContext(ProviderConfigDO config, String scene) {
-        lastLoadFailureReason = null;
+        lastLoadFailureReason.remove();
         if (config == null) {
-            lastLoadFailureReason = "提供商配置不存在";
+            lastLoadFailureReason.set("提供商配置不存在");
             return null;
         }
         List<ProviderApiKeyDO> keys = providerApiKeyMapper.selectEnabledByProviderCode(config.getProviderCode());
         if (keys.isEmpty() && !config.isNoAuth()) {
-            lastLoadFailureReason = "提供商 " + config.getProviderCode() + " 无可用 API Key，请添加并启用至少一个 Key";
+            lastLoadFailureReason.set("提供商 " + config.getProviderCode() + " 无可用 API Key，请添加并启用至少一个 Key");
             log.warn("[{}] Provider {} 无可用 API Key", scene, config.getProviderCode());
             return null;
         }
@@ -120,8 +134,7 @@ public class ProviderConnectionTestService {
      * 解析响应体中 data[].id 字段
      */
     private Mono<List<String>> fetchOpenAiModels(String baseUrl, String apiKey) {
-        WebClient.RequestHeadersSpec<?> request = webClientBuilder.baseUrl(baseUrl)
-                .build()
+        WebClient.RequestHeadersSpec<?> request = buildIsolatedClient(baseUrl)
                 .get()
                 .uri("/v1/models")
                 .accept(MediaType.APPLICATION_JSON);
@@ -178,8 +191,7 @@ public class ProviderConnectionTestService {
     private Mono<ConnectionTestResult> testOpenAi(String baseUrl, String apiKey) {
         long startMs = System.currentTimeMillis();
 
-        WebClient.RequestHeadersSpec<?> request = webClientBuilder.baseUrl(baseUrl)
-                .build()
+        WebClient.RequestHeadersSpec<?> request = buildIsolatedClient(baseUrl)
                 .get()
                 .uri("/v1/models")
                 .accept(MediaType.APPLICATION_JSON);
@@ -195,30 +207,18 @@ public class ProviderConnectionTestService {
     }
 
     /**
-     * Anthropic 测试：POST /v1/messages
-     * <p>Anthropic 没有轻量级的 models list 接口，发送最小化消息请求。
-     * 注意：此请求会消耗约 1 个 output token，产生极少费用。</p>
+     * Anthropic 测试：GET /v1/models（零 token 消耗）
+     * <p>Anthropic 官方及主流兼容渠道均提供 GET /v1/models 验证连通性与认证，不消耗任何 token 费用，
+     * 也不会因硬编码特定模型下线导致误报不可用。</p>
      */
     private Mono<ConnectionTestResult> testAnthropic(String baseUrl, String apiKey) {
         long startMs = System.currentTimeMillis();
 
-        // 构造最小化请求体，仅需验证连通性和认证
-        String requestBody = """
-                {
-                  "model": "claude-3-5-haiku-20241022",
-                  "max_tokens": 1,
-                  "messages": [{"role": "user", "content": "hi"}]
-                }
-                """;
-
-        WebClient.RequestHeadersSpec<?> request = webClientBuilder.baseUrl(baseUrl)
-                .build()
-                .post()
-                .uri("/v1/messages")
+        WebClient.RequestHeadersSpec<?> request = buildIsolatedClient(baseUrl)
+                .get()
+                .uri("/v1/models")
                 .header("anthropic-version", "2023-06-01")
-                .contentType(MediaType.APPLICATION_JSON)
-                .accept(MediaType.APPLICATION_JSON)
-                .bodyValue(requestBody);
+                .accept(MediaType.APPLICATION_JSON);
         return withAuthHeader(request, apiKey, "x-api-key", false)
                 .retrieve()
                 .toBodilessEntity()
@@ -237,8 +237,7 @@ public class ProviderConnectionTestService {
     private Mono<ConnectionTestResult> testGemini(String baseUrl, String apiKey) {
         long startMs = System.currentTimeMillis();
 
-        WebClient.RequestHeadersSpec<?> request = webClientBuilder.baseUrl(baseUrl)
-                .build()
+        WebClient.RequestHeadersSpec<?> request = buildIsolatedClient(baseUrl)
                 .get()
                 .uri("/v1beta/models")
                 .accept(MediaType.APPLICATION_JSON);

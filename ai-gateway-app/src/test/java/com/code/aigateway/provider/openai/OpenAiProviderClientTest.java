@@ -610,7 +610,7 @@ class OpenAiProviderClientTest {
                     assertTrue(error instanceof GatewayException);
                     GatewayException gatewayException = (GatewayException) error;
                     assertEquals(ErrorCode.PROVIDER_ERROR, gatewayException.getErrorCode());
-                    assertEquals("provider stream failed", gatewayException.getMessage());
+                    assertEquals("upstream denied request", gatewayException.getMessage());
                 })
                 .verify();
     }

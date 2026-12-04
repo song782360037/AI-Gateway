@@ -283,6 +283,24 @@ public class FailoverStrategy {
                                                  RouteResult candidate,
                                                  CandidateAttemptRecorder recorder,
                                                  RequestStatsContext context) {
+        // 单候选非流式同样检查熔断状态，与多候选/流式分支保持一致，避免漏记 circuitOpenSkippedCount 及误报 502
+        if (circuitBreakerManager.isCircuitOpen(candidate.getProviderName(), candidate.getTargetModel())) {
+            TraceDetails.CircuitBreakerInfo cbInfo = getCircuitDiagnosticsSafe(candidate);
+            String circuitMsg = cbInfo != null && cbInfo.getTriggerReason() != null
+                    ? cbInfo.getTriggerReason() : "circuit-open";
+            TraceDetails.FailoverDecision decision = TraceDetails.FailoverDecision.builder()
+                    .action("ALL_FAILED")
+                    .reason("唯一候选熔断已打开，无其他备用通道可降级")
+                    .build();
+            recorder.record(0, candidate, "CIRCUIT_OPEN", circuitMsg, null, "CIRCUIT_OPEN", 0, null, cbInfo, decision);
+            if (context != null) {
+                context.incrementCircuitOpenSkippedCount();
+                markTerminalStage(context, "FAILOVER");
+            }
+            recorder.finalize(null);
+            return Mono.error(new GatewayException(ErrorCode.PROVIDER_CIRCUIT_OPEN, "provider circuit is open"));
+        }
+
         recorder.beginAttempt();
         long attemptStart = System.currentTimeMillis();
         int retryStart = recorder.retryCount();
@@ -393,6 +411,7 @@ public class FailoverStrategy {
                 case PROVIDER_TIMEOUT -> hadRetry
                         ? "上游请求超时且指数退避重试已耗尽"
                         : "上游请求超时";
+                case PROVIDER_OVERLOADED -> "上游服务过载（529/overloaded_error），切换备用候选";
                 case CONTEXT_LENGTH_EXCEEDED -> "输入超出当前模型上下文窗口，尝试更大容量的备用候选";
                 case PROVIDER_CIRCUIT_OPEN -> "调用过程中熔断器打开";
                 default -> "上游调用异常（" + gwEx.getErrorCode().name() + "）";

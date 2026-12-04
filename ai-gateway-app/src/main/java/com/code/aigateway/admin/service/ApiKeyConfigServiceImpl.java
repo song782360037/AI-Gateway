@@ -9,8 +9,10 @@ import com.code.aigateway.admin.model.rsp.ApiKeyConfigCreateRsp;
 import com.code.aigateway.admin.model.rsp.ApiKeyConfigRsp;
 import com.code.aigateway.common.exception.BizException;
 import com.code.aigateway.common.result.PageResult;
+import com.code.aigateway.core.auth.ApiKeyAuthWebFilter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -48,6 +50,9 @@ public class ApiKeyConfigServiceImpl implements IApiKeyConfigService {
 
     private final ApiKeyConfigMapper apiKeyConfigMapper;
     private final TransactionTemplate transactionTemplate;
+
+    @Autowired(required = false)
+    private ApiKeyAuthWebFilter apiKeyAuthWebFilter;
 
     @Override
     public ApiKeyConfigCreateRsp add(ApiKeyConfigAddReq req) {
@@ -128,6 +133,9 @@ public class ApiKeyConfigServiceImpl implements IApiKeyConfigService {
             }
             log.info("[API Key配置] 更新成功，id: {}", req.getId());
         });
+        if (apiKeyAuthWebFilter != null && existing.getKeyHash() != null) {
+            apiKeyAuthWebFilter.evictApiKeyCache(existing.getKeyHash());
+        }
     }
 
     @Override
@@ -144,6 +152,9 @@ public class ApiKeyConfigServiceImpl implements IApiKeyConfigService {
             }
             log.info("[API Key配置] 删除成功，id: {}，name: {}", id, existing.getName());
         });
+        if (apiKeyAuthWebFilter != null && existing.getKeyHash() != null) {
+            apiKeyAuthWebFilter.evictApiKeyCache(existing.getKeyHash());
+        }
     }
 
     @Override

@@ -250,7 +250,9 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             events.addAll(buildMessageStart(null, ctx));
             ctx.setMessageStartSent(true);
         }
-        events.addAll(super.encodeStreamError(throwable, ctx));
+        // Anthropic SSE 规范要求命名事件 event: error
+        Object errorBody = ProtocolUtils.buildStreamErrorBody(throwable, this);
+        events.add(EncodedEvent.named("error", ctx.toJson(errorBody)));
         return events;
     }
 
@@ -260,6 +262,7 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             case INVALID_REQUEST, MODEL_NOT_FOUND, CAPABILITY_NOT_SUPPORTED -> "invalid_request_error";
             case AUTH_FAILED, PROVIDER_AUTH_ERROR -> "authentication_error";
             case RATE_LIMITED, PROVIDER_RATE_LIMIT -> "rate_limit_error";
+            case PROVIDER_OVERLOADED -> "overloaded_error";
             case PROVIDER_BAD_REQUEST, CONTEXT_LENGTH_EXCEEDED -> "invalid_request_error";
             case PROVIDER_RESOURCE_NOT_FOUND, PROVIDER_NOT_FOUND -> "not_found_error";
             case PROVIDER_TIMEOUT -> "api_error";
@@ -396,6 +399,7 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         }
 
         // content_block_delta：thinking_delta
+        ctx.tryMarkFirstContentSent();
         int blockSeq = ctx.getOpenBlockIndex();
         Map<String, Object> delta = new LinkedHashMap<>();
         delta.put("type", "thinking_delta");
@@ -421,6 +425,7 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         }
 
         // 分配新的 content block 序号
+        ctx.tryMarkFirstContentSent();
         int blockSeq = ctx.allocateAndOpenContentBlock("tool_use");
 
         Map<String, Object> contentBlock = new LinkedHashMap<>();
@@ -475,6 +480,7 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
         String blockType = contentBlock != null && contentBlock.get("type") instanceof String t
                 ? t : "server_tool_use";
         int blockSeq = ctx.allocateAndOpenContentBlock(blockType);
+        ctx.tryMarkFirstContentSent();
 
         // content_block_start：携带完整 block 数据
         Map<String, Object> startPayload = new LinkedHashMap<>();
@@ -600,9 +606,9 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             case "stop" -> "end_turn";
             case "length" -> "max_tokens";
             case "tool_calls" -> "tool_use";
-            case "content_filter" -> "refusal_stop";
+            case "content_filter" -> "refusal";
             // error 兜底为 end_turn：服务端错误不应通过 stop_reason 表达，
-            // 避免被客户端误判为内容审核拒绝（refusal_stop）。异常应通过 buildError 路径处理。
+            // 避免被客户端误判为内容审核拒绝（refusal）。异常应通过 buildError 路径处理。
             case "error" -> "end_turn";
             // 下游归一分支：Gemini 原生 finishReason（STOP/MAX_TOKENS/SAFETY/RECITATION 等）
             // 正常数据流中，GeminiProviderClient 已将其归一为小写统一值（stop/length/content_filter），
@@ -611,10 +617,11 @@ public class AnthropicProtocolAdapter extends AbstractProtocolAdapter {
             case "STOP" -> "end_turn";
             case "MAX_TOKENS" -> "max_tokens";
             case "FUNCTION_CALL" -> "tool_use";
-            case "SAFETY", "RECITATION" -> "refusal_stop";
-            // Anthropic 原生 stop_reason 原样透传（含 2025 新增值）
+            case "SAFETY", "RECITATION" -> "refusal";
+            // Anthropic 原生 stop_reason 原样透传（含 2025/2026 新增值；兼容历史 refusal_stop 归一为 refusal）
+            case "refusal_stop" -> "refusal";
             case "end_turn", "max_tokens", "stop_sequence", "tool_use",
-                 "pause_turn", "refusal_stop", "website_tool_use",
+                 "pause_turn", "refusal", "website_tool_use",
                  "model_context_window_exceeded" -> finishReason;
             default -> "end_turn";
         };

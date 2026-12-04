@@ -17,6 +17,12 @@ public class UnifiedUsage {
     /** 输入写入缓存的 Token 数量（Anthropic cache_creation_input_tokens） */
     private Integer cacheCreationInputTokens;
 
+    /** 输入写入 5 分钟缓存的 Token 数量（Anthropic cache_creation.ephemeral_5m_input_tokens） */
+    private Integer cacheCreation5mInputTokens;
+
+    /** 输入写入 1 小时缓存的 Token 数量（Anthropic cache_creation.ephemeral_1h_input_tokens） */
+    private Integer cacheCreation1hInputTokens;
+
     /** 输出 Token 数量 */
     private Integer outputTokens;
 

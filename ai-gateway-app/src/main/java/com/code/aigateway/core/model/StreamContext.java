@@ -101,18 +101,25 @@ public class StreamContext {
             }
             ctx = newCtx;
         }
-        // 仅当 App 层可变字段与 SDK 上下文不一致时才同步，避免高频流式场景下的冗余赋值
+        // 仅当 App 层显式设置了有效值时才向 SDK 上下文同步，避免反向覆盖 SDK 在 buildMessageStart 中回写的真实 usage
         if (!Objects.equals(this.model, ctx.getModel())) {
             ctx.setModel(this.model);
         }
-        if (this.inputTokens != ctx.getInputTokens()) {
+        if (this.inputTokens > 0 && this.inputTokens != ctx.getInputTokens()) {
             ctx.setInputTokens(inputTokens);
+        } else if (this.inputTokens <= 0 && ctx.getInputTokens() > 0) {
+            this.inputTokens = ctx.getInputTokens();
         }
-        if (!Objects.equals(this.cachedInputTokens, ctx.getCachedInputTokens())) {
+        if (this.cachedInputTokens != null && !Objects.equals(this.cachedInputTokens, ctx.getCachedInputTokens())) {
             ctx.setCachedInputTokens(cachedInputTokens);
+        } else if (this.cachedInputTokens == null && ctx.getCachedInputTokens() != null) {
+            this.cachedInputTokens = ctx.getCachedInputTokens();
         }
-        if (!Objects.equals(this.cacheCreationInputTokens, ctx.getCacheCreationInputTokens())) {
+        if (this.cacheCreationInputTokens != null
+                && !Objects.equals(this.cacheCreationInputTokens, ctx.getCacheCreationInputTokens())) {
             ctx.setCacheCreationInputTokens(cacheCreationInputTokens);
+        } else if (this.cacheCreationInputTokens == null && ctx.getCacheCreationInputTokens() != null) {
+            this.cacheCreationInputTokens = ctx.getCacheCreationInputTokens();
         }
         return ctx;
     }

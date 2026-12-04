@@ -45,11 +45,8 @@ public class OpenAiResponsesController {
         }
 
         if (Boolean.TRUE.equals(request.getStream())) {
-            Flux<ServerSentEvent<String>> flux = chatGatewayService.streamChat(request, protocolAdapter, context)
-                    .map(e -> (ServerSentEvent<String>) e);
-            return Mono.just(ResponseEntity.ok()
-                    .contentType(MediaType.TEXT_EVENT_STREAM)
-                    .body(flux));
+            Flux<ServerSentEvent<String>> flux = chatGatewayService.streamChatForHttp(request, protocolAdapter, context);
+            return DeferredStreamResponse.wrap(flux, MediaType.TEXT_EVENT_STREAM);
         }
 
         return chatGatewayService.chatWithStats(request, protocolAdapter, context)

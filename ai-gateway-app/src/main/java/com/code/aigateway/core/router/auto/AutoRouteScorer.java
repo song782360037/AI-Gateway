@@ -1,6 +1,8 @@
 package com.code.aigateway.core.router.auto;
 
+import com.code.aigateway.core.resilience.RuntimeMetricsTracker;
 import com.code.aigateway.core.router.RouteCandidate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Comparator;
@@ -27,6 +29,16 @@ public class AutoRouteScorer {
     private static final double WEIGHT_PRIORITY = 0.10;
     /** 可靠性权重 */
     private static final double WEIGHT_RELIABILITY = 0.10;
+    /** 静态配置评分占比（运行时样本充足时按 70/30 融合实时 EWMA 指标） */
+    private static final double STATIC_BLEND_WEIGHT = 0.70;
+    private static final double RUNTIME_BLEND_WEIGHT = 0.30;
+
+    @Autowired(required = false)
+    private RuntimeMetricsTracker runtimeMetricsTracker;
+
+    void setRuntimeMetricsTracker(RuntimeMetricsTracker runtimeMetricsTracker) {
+        this.runtimeMetricsTracker = runtimeMetricsTracker;
+    }
 
     public List<RouteCandidate> rank(List<RouteCandidate> candidates, AutoRequestProfile profile, String requestProtocol) {
         return rankWithScores(candidates, profile, requestProtocol).stream().map(ScoredCandidate::candidate).toList();
@@ -101,11 +113,19 @@ public class AutoRouteScorer {
     }
 
     public AutoRouteScore score(RouteCandidate candidate, AutoRequestProfile profile) {
-        double policyFitScore = policyFitScore(candidate, profile);
+        RuntimeMetricsTracker.DynamicScoreSnapshot dyn = runtimeMetricsTracker != null
+                ? runtimeMetricsTracker.getSnapshot(candidate.getProviderCode(), candidate.getTargetModel())
+                : null;
+        double effectiveLatency = dyn != null
+                ? safeScore(candidate.getLatencyScore()) * STATIC_BLEND_WEIGHT + dyn.latencyScore() * RUNTIME_BLEND_WEIGHT
+                : safeScore(candidate.getLatencyScore());
+        double policyFitScore = policyFitScore(candidate, profile, effectiveLatency);
         double taskFitScore = taskFitScore(candidate, profile);
         double capabilityScore = capabilityScore(candidate, profile);
         double priorityScore = normalize(safePriority(candidate), 9999);
-        double reliabilityScore = safeScore(candidate.getReliabilityScore());
+        double reliabilityScore = dyn != null
+                ? safeScore(candidate.getReliabilityScore()) * STATIC_BLEND_WEIGHT + dyn.reliabilityScore() * RUNTIME_BLEND_WEIGHT
+                : safeScore(candidate.getReliabilityScore());
         double totalScore = policyFitScore * WEIGHT_POLICY_FIT
                 + taskFitScore * WEIGHT_TASK_FIT
                 + capabilityScore * WEIGHT_CAPABILITY
@@ -115,14 +135,14 @@ public class AutoRouteScorer {
         return new AutoRouteScore(totalScore, policyFitScore, taskFitScore, capabilityScore, priorityScore, reliabilityScore);
     }
 
-    private double policyFitScore(RouteCandidate candidate, AutoRequestProfile profile) {
+    private double policyFitScore(RouteCandidate candidate, AutoRequestProfile profile, double effectiveLatency) {
         return switch (profile.intent()) {
-            case FAST -> safeScore(candidate.getLatencyScore());
+            case FAST -> effectiveLatency;
             case CHEAP -> safeScore(candidate.getCostScore());
             case QUALITY -> safeScore(candidate.getQualityScore());
             case AGENT -> average(safeScore(candidate.getToolScore()), safeScore(candidate.getQualityScore()));
             case VISION -> average(safeScore(candidate.getVisionScore()), safeScore(candidate.getQualityScore()));
-            case BALANCED -> average(safeScore(candidate.getQualityScore()), safeScore(candidate.getLatencyScore()),
+            case BALANCED -> average(safeScore(candidate.getQualityScore()), effectiveLatency,
                     safeScore(candidate.getCostScore()));
         };
     }

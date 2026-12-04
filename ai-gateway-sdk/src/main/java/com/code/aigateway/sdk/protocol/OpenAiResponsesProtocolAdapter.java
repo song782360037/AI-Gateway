@@ -208,7 +208,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
                 contentParts.add(Map.of("type", "refusal", "refusal", refusal));
             }
             if (!text.isEmpty()) {
-                contentParts.add(Map.of("type", "output_text", "text", text));
+                contentParts.add(Map.of("type", "output_text", "text", text, "annotations", List.of()));
             }
             messageItem.put("content", contentParts);
 
@@ -220,8 +220,9 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         for (UnifiedToolCall tc : toolCalls) {
             Map<String, Object> fcItem = new LinkedHashMap<>();
             fcItem.put("type", "function_call");
-            fcItem.put("id", tc.getId());
-            fcItem.put("call_id", tc.getId());
+            String callId = tc.getId();
+            fcItem.put("id", callId != null && callId.startsWith("fc_") ? callId : (callId != null ? "fc_" + callId : null));
+            fcItem.put("call_id", callId);
             fcItem.put("name", tc.getToolName());
             String args = tc.getArgumentsJson() != null ? tc.getArgumentsJson() : "";
             boolean complete = !isIncomplete(response.getFinishReason()) && !"error".equals(response.getFinishReason());
@@ -282,9 +283,13 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         } else if ("signature_delta".equals(event.getType())) {
             events.addAll(encodeSignatureDeltaEvent(event, ctx));
         } else if (UnifiedStreamEvent.TYPE_CONTENT_BLOCK.equals(event.getType())
-                && event.getContentBlock() != null
-                && UnifiedPart.TYPE_SERVER_TOOL_USE.equals(event.getContentBlock().get("type"))) {
-            events.addAll(encodeServerToolCallEvent(event, ctx));
+                && event.getContentBlock() != null) {
+            Object blockType = event.getContentBlock().get("type");
+            if (UnifiedPart.TYPE_SERVER_TOOL_USE.equals(blockType)) {
+                events.addAll(encodeServerToolCallEvent(event, ctx));
+            } else if (ThinkingSignatureEnvelope.KIND_REDACTED.equals(blockType)) {
+                events.addAll(encodeRedactedThinkingEvent(event, ctx));
+            }
         } else if ("tool_call".equals(event.getType())) {
             events.addAll(encodeToolCallStreamEvent(event, ctx));
         } else if ("tool_call_delta".equals(event.getType())) {
@@ -371,6 +376,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         List<EncodedEvent> events = new ArrayList<>();
         StreamEncodeContext.ResponsesStreamState state = ctx.responses();
 
+        // 若此前打开的是 reasoning 块，先关闭它以保持严格块边界与交错思考顺序
+        if (state.isReasoningBlockOpen()) {
+            events.addAll(closeReasoningBlock(ctx, false));
+        }
+
         // 首次文本输出：发送 output_item.added（嵌套 item 结构）
         if (state.tryOpenTextBlock()) {
             int idx = state.nextOutputItemIndex();
@@ -391,6 +401,8 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
                     "content_index", 0, "part", Map.of("type", "output_text", "text", "", "annotations", List.of())), ctx));
         }
 
+        ctx.tryMarkFirstContentSent();
+
         // 文本增量（使用 delta 字段 + item_id，与旧格式一致）
         int outputIndex = state.getTextOutputItemIndex();
         String itemId = state.getTextItemId();
@@ -405,6 +417,28 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
 
         events.add(streamEvent("response.output_text.delta", delta, ctx));
 
+        return events;
+    }
+
+    /** redacted_thinking 块 → 带 encrypted_content 的独立 reasoning item */
+    private List<EncodedEvent> encodeRedactedThinkingEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
+        List<EncodedEvent> events = closeOpenBlocks(ctx);
+        Map<String, Object> block = event.getContentBlock();
+        String data = block.get("data") instanceof String s ? s : null;
+        if (data == null || data.isEmpty()) {
+            return events;
+        }
+        ctx.tryMarkFirstContentSent();
+        int idx = ctx.responses().nextOutputItemIndex();
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", "reasoning");
+        item.put("id", "rs_" + ctx.getResponseId() + "_" + idx);
+        item.put("status", "completed");
+        item.put("summary", List.of());
+        item.put("encrypted_content", ThinkingSignatureEnvelope.encode(ThinkingSignatureEnvelope.KIND_REDACTED, data));
+        ctx.responses().output.open(idx, item);
+        events.add(streamEvent("response.output_item.added", Map.of("item", item, "output_index", idx), ctx));
+        events.add(buildOutputItemDone(idx, item, ctx));
         return events;
     }
 
@@ -432,12 +466,12 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         return events;
     }
 
-    /** signature_delta：把 Anthropic 签名放进当前 reasoning item 的 encrypted_content（在 output_item.done 前生效） */
+    /** signature_delta：累积多段 Anthropic 签名并在当前 reasoning item 上实时编码进 encrypted_content */
     private List<EncodedEvent> encodeSignatureDeltaEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         StreamEncodeContext.ResponsesStreamState state = ctx.responses();
         String signature = event.getContentBlock() != null && event.getContentBlock().get("signature") instanceof String s
                 ? s : null;
-        if (signature == null) {
+        if (signature == null || signature.isEmpty()) {
             return List.of();
         }
         List<EncodedEvent> events = new ArrayList<>();
@@ -445,9 +479,13 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             events.addAll(encodeThinkingDeltaEvent(UnifiedStreamEvent.thinkingDelta(""), ctx));
         }
         int idx = state.getReasoningOutputItemIndex();
-        if (idx >= 0 && idx < ctx.responses().output.items.size()) {
-            ctx.responses().output.items.get(idx).put("encrypted_content",
-                    ThinkingSignatureEnvelope.encode(ThinkingSignatureEnvelope.KIND_THINKING, signature));
+        if (idx >= 0 && idx < state.output.items.size()) {
+            state.output.appendSignature(idx, signature);
+            StringBuilder fullSig = state.output.signatures.get(idx);
+            if (fullSig != null && !fullSig.isEmpty()) {
+                state.output.items.get(idx).put("encrypted_content",
+                        ThinkingSignatureEnvelope.encode(ThinkingSignatureEnvelope.KIND_THINKING, fullSig.toString()));
+            }
         }
         return events;
     }
@@ -456,6 +494,11 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
     private List<EncodedEvent> encodeThinkingDeltaEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         List<EncodedEvent> events = new ArrayList<>();
         StreamEncodeContext.ResponsesStreamState state = ctx.responses();
+
+        // 交错思考场景：若此前打开的是 text 块，先关闭它
+        if (state.isTextBlockOpen()) {
+            events.addAll(closeTextBlock(ctx, false));
+        }
 
         // 首次 reasoning 输出
         if (state.tryOpenReasoningBlock()) {
@@ -475,6 +518,8 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             events.add(streamEvent("response.reasoning_summary_part.added", Map.of("item_id", itemId, "output_index", idx,
                     "summary_index", 0, "part", Map.of("type", "summary_text", "text", "")), ctx));
         }
+
+        ctx.tryMarkFirstContentSent();
 
         // reasoning 文本增量
         int outputIndex = state.getReasoningOutputItemIndex();
@@ -496,6 +541,7 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
     private List<EncodedEvent> encodeToolCallStreamEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         // 关闭可能打开的 text/reasoning 块
         List<EncodedEvent> events = closeOpenBlocks(ctx);
+        ctx.tryMarkFirstContentSent();
 
         StreamEncodeContext.ResponsesStreamState state = ctx.responses();
         int idx = state.nextOutputItemIndex();
@@ -580,9 +626,14 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
     /** Preserve incomplete status for content still being generated when the limit was reached. */
     private List<EncodedEvent> closeOpenBlocks(StreamEncodeContext ctx, boolean incomplete) {
         List<EncodedEvent> events = new ArrayList<>();
-        StreamEncodeContext.ResponsesStreamState state = ctx.responses();
+        events.addAll(closeTextBlock(ctx, incomplete));
+        events.addAll(closeReasoningBlock(ctx, incomplete));
+        return events;
+    }
 
-        // 关闭 text 块
+    private List<EncodedEvent> closeTextBlock(StreamEncodeContext ctx, boolean incomplete) {
+        List<EncodedEvent> events = new ArrayList<>();
+        StreamEncodeContext.ResponsesStreamState state = ctx.responses();
         if (state.isTextBlockOpen()) {
             int idx = state.getTextOutputItemIndex();
             state.closeTextBlock();
@@ -597,13 +648,21 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
                     "content_index", 0, "part", part), ctx));
             events.add(buildOutputItemDone(idx, item, ctx));
         }
+        return events;
+    }
 
-        // 关闭 reasoning 块
+    private List<EncodedEvent> closeReasoningBlock(StreamEncodeContext ctx, boolean incomplete) {
+        List<EncodedEvent> events = new ArrayList<>();
+        StreamEncodeContext.ResponsesStreamState state = ctx.responses();
         if (state.isReasoningBlockOpen()) {
             int idx = state.getReasoningOutputItemIndex();
             state.closeReasoningBlock();
             Map<String, Object> item = state.output.items.get(idx);
             String summary = state.output.fragments.remove(idx).toString();
+            String sig = state.output.consumeSignature(idx);
+            if (sig != null) {
+                item.put("encrypted_content", ThinkingSignatureEnvelope.encode(ThinkingSignatureEnvelope.KIND_THINKING, sig));
+            }
             Map<String, Object> part = Map.of("type", "summary_text", "text", summary);
             item.put("summary", List.of(part));
             item.put("status", incomplete ? "incomplete" : "completed");
@@ -613,7 +672,6 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
                     "summary_index", 0, "part", part), ctx));
             events.add(buildOutputItemDone(idx, item, ctx));
         }
-
         return events;
     }
 
@@ -870,12 +928,42 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
             return part;
         }
 
-        // 图片 URL 类型
+        // 图片 URL 类型（兼容字符串 image_url 与 Chat 风格对象 {url, detail}）
         if ("input_image".equals(type) || "image_url".equals(type)) {
-            String url = (String) map.get("image_url");
-            if (url == null) url = (String) map.get("url");
+            String url = null;
+            String detail = map.get("detail") instanceof String d ? d : null;
+            Object imgVal = map.get("image_url");
+            if (imgVal instanceof String s) {
+                url = s;
+            } else if (imgVal instanceof Map<?, ?> imgObj) {
+                if (imgObj.get("url") instanceof String s) url = s;
+                if (detail == null && imgObj.get("detail") instanceof String d) detail = d;
+            }
+            if (url == null && map.get("url") instanceof String s) {
+                url = s;
+            }
             UnifiedPart part = ProtocolUtils.parseDataUri(url);
-            if (map.get("detail") instanceof String detail) part.setAttributes(Map.of("detail", detail));
+            if (detail != null) part.setAttributes(Map.of("detail", detail));
+            return part;
+        }
+
+        // 文件类型：携带 file_data 或 file_url 的 input_file 可跨协议传递为 UnifiedPart.TYPE_FILE；
+        // 仅含上游绑定 file_id 的保留为 responses_native（只能走 Responses 上游）
+        if ("input_file".equals(type) && (map.get("file_data") instanceof String || map.get("file_url") instanceof String)) {
+            UnifiedPart part = new UnifiedPart();
+            part.setType(UnifiedPart.TYPE_FILE);
+            if (map.get("filename") instanceof String fn) part.setFileName(fn);
+            if (map.get("file_url") instanceof String fu) part.setFileUri(fu);
+            if (map.get("file_data") instanceof String fd) {
+                UnifiedPart parsed = ProtocolUtils.parseDataUri(fd);
+                if (parsed.getBase64Data() != null) {
+                    part.setBase64Data(parsed.getBase64Data());
+                    part.setFileMimeType(parsed.getMimeType());
+                    part.setMimeType(parsed.getMimeType());
+                } else {
+                    part.setBase64Data(fd);
+                }
+            }
             return part;
         }
 
@@ -1003,16 +1091,23 @@ public class OpenAiResponsesProtocolAdapter extends AbstractProtocolAdapter {
         config.setMaxOutputTokens(req.get("max_output_tokens") instanceof Number n ? n.intValue() : null);
         config.setParallelToolCalls(req.get("parallel_tool_calls") instanceof Boolean parallel ? parallel : null);
 
-        // reasoning 配置
+        // reasoning 配置：仅传 summary（不传 effort）也应视为启用默认强度推理；仅显式 effort="none" 或全空时关闭
         Object reasoningObj = req.get("reasoning");
         if (reasoningObj instanceof Map<?, ?> reasoningMap) {
             UnifiedReasoningConfig reasoning = new UnifiedReasoningConfig();
-            String effort = (String) ((Map<?, ?>) reasoningMap).get("effort");
-            reasoning.setEnabled(effort != null && !"none".equalsIgnoreCase(effort));
-            if (effort != null && !"none".equalsIgnoreCase(effort)) {
-                reasoning.setEffort(effort);
+            String effort = reasoningMap.get("effort") instanceof String e && !e.isBlank() ? e : null;
+            String summary = reasoningMap.get("summary") instanceof String s && !s.isBlank() ? s : null;
+            if ("none".equalsIgnoreCase(effort)) {
+                reasoning.setEnabled(false);
+            } else if (effort != null || summary != null) {
+                reasoning.setEnabled(true);
+                if (effort != null) {
+                    reasoning.setEffort(effort);
+                }
+            } else {
+                reasoning.setEnabled(false);
             }
-            reasoning.setSummary((String) ((Map<?, ?>) reasoningMap).get("summary"));
+            reasoning.setSummary(summary);
             config.setReasoning(reasoning);
         }
 

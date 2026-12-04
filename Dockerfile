@@ -78,12 +78,12 @@ USER appuser
 # 暴露应用端口
 EXPOSE 8080
 
-# 健康检查
+# 健康检查（使用 liveness 探针，仅反映进程存活，不因外部上游抖动误重启容器）
 HEALTHCHECK --interval=30s --timeout=3s --start-period=60s --retries=3 \
-  CMD curl -f http://localhost:8080/actuator/health || exit 1
+  CMD curl -f http://localhost:8080/actuator/health/liveness || exit 1
 
 # 默认JVM参数，可通过JAVA_OPTS环境变量覆盖
-ENV JAVA_OPTS="-Xms256m -Xmx512m"
+ENV JAVA_OPTS="-Xms256m -Xmx1024m"
 
 # 启动应用
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]

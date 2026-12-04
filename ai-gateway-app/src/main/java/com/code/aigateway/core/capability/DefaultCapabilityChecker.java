@@ -59,9 +59,16 @@ public class DefaultCapabilityChecker implements CapabilityChecker {
         if (request.getMessages() == null) {
             return;
         }
+        boolean seenConversationTurn = false;
         for (UnifiedMessage message : request.getMessages()) {
-            if ((provider == ProviderType.ANTHROPIC || provider == ProviderType.GEMINI)
-                    && ("developer".equals(message.getRole()) || "system".equals(message.getRole()))) {
+            boolean isInstructionRole = "developer".equals(message.getRole()) || "system".equals(message.getRole());
+            if (!isInstructionRole) {
+                seenConversationTurn = true;
+            }
+            // 前导 developer 指令（位于首条 user/assistant 之前）可无损合并进 Anthropic/Gemini 的顶层 system；
+            // 对话中段出现的 system/developer 指令无法在 Anthropic/Gemini 保留语义和位置，显式拒绝以便 Failover。
+            if (seenConversationTurn && isInstructionRole
+                    && (provider == ProviderType.ANTHROPIC || provider == ProviderType.GEMINI)) {
                 throw unsupported("openai-responses".equals(request.getRequestProtocol()) ? "input" : "messages",
                         "This upstream cannot preserve the role and position of the " + message.getRole() + " instruction");
             }

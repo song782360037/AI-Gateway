@@ -26,4 +26,7 @@ public final class GatewayMetadataKeys {
 
     /** 请求统计上下文（RequestStatsContext） */
     public static final String STATS_CONTEXT = "statsContext";
+
+    /** Prompt Cache 亲和键（供成功回调续期粘性绑定） */
+    public static final String PROMPT_CACHE_AFFINITY_KEY = "promptCacheAffinityKey";
 }

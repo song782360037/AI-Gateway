@@ -1,7 +1,9 @@
 package com.code.aigateway.core.router;
 
 import com.code.aigateway.common.util.CustomHeaderUtils;
+import com.code.aigateway.core.GatewayMetadataKeys;
 import com.code.aigateway.core.error.GatewayException;
+import com.code.aigateway.core.resilience.CircuitBreakerManager;
 import com.code.aigateway.core.runtime.RoutingSnapshotHolder;
 import com.code.aigateway.core.trace.TraceDetails;
 import com.code.aigateway.provider.ProviderType;
@@ -10,12 +12,15 @@ import com.code.aigateway.sdk.model.ProtocolType;
 import com.code.aigateway.sdk.model.UnifiedRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 基于持久化快照的模型路由器
@@ -41,6 +46,25 @@ public class PersistentModelRouter implements ModelRouter {
 
     /** API Key 选择策略组件 */
     private final ProviderKeySelector providerKeySelector;
+
+    /** Prompt Cache 亲和性路由器（可选注入，兼容既有单测构造器） */
+    @Autowired(required = false)
+    private PromptCacheAffinityRouter promptCacheAffinityRouter;
+
+    /** 熔断器管理器（用于亲和目标熔断时自动跳过粘性） */
+    @Autowired(required = false)
+    private CircuitBreakerManager circuitBreakerManager;
+
+    /** 同优先级多通道轮转负载均衡计数器 */
+    private final AtomicInteger equalPriorityRoundRobin = new AtomicInteger(0);
+
+    void setPromptCacheAffinityRouter(PromptCacheAffinityRouter promptCacheAffinityRouter) {
+        this.promptCacheAffinityRouter = promptCacheAffinityRouter;
+    }
+
+    void setCircuitBreakerManager(CircuitBreakerManager circuitBreakerManager) {
+        this.circuitBreakerManager = circuitBreakerManager;
+    }
 
     @Override
     public RouteResult route(UnifiedRequest request) {
@@ -283,6 +307,11 @@ public class PersistentModelRouter implements ModelRouter {
         List<RouteResult> selected = new ArrayList<>();
         List<TraceDetails.FilteredCandidate> filtered = new ArrayList<>();
 
+        String affinityKey = resolveAndStoreAffinityKey(request);
+        PromptCacheAffinityRouter.AffinityTarget affinityTarget =
+                (!dryRun && affinityKey != null && promptCacheAffinityRouter != null)
+                        ? promptCacheAffinityRouter.lookup(affinityKey) : null;
+
         for (RouteCandidate c : candidates) {
             if (!c.supportsProtocol(requestProtocol)) {
                 filtered.add(TraceDetails.FilteredCandidate.builder()
@@ -306,7 +335,9 @@ public class PersistentModelRouter implements ModelRouter {
                         .build());
                 continue;
             }
-            SelectedKeyInfo keyInfo = resolveKey(providerEntry, dryRun);
+            Long preferredKeyId = (affinityTarget != null && c.getProviderCode().equals(affinityTarget.providerCode()))
+                    ? affinityTarget.providerKeyId() : null;
+            SelectedKeyInfo keyInfo = resolveKey(providerEntry, dryRun, preferredKeyId);
             if (keyInfo == null) {
                 log.warn("[持久化路由] Provider {} 无可用 Key，从故障转移列表中跳过", c.getProviderCode());
                 filtered.add(TraceDetails.FilteredCandidate.builder()
@@ -345,6 +376,9 @@ public class PersistentModelRouter implements ModelRouter {
             throw new GatewayException(ErrorCode.PROVIDER_NOT_FOUND,
                     "no providers support protocol " + requestProtocol + " for model " + request.getModel());
         }
+
+        // 同优先级内优先命中的 Prompt Cache 亲和通道（未熔断），否则轮转负载均衡
+        reorderCandidatesForAffinityAndBalance(selected, affinityTarget, dryRun);
 
         TraceDetails.RouteDecisionTrace decision = TraceDetails.RouteDecisionTrace.builder()
                 .requestedModel(request.getModel())
@@ -468,6 +502,11 @@ public class PersistentModelRouter implements ModelRouter {
 
     /** 无需 Key 的 Provider 复用占位条目，id 不落库 */
     private SelectedKeyInfo resolveKey(RoutingConfigSnapshot.ProviderEntry entry, boolean dryRun) {
+        return resolveKey(entry, dryRun, null);
+    }
+
+    /** 无需 Key 的 Provider 复用占位条目，支持指定亲和 Key ID */
+    private SelectedKeyInfo resolveKey(RoutingConfigSnapshot.ProviderEntry entry, boolean dryRun, Long preferredKeyId) {
         if (entry == null) {
             return null;
         }
@@ -482,13 +521,95 @@ public class PersistentModelRouter implements ModelRouter {
                     entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
             return preview.selected() == null ? null : new SelectedKeyInfo(preview.selected(), preview.selected().id(), preview.reason());
         }
-        ProviderKeyEntry selected = providerKeySelector.select(
-                entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
+        ProviderKeyEntry selected = preferredKeyId != null
+                ? providerKeySelector.selectWithAffinity(
+                        entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy(), preferredKeyId)
+                : providerKeySelector.select(
+                        entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
         if (selected == null) {
             return null;
         }
         String reason = providerKeySelector.describeSelection(entry.apiKeys(), entry.keySelectionStrategy(), selected);
+        if (preferredKeyId != null && preferredKeyId.equals(selected.id())) {
+            reason = reason + " (Prompt Cache affinity)";
+        }
         return new SelectedKeyInfo(selected, selected.id(), reason);
+    }
+
+    private String resolveAndStoreAffinityKey(UnifiedRequest request) {
+        if (promptCacheAffinityRouter == null || request == null) {
+            return null;
+        }
+        String key = promptCacheAffinityRouter.resolveAffinityKey(request);
+        if (key != null) {
+            if (request.getInternalContext() == null) {
+                request.setInternalContext(new HashMap<>());
+            }
+            request.getInternalContext().put(GatewayMetadataKeys.PROMPT_CACHE_AFFINITY_KEY, key);
+        }
+        return key;
+    }
+
+    private void reorderCandidatesForAffinityAndBalance(List<RouteResult> selected,
+                                                        PromptCacheAffinityRouter.AffinityTarget affinityTarget,
+                                                        boolean dryRun) {
+        if (dryRun || selected.size() <= 1) {
+            return;
+        }
+        int i = 0;
+        while (i < selected.size()) {
+            int priority = selected.get(i).getProviderPriority() != null ? selected.get(i).getProviderPriority() : 0;
+            int j = i + 1;
+            while (j < selected.size()) {
+                int p = selected.get(j).getProviderPriority() != null ? selected.get(j).getProviderPriority() : 0;
+                if (p != priority) {
+                    break;
+                }
+                j++;
+            }
+            int groupSize = j - i;
+            if (groupSize > 1) {
+                int stickyIdx = -1;
+                if (affinityTarget != null) {
+                    for (int k = i; k < j; k++) {
+                        RouteResult candidate = selected.get(k);
+                        if (affinityTarget.providerCode().equals(candidate.getProviderName())
+                                && (circuitBreakerManager == null || !circuitBreakerManager.isCircuitOpen(
+                                        candidate.getProviderName(), candidate.getTargetModel()))) {
+                            stickyIdx = k;
+                            break;
+                        }
+                    }
+                }
+                if (stickyIdx > i) {
+                    RouteResult sticky = selected.remove(stickyIdx);
+                    sticky.setRouteSelectionReason(
+                            (sticky.getRouteSelectionReason() != null ? sticky.getRouteSelectionReason() : "")
+                                    + "（Prompt Cache 亲和命中）");
+                    selected.add(i, sticky);
+                } else if (stickyIdx == i) {
+                    RouteResult sticky = selected.get(i);
+                    sticky.setRouteSelectionReason(
+                            (sticky.getRouteSelectionReason() != null ? sticky.getRouteSelectionReason() : "")
+                                    + "（Prompt Cache 亲和命中）");
+                } else {
+                    int shift = Math.floorMod(equalPriorityRoundRobin.getAndIncrement(), groupSize);
+                    if (shift > 0) {
+                        Collections.rotate(selected.subList(i, j), -shift);
+                    }
+                }
+            } else if (affinityTarget != null) {
+                RouteResult only = selected.get(i);
+                if (affinityTarget.providerCode().equals(only.getProviderName())
+                        && (circuitBreakerManager == null || !circuitBreakerManager.isCircuitOpen(
+                                only.getProviderName(), only.getTargetModel()))) {
+                    only.setRouteSelectionReason(
+                            (only.getRouteSelectionReason() != null ? only.getRouteSelectionReason() : "")
+                                    + "（Prompt Cache 亲和命中）");
+                }
+            }
+            i = j;
+        }
     }
 
     private record PatternMatchResult(RoutingConfigSnapshot.PatternRoute route) {}

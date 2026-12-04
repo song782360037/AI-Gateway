@@ -10,6 +10,8 @@ services:
       dockerfile: Dockerfile
     container_name: ai-gateway-app
     restart: unless-stopped
+    # 优雅停机宽限期需大于 Spring timeout-per-shutdown-phase (30s) + 异步统计刷盘等待 (10s)
+    stop_grace_period: 60s
     ports:
       - "${APP_PORT:-8080}:8080"
     environment:
@@ -30,7 +32,7 @@ services:
       - GATEWAY_API_KEY_SECRET=${GATEWAY_API_KEY_SECRET:?GATEWAY_API_KEY_SECRET must be set in .env (openssl rand -hex 32)}
       - GATEWAY_ADMIN_CSRF_SIGNING_KEY=${GATEWAY_ADMIN_CSRF_SIGNING_KEY:-}
       # JVM 参数
-      - JAVA_OPTS=${JAVA_OPTS:--Xms256m -Xmx512m}
+      - JAVA_OPTS=${JAVA_OPTS:--Xms256m -Xmx1024m}
       # Spring Profile
       - SPRING_PROFILES_ACTIVE=${SPRING_PROFILES_ACTIVE:-docker}
     dns:

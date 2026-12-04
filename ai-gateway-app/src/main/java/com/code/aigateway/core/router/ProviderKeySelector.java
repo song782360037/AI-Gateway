@@ -1,6 +1,8 @@
 package com.code.aigateway.core.router;
 
+import com.code.aigateway.core.resilience.KeyHealthTracker;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -23,6 +25,13 @@ public class ProviderKeySelector {
     /** providerCode -> 轮询计数器 */
     private final ConcurrentHashMap<String, AtomicInteger> roundRobinCounters = new ConcurrentHashMap<>();
 
+    @Autowired(required = false)
+    private KeyHealthTracker keyHealthTracker;
+
+    public void setKeyHealthTracker(KeyHealthTracker keyHealthTracker) {
+        this.keyHealthTracker = keyHealthTracker;
+    }
+
     /**
      * Key 预演/选择结果（含可读说明和 429 降级顺序）
      */
@@ -33,9 +42,21 @@ public class ProviderKeySelector {
     ) {}
 
     /**
-     * 根据策略从 Key 列表中选择一个 Key。
+     * 根据策略从 Key 列表中选择一个 Key（自动跳过冷却/隔离 Key，优先选择配额充裕的健康 Key）。
      */
     public ProviderKeyEntry select(String providerCode, List<ProviderKeyEntry> keys, KeySelectionStrategy strategy) {
+        return selectWithAffinity(providerCode, keys, strategy, null);
+    }
+
+    /**
+     * 支持 Prompt Cache 粘性亲和的 Key 选择：
+     * 若 {@code preferredKeyId} 存在且当前未处于冷却/隔离期，则优先命中同一 Key 以最大化上游缓存命中率；
+     * 否则按健康度分层（充裕健康 > 接近限流健康 > 最早恢复的冷却 Key）执行策略选择。
+     */
+    public ProviderKeyEntry selectWithAffinity(String providerCode,
+                                               List<ProviderKeyEntry> keys,
+                                               KeySelectionStrategy strategy,
+                                               Long preferredKeyId) {
         if (keys == null || keys.isEmpty()) {
             return null;
         }
@@ -43,12 +64,58 @@ public class ProviderKeySelector {
             return keys.get(0);
         }
 
+        // 1. 若命中粘性亲和 Key 且未冷却，直接复用该 Key（保持 Prompt Cache 命中）
+        if (preferredKeyId != null && preferredKeyId > 0) {
+            for (ProviderKeyEntry entry : keys) {
+                if (entry.id() == preferredKeyId
+                        && (keyHealthTracker == null || !keyHealthTracker.isCoolingDown(providerCode, entry.id()))) {
+                    return entry;
+                }
+            }
+        }
+
+        // 2. 按实时健康度过滤候选池
+        List<ProviderKeyEntry> candidatePool = filterHealthyKeys(providerCode, keys);
+        if (candidatePool.size() == 1) {
+            return candidatePool.get(0);
+        }
+
         KeySelectionStrategy s = strategy != null ? strategy : KeySelectionStrategy.ROUND_ROBIN;
         return switch (s) {
-            case ROUND_ROBIN -> selectRoundRobin(providerCode, keys);
-            case RANDOM -> selectWeightedRandom(keys);
-            case FALLBACK -> selectFallback(keys);
+            case ROUND_ROBIN -> selectRoundRobin(providerCode, candidatePool);
+            case RANDOM -> selectWeightedRandom(candidatePool);
+            case FALLBACK -> selectFallback(candidatePool);
         };
+    }
+
+    /** 过滤出健康可用 Key：优先充裕健康 Key → 其次低压健康 Key → 全部冷却时兜底选最早恢复的 Key */
+    private List<ProviderKeyEntry> filterHealthyKeys(String providerCode, List<ProviderKeyEntry> keys) {
+        if (keyHealthTracker == null || providerCode == null) {
+            return keys;
+        }
+        List<ProviderKeyEntry> healthy = new ArrayList<>();
+        List<ProviderKeyEntry> nearLimit = new ArrayList<>();
+        for (ProviderKeyEntry k : keys) {
+            if (keyHealthTracker.isCoolingDown(providerCode, k.id())) {
+                continue;
+            }
+            if (keyHealthTracker.isNearLimit(providerCode, k.id())) {
+                nearLimit.add(k);
+            } else {
+                healthy.add(k);
+            }
+        }
+        if (!healthy.isEmpty()) {
+            return healthy;
+        }
+        if (!nearLimit.isEmpty()) {
+            return nearLimit;
+        }
+        // 安全兜底（Safety Override）：所有 Key 均在冷却时选冷却最早到期的 Key，避免全池饿死
+        ProviderKeyEntry earliest = keys.stream()
+                .min(Comparator.comparingLong(k -> keyHealthTracker.cooldownRemainingMs(providerCode, k.id())))
+                .orElse(keys.get(0));
+        return List.of(earliest);
     }
 
     /**
@@ -208,6 +275,9 @@ public class ProviderKeySelector {
      */
     public void cleanupStaleCounters(java.util.Set<String> activeProviderCodes) {
         roundRobinCounters.keySet().retainAll(activeProviderCodes);
+        if (keyHealthTracker != null) {
+            keyHealthTracker.cleanupStaleProviders(activeProviderCodes);
+        }
     }
 
     private ProviderKeyEntry selectFallback(List<ProviderKeyEntry> keys) {

@@ -56,7 +56,7 @@ public abstract class AbstractSdkProtocolAdapter implements ProtocolAdapter {
     static final List<String> NATIVE_PASSTHROUGH_KEYS = List.of(
             "messages", "system", "input", "instructions", "contents", "systemInstruction",
             // OpenAI Chat / Responses 共有
-            "store", "service_tier", "prompt_cache_key", "safety_identifier", "metadata",
+            "store", "service_tier", "prompt_cache_key", "prompt_cache_retention", "safety_identifier", "metadata",
             // OpenAI Chat 专有
             "logit_bias", "prediction", "web_search_options", "audio", "modalities", "verbosity",
             // OpenAI Responses 专有

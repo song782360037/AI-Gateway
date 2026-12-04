@@ -77,9 +77,9 @@ public class GeminiController {
             context.setRequestInfo(request);
         }
 
-        Flux<?> events = chatGatewayService.streamChat(request, protocolAdapter, context);
+        Flux<?> events = chatGatewayService.streamChatForHttp(request, protocolAdapter, context);
         if ("sse".equalsIgnoreCase(exchange.getRequest().getQueryParams().getFirst("alt"))) {
-            return Mono.just(ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(events));
+            return DeferredStreamResponse.wrap(events, MediaType.TEXT_EVENT_STREAM);
         }
         Flux<String> flux = events
                 .map(e -> {
@@ -92,8 +92,6 @@ public class GeminiController {
                 .filter(data -> data != null && !data.isEmpty())
                 .map(data -> data + "\n");
 
-        return Mono.just(ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_NDJSON)
-                .body(flux));
+        return DeferredStreamResponse.wrap(flux, MediaType.APPLICATION_NDJSON);
     }
 }

@@ -1146,12 +1146,12 @@ class GeminiProviderClientTest {
         // Gemini 3：没有签名的 functionCall 使用占位 thoughtSignature
         assertEquals(GeminiProviderClient.SKIP_THOUGHT_SIGNATURE, outbound.at("/contents/1/parts/0/thoughtSignature").asText());
         assertEquals(GeminiProviderClient.SKIP_THOUGHT_SIGNATURE, outbound.at("/contents/1/parts/1/thoughtSignature").asText());
-        // 孤儿结果被丢弃，只为 a 回传结果
-        assertEquals(1, outbound.at("/contents/2/parts").size());
+        // 孤儿结果被丢弃；a 的真实结果与未回传 b 的占位 functionResponse 合并在同一 user turn 中以维持严格角色交替
+        assertEquals(3, outbound.at("/contents").size());
+        assertEquals(2, outbound.at("/contents/2/parts").size());
         assertEquals("a", outbound.at("/contents/2/parts/0/functionResponse/id").asText());
-        // 未回传结果的 b 由占位 functionResponse 补齐
-        assertEquals("b", outbound.at("/contents/3/parts/0/functionResponse/id").asText());
-        assertTrue(outbound.at("/contents/3/parts/0/functionResponse/response/error").isTextual());
+        assertEquals("b", outbound.at("/contents/2/parts/1/functionResponse/id").asText());
+        assertTrue(outbound.at("/contents/2/parts/1/functionResponse/response/error").isTextual());
     }
 
     @Test

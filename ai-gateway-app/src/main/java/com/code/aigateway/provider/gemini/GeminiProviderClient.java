@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -124,7 +125,8 @@ public class GeminiProviderClient extends AbstractProviderClient {
     @Override
     public Mono<UnifiedResponse> chat(UnifiedRequest request) {
         String uri = buildUri(request.getModel(), false);
-        return inlineRemoteImages(request).flatMap(inlineImages -> {
+        String providerCode = resolveRuntimeConfig(request).providerName();
+        Mono<UnifiedResponse> call = inlineRemoteImages(request).flatMap(inlineImages -> {
             Map<String, Object> requestBody = buildRequestBody(request, inlineImages);
             return withKeyDegradedRetry(request, config -> {
                 Mono<JsonNode> responseMono = buildWebClient(config, extractCorrelationId(request))
@@ -141,52 +143,58 @@ public class GeminiProviderClient extends AbstractProviderClient {
                     responseMono = responseMono.retryWhen(buildRetrySpec(config, getStatsContext(request)));
                 }
 
-                return withCircuitBreaker(config.providerName(), request.getModel(), responseMono)
+                return responseMono
                         .onErrorMap(this::mapTransportError)
                         .map(json -> parseResponse(json, request.getModel()));
-                });
+            });
         });
+        return withCircuitBreaker(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     @Override
     public Flux<UnifiedStreamEvent> streamChat(UnifiedRequest request) {
         String uri = buildUri(request.getModel(), true);
+        String providerCode = resolveRuntimeConfig(request).providerName();
         AtomicBoolean firstTokenReceived = new AtomicBoolean(false);
 
-        return inlineRemoteImages(request).flatMapMany(inlineImages -> {
+        Flux<UnifiedStreamEvent> call = inlineRemoteImages(request).flatMapMany(inlineImages -> {
             Map<String, Object> requestBody = buildRequestBody(request, inlineImages);
             return withStreamKeyDegradedRetry(request, config -> {
-            AtomicInteger nextToolIndex = new AtomicInteger();
-            // Gemini 流式通过 ?alt=sse 返回 SSE 格式数据
-            Flux<ServerSentEvent<String>> sseFlux = buildWebClient(config, extractCorrelationId(request))
-                    .post()
-                    .uri(uri)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(BodyInserters.fromValue(requestBody))
-                    .retrieve()
-                    .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
-                    .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {})
-                    .timeout(Duration.ofSeconds(config.timeoutSeconds()));
+                AtomicInteger nextToolIndex = new AtomicInteger();
+                // Gemini 流式通过 ?alt=sse 返回 SSE 格式数据
+                Flux<ServerSentEvent<String>> sseFlux = applyStreamTimeouts(
+                        buildWebClient(config, extractCorrelationId(request))
+                                .post()
+                                .uri(uri)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .body(BodyInserters.fromValue(requestBody))
+                                .retrieve()
+                                .onStatus(status -> status.isError(), response -> mapErrorResponse(response, config))
+                                .bodyToFlux(new ParameterizedTypeReference<ServerSentEvent<String>>() {}),
+                        config);
 
-            if (config.maxRetries() > 0) {
-                sseFlux = sseFlux
-                        .doOnNext(event -> firstTokenReceived.set(true))
-                        .retryWhen(buildStreamRetrySpec(config, firstTokenReceived, getStatsContext(request)));
-            }
+                if (config.maxRetries() > 0) {
+                    sseFlux = sseFlux
+                            .doOnNext(event -> firstTokenReceived.set(true))
+                            .retryWhen(buildStreamRetrySpec(config, firstTokenReceived, getStatsContext(request)));
+                }
 
-            return withCircuitBreakerFlux(config.providerName(), request.getModel(), sseFlux)
-                    .onErrorMap(this::mapTransportError)
-                    .filter(event -> event.data() != null && !event.data().isBlank())
-                    .concatMap(event -> parseStreamChunks(event.data(), nextToolIndex));
+                return sseFlux
+                        .onErrorMap(this::mapTransportError)
+                        .filter(event -> event.data() != null && !event.data().isBlank())
+                        .concatMap(event -> parseStreamChunks(event.data(), nextToolIndex));
             }, firstTokenReceived);
         });
+        return withCircuitBreakerFlux(providerCode, request.getModel(), call)
+                .onErrorMap(this::mapTransportError);
     }
 
     /**
      * 跨协议请求（OpenAI/Anthropic 客户端）中的 http(s) 图片 URL：Gemini 的 fileUri 只接受 Gemini Files API
      * 或公开可访问的文件，这里预先拉取并内联为 base64。Gemini 原生请求保持 fileUri 不变。
      */
-    private Mono<Map<String, String>> inlineRemoteImages(UnifiedRequest request) {
+    private Mono<Map<String, RemoteImageInliner.InlinedImage>> inlineRemoteImages(UnifiedRequest request) {
         if (remoteImageInliner == null || "gemini".equals(request.getRequestProtocol()) || request.getMessages() == null) {
             return Mono.just(Map.of());
         }
@@ -198,7 +206,20 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 .filter(url -> url.startsWith("http://") || url.startsWith("https://"))
                 .distinct()
                 .toList();
-        return remoteImageInliner.inline(urls);
+        Mono<Map<String, RemoteImageInliner.InlinedImage>> mono = remoteImageInliner.inlineWithMime(urls);
+        if (mono != null) {
+            return mono;
+        }
+        // 兼容仅 stub 了 inline(Collection) 的测试替身
+        Mono<Map<String, String>> legacy = remoteImageInliner.inline(urls);
+        if (legacy == null) {
+            return Mono.just(Map.of());
+        }
+        return legacy.map(map -> {
+            Map<String, RemoteImageInliner.InlinedImage> converted = new LinkedHashMap<>();
+            map.forEach((k, v) -> converted.put(k, new RemoteImageInliner.InlinedImage(v, null)));
+            return converted;
+        });
     }
 
     // ==================== 请求构建 ====================
@@ -211,13 +232,30 @@ public class GeminiProviderClient extends AbstractProviderClient {
         return "/v1beta/models/" + model + action;
     }
 
-    private Map<String, Object> buildRequestBody(UnifiedRequest request, Map<String, String> inlineImages) {
+    private Map<String, Object> buildRequestBody(UnifiedRequest request,
+                                                 Map<String, RemoteImageInliner.InlinedImage> inlineImages) {
         Map<String, Object> body = new LinkedHashMap<>();
 
-        // system instruction
+        // system instruction（合并前导 developer/system 文本消息，兼容现代 OpenAI SDK）
+        StringBuilder sysBuilder = new StringBuilder();
         if (request.getSystemPrompt() != null && !request.getSystemPrompt().isBlank()) {
+            sysBuilder.append(request.getSystemPrompt());
+        }
+        if (request.getMessages() != null) {
+            for (UnifiedMessage msg : request.getMessages()) {
+                if (!"developer".equals(msg.getRole()) && !"system".equals(msg.getRole())) {
+                    break;
+                }
+                String text = extractTextContent(msg);
+                if (text != null && !text.isBlank()) {
+                    if (!sysBuilder.isEmpty()) sysBuilder.append("\n\n");
+                    sysBuilder.append(text);
+                }
+            }
+        }
+        if (!sysBuilder.isEmpty()) {
             body.put("systemInstruction", Map.of(
-                    "parts", List.of(Map.of("text", request.getSystemPrompt()))
+                    "parts", List.of(Map.of("text", sysBuilder.toString()))
             ));
         }
 
@@ -291,7 +329,8 @@ public class GeminiProviderClient extends AbstractProviderClient {
      * 未收到结果的 functionCall 补一条 error 占位 functionResponse，避免上游 400。
      * </p>
      */
-    private List<Map<String, Object>> buildContents(UnifiedRequest request, Map<String, String> inlineImages) {
+    private List<Map<String, Object>> buildContents(UnifiedRequest request,
+                                                    Map<String, RemoteImageInliner.InlinedImage> inlineImages) {
         if (request.getMessages() == null) {
             return List.of();
         }
@@ -302,15 +341,22 @@ public class GeminiProviderClient extends AbstractProviderClient {
         // 当前 assistant 轮次中尚未收到结果的调用：id -> name
         Map<String, String> unansweredCalls = new LinkedHashMap<>();
         List<Map<String, Object>> results = null;
+        boolean seenConversation = false;
         for (UnifiedMessage msg : request.getMessages()) {
+            if (!seenConversation && ("developer".equals(msg.getRole()) || "system".equals(msg.getRole()))) {
+                continue;
+            }
+            seenConversation = true;
             if (!"tool".equals(msg.getRole())) {
                 results = null;
                 flushUnansweredToolCalls(contents, unansweredCalls);
             }
             switch (msg.getRole()) {
-                case "user" -> contents.add(buildContentBlock("user", msg, signatureRequired, inlineImages));
+                case "user" -> appendContentTurn(contents, buildContentBlock("user", msg, signatureRequired, inlineImages));
+                // 中段 system / developer 转为行内 user 文本块，避免污染顶层 systemInstruction 破坏 Prefix Cache
+                case "system", "developer" -> appendContentTurn(contents, buildContentBlock("user", msg, signatureRequired, inlineImages));
                 case "assistant" -> {
-                    contents.add(buildContentBlock("model", msg, signatureRequired, inlineImages));
+                    appendContentTurn(contents, buildContentBlock("model", msg, signatureRequired, inlineImages));
                     if (msg.getToolCalls() != null) {
                         for (UnifiedToolCall call : msg.getToolCalls()) {
                             if (call.getId() != null) unansweredCalls.put(call.getId(), call.getToolName());
@@ -329,7 +375,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
                     unansweredCalls.remove(msg.getToolCallId());
                     if (results == null) {
                         results = new ArrayList<>();
-                        contents.add(Map.of("role", "user", "parts", results));
+                        appendContentTurn(contents, new LinkedHashMap<>(Map.of("role", "user", "parts", results)));
                     }
                     results.add(buildFunctionResponse(msg, name, nativeInput, inlineImages));
                 }
@@ -338,6 +384,24 @@ public class GeminiProviderClient extends AbstractProviderClient {
         }
         flushUnansweredToolCalls(contents, unansweredCalls);
         return contents;
+    }
+
+    /** 合并连续同角色的 turn，满足 Gemini 对 user/model 严格交替的约束 */
+    @SuppressWarnings("unchecked")
+    private void appendContentTurn(List<Map<String, Object>> contents, Map<String, Object> next) {
+        if (!contents.isEmpty() && Objects.equals(contents.getLast().get("role"), next.get("role"))) {
+            Object existingParts = contents.getLast().get("parts");
+            Object nextParts = next.get("parts");
+            if (existingParts instanceof List<?> existingList && nextParts instanceof List<?> nextList) {
+                List<Object> merged = new ArrayList<>(existingList);
+                merged.addAll(nextList);
+                Map<String, Object> updated = new LinkedHashMap<>(contents.getLast());
+                updated.put("parts", merged);
+                contents.set(contents.size() - 1, updated);
+                return;
+            }
+        }
+        contents.add(next);
     }
 
     /** 为仍未收到结果的 functionCall 补占位 functionResponse。 */
@@ -354,14 +418,14 @@ public class GeminiProviderClient extends AbstractProviderClient {
             parts.add(Map.of("functionResponse", function));
         }
         unansweredCalls.clear();
-        contents.add(Map.of("role", "user", "parts", parts));
+        appendContentTurn(contents, new LinkedHashMap<>(Map.of("role", "user", "parts", parts)));
     }
 
     /**
      * 构建普通内容块（user/model 角色）
      */
     private Map<String, Object> buildContentBlock(String role, UnifiedMessage msg, boolean signatureRequired,
-                                                 Map<String, String> inlineImages) {
+                                                 Map<String, RemoteImageInliner.InlinedImage> inlineImages) {
         List<Map<String, Object>> parts = new ArrayList<>();
 
         // 文本内容
@@ -386,6 +450,12 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 }
                 if ("image".equals(part.getType())) {
                     parts.add(buildImagePart(part, inlineImages));
+                }
+                if (UnifiedPart.TYPE_FILE.equals(part.getType())) {
+                    Map<String, Object> filePart = buildFilePart(part);
+                    if (filePart != null) {
+                        parts.add(filePart);
+                    }
                 }
             }
         }
@@ -420,7 +490,7 @@ public class GeminiProviderClient extends AbstractProviderClient {
      * 构建 functionResponse 块（tool 角色映射）
      */
     private Map<String, Object> buildFunctionResponse(UnifiedMessage msg, String name, boolean nativeInput,
-                                                    Map<String, String> inlineImages) {
+                                                    Map<String, RemoteImageInliner.InlinedImage> inlineImages) {
         String text = extractTextContent(msg);
         Map<String, Object> function = new LinkedHashMap<>();
         function.put("name", name);
@@ -435,15 +505,19 @@ public class GeminiProviderClient extends AbstractProviderClient {
         return Map.of("functionResponse", function);
     }
 
-    private Map<String, Object> buildImagePart(UnifiedPart part, Map<String, String> inlineImages) {
+    private Map<String, Object> buildImagePart(UnifiedPart part,
+                                               Map<String, RemoteImageInliner.InlinedImage> inlineImages) {
         if (part.getBase64Data() == null || part.getBase64Data().isBlank()) {
-            // 远程图片已预拉取成功时按内联数据发送
-            String inlined = part.getUrl() == null ? null : inlineImages.get(part.getUrl());
+            // 远程图片已预拉取成功时按内联数据发送，优先使用拉取响应的真实 Content-Type
+            RemoteImageInliner.InlinedImage inlined = part.getUrl() == null ? null : inlineImages.get(part.getUrl());
             if (inlined != null) {
+                String mime = inlined.mimeType() != null && !inlined.mimeType().isBlank()
+                        ? inlined.mimeType()
+                        : (part.getMimeType() == null ? "image/png" : part.getMimeType());
                 return Map.of(
                         "inlineData", Map.of(
-                                "mimeType", part.getMimeType() == null ? "image/png" : part.getMimeType(),
-                                "data", inlined
+                                "mimeType", mime,
+                                "data", inlined.base64()
                         )
                 );
             }
@@ -469,6 +543,20 @@ public class GeminiProviderClient extends AbstractProviderClient {
             );
         }
         return Map.of("text", "");
+    }
+
+    /** 构建 Gemini 多模态文件 part（PDF/音频/视频等） */
+    private Map<String, Object> buildFilePart(UnifiedPart part) {
+        String mime = part.getFileMimeType() != null ? part.getFileMimeType()
+                : (part.getMimeType() != null ? part.getMimeType() : "application/pdf");
+        if (part.getBase64Data() != null && !part.getBase64Data().isBlank()) {
+            return Map.of("inlineData", Map.of("mimeType", mime, "data", part.getBase64Data()));
+        }
+        String uri = part.getFileUri() != null ? part.getFileUri() : part.getUrl();
+        if (uri != null && !uri.isBlank()) {
+            return Map.of("fileData", Map.of("mimeType", mime, "fileUri", uri));
+        }
+        return null;
     }
 
     private Map<String, Object> buildGenerationConfig(UnifiedRequest request) {
@@ -549,11 +637,13 @@ public class GeminiProviderClient extends AbstractProviderClient {
                 hasCodeExecution = true;
             } else if ("retrieval".equals(tool.getType())) {
                 hasRetrieval = true;
+            } else if (tool.getName() != null && !tool.getName().isBlank()
+                    && (tool.getToolCategory() == null || "custom".equals(tool.getToolCategory()))) {
+                customTools.add(tool);
             } else {
-                // toolCategory="server" 或其他未知类别 — 跳过，不归入 retrieval
+                // 未知内置工具或无名声明：跳过而不下发给 Gemini，避免触发 400
                 log.warn("[Gemini] 跳过未知工具类别: name={}, category={}, type={}",
                         tool.getName(), tool.getToolCategory(), tool.getType());
-                customTools.add(tool);
             }
         }
         if (!customTools.isEmpty()) {
@@ -794,6 +884,23 @@ public class GeminiProviderClient extends AbstractProviderClient {
 
         JsonNode candidates = chunk.path("candidates");
         if (!candidates.isArray() || candidates.isEmpty()) {
+            // 仅含 promptFeedback.blockReason（提示词被安全策略拦截）或延迟到达的 usageMetadata
+            JsonNode promptFeedback = chunk.get("promptFeedback");
+            if (promptFeedback != null && promptFeedback.hasNonNull("blockReason")) {
+                UnifiedStreamEvent blocked = new UnifiedStreamEvent();
+                blocked.setType("done");
+                blocked.setFinishReason("content_filter");
+                blocked.setUsage(parseGeminiUsage(chunk.get("usageMetadata")));
+                events.add(blocked);
+                return events;
+            }
+            UnifiedUsage trailingUsage = parseGeminiUsage(chunk.get("usageMetadata"));
+            if (trailingUsage != null) {
+                UnifiedStreamEvent usageEvent = new UnifiedStreamEvent();
+                usageEvent.setType("usage_only");
+                usageEvent.setUsage(trailingUsage);
+                events.add(usageEvent);
+            }
             return events;
         }
 
@@ -833,8 +940,12 @@ public class GeminiProviderClient extends AbstractProviderClient {
                     UnifiedStreamEvent begin = new UnifiedStreamEvent();
                     begin.setType("tool_call");
                     begin.setOutputIndex(slot);
-                    if (part.hasNonNull("thoughtSignature")) {
-                        begin.setMetadata(Map.of("thoughtSignature", part.get("thoughtSignature").asText()));
+                    String thoughtSig = textOrNull(part.get("thoughtSignature"));
+                    if (thoughtSig == null) {
+                        thoughtSig = textOrNull(part.get("thought_signature"));
+                    }
+                    if (thoughtSig != null) {
+                        begin.setMetadata(Map.of("thoughtSignature", thoughtSig));
                     }
                     begin.setToolCallId(callId);
                     begin.setToolName(fc.path("name").asText());

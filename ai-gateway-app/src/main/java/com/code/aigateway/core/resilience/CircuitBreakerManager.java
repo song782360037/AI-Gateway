@@ -11,9 +11,12 @@ import io.github.resilience4j.circuitbreaker.event.CircuitBreakerOnSlowCallRateE
 import io.github.resilience4j.circuitbreaker.event.CircuitBreakerOnFailureRateExceededEvent;
 import io.github.resilience4j.circuitbreaker.event.CircuitBreakerOnStateTransitionEvent;
 import io.github.resilience4j.core.registry.RegistryEventConsumer;
+import io.github.resilience4j.micrometer.tagged.TaggedCircuitBreakerMetrics;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -44,6 +47,9 @@ public class CircuitBreakerManager {
     /** providerCode:model -> 最近熔断事件诊断状态（仅内存） */
     private final ConcurrentHashMap<String, CircuitDiagnosticState> diagnosticStates = new ConcurrentHashMap<>();
 
+    @Autowired(required = false)
+    private MeterRegistry meterRegistry;
+
     @PostConstruct
     public void init() {
         GatewayProperties.CircuitBreakerProperties props = gatewayProperties.getCircuitBreaker();
@@ -51,7 +57,8 @@ public class CircuitBreakerManager {
 
         if (props != null && props.isEnabled()) {
             config = io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
-                    .ignoreException(CircuitBreakerManager::isContextLengthError)
+                    // 仅将上游健康故障计入熔断；客户端参数错/404/权限/上下文超限不计入，防止恶意或坏请求误杀健康通道
+                    .ignoreException(CircuitBreakerManager::isNonHealthFailure)
                     .slidingWindowSize(props.getSlidingWindowSize())
                     .failureRateThreshold(props.getFailureRateThreshold())
                     .slowCallDurationThreshold(java.time.Duration.ofMillis(props.getSlowCallDurationMs()))
@@ -82,8 +89,12 @@ public class CircuitBreakerManager {
             }
         }));
 
-        log.info("[熔断器] 初始化完成，熔断维度: provider+model，配置: slidingWindowSize={}, failureRateThreshold={}%",
-                config.getSlidingWindowSize(), config.getFailureRateThreshold());
+        if (meterRegistry != null) {
+            TaggedCircuitBreakerMetrics.ofCircuitBreakerRegistry(registry).bindTo(meterRegistry);
+        }
+
+        log.info("[熔断器] 初始化完成，熔断维度: provider+model，配置: slidingWindowSize={}, failureRateThreshold={}%, metricsBound={}",
+                config.getSlidingWindowSize(), config.getFailureRateThreshold(), meterRegistry != null);
     }
 
     /**
@@ -106,12 +117,40 @@ public class CircuitBreakerManager {
             // 使用独立前缀，避免被 isAnyCircuitOpen/getProviderSummary 聚合误计
             return registry.circuitBreaker(DISABLED_PREFIX + buildKey(providerCode, model),
                     io.github.resilience4j.circuitbreaker.CircuitBreakerConfig.custom()
-                            .ignoreException(CircuitBreakerManager::isContextLengthError)
+                            .ignoreException(CircuitBreakerManager::isNonHealthFailure)
                             .slidingWindowSize(1)
                             .failureRateThreshold(100)
                             .build());
         }
-        return registry.circuitBreaker(buildKey(providerCode, model));
+        String key = buildKey(providerCode, model);
+        if (registry.find(key).isEmpty()) {
+            evictIfOverLimit(props.getMaxRegistryEntries());
+        }
+        return registry.circuitBreaker(key);
+    }
+
+    /** 防止透传模式传入海量随机模型名导致 CircuitBreakerRegistry 无限增长 OOM */
+    private void evictIfOverLimit(int maxEntries) {
+        int limit = maxEntries > 0 ? maxEntries : 2000;
+        var all = registry.getAllCircuitBreakers();
+        if (all.size() < limit) {
+            return;
+        }
+        int toRemove = Math.max(1, all.size() - limit + Math.max(1, limit / 10));
+        int removed = 0;
+        for (CircuitBreaker cb : all) {
+            if (removed >= toRemove) {
+                break;
+            }
+            if (cb.getState() == CircuitBreaker.State.CLOSED) {
+                registry.remove(cb.getName());
+                diagnosticStates.remove(cb.getName());
+                removed++;
+            }
+        }
+        if (removed > 0) {
+            log.info("[熔断器] 注册表条目达上限({})，已驱逐 {} 个 CLOSED 熔断器防内存泄漏", limit, removed);
+        }
     }
 
     /**
@@ -129,9 +168,25 @@ public class CircuitBreakerManager {
         return cb.getState() == CircuitBreaker.State.OPEN;
     }
 
-    /** A valid model limit is not a provider health failure. */
-    private static boolean isContextLengthError(Throwable error) {
-        return error instanceof GatewayException ge && ge.getErrorCode() == ErrorCode.CONTEXT_LENGTH_EXCEEDED;
+    /**
+     * 判断是否为非上游健康故障（不应计入熔断器失败率）。
+     * 客户端参数错误、404 资源不存在、上下文超限、网关自身鉴权/限流均不反映上游服务宕机。
+     */
+    private static boolean isNonHealthFailure(Throwable error) {
+        if (!(error instanceof GatewayException ge) || ge.getErrorCode() == null) {
+            return false;
+        }
+        return switch (ge.getErrorCode()) {
+            case INVALID_REQUEST,
+                 AUTH_FAILED,
+                 MODEL_NOT_FOUND,
+                 CAPABILITY_NOT_SUPPORTED,
+                 RATE_LIMITED,
+                 CONTEXT_LENGTH_EXCEEDED,
+                 PROVIDER_BAD_REQUEST,
+                 PROVIDER_RESOURCE_NOT_FOUND -> true;
+            default -> false;
+        };
     }
 
     /**
@@ -303,6 +358,24 @@ public class CircuitBreakerManager {
             return sep <= 0 || !retained.contains(name.substring(0, sep));
         });
         int removed = before - diagnosticStates.size();
+        // 同步清理 CircuitBreakerRegistry 中已下线 Provider 的熔断器实例，彻底消除内存泄漏
+        if (registry != null) {
+            List<String> staleNames = new java.util.ArrayList<>();
+            for (CircuitBreaker cb : registry.getAllCircuitBreakers()) {
+                String name = cb.getName();
+                if (name.startsWith(DISABLED_PREFIX)) {
+                    staleNames.add(name);
+                    continue;
+                }
+                int sep = name.indexOf(KEY_SEPARATOR);
+                if (sep <= 0 || !retained.contains(name.substring(0, sep))) {
+                    staleNames.add(name);
+                }
+            }
+            for (String stale : staleNames) {
+                registry.remove(stale);
+            }
+        }
         if (removed > 0) {
             log.info("[熔断器] 清理 {} 条已下线 Provider/模型的诊断状态", removed);
         }

@@ -28,20 +28,29 @@ public class RoutingSnapshotHolder {
     private volatile boolean dirty = false;
 
     /**
-     * 原子替换当前快照。
+     * 原子替换当前快照（强制版本单调递增，防止并发刷新时慢线程用旧版本覆盖新版本）。
      *
      * @param newSnapshot 新生成的路由配置快照
      */
     public void update(RoutingConfigSnapshot newSnapshot) {
-        RoutingConfigSnapshot oldSnapshot = snapshotRef.getAndSet(newSnapshot);
-        log.info("[快照更新] 版本: {} -> {}, 来源: {}, 别名数: {}",
-                oldSnapshot != null ? oldSnapshot.getVersion() : "null",
-                newSnapshot.getVersion(),
-                newSnapshot.getSource(),
-                newSnapshot.getCandidatesMapSize());
-
-        // 快照更新成功后清除脏标记，表示本地内存状态已恢复一致。
-        this.dirty = false;
+        while (true) {
+            RoutingConfigSnapshot current = snapshotRef.get();
+            if (current != null && newSnapshot.getVersion() < current.getVersion()) {
+                log.warn("[快照更新] 忽略过期版本快照: currentVersion={}, incomingVersion={}, source={}",
+                        current.getVersion(), newSnapshot.getVersion(), newSnapshot.getSource());
+                return;
+            }
+            if (snapshotRef.compareAndSet(current, newSnapshot)) {
+                log.info("[快照更新] 版本: {} -> {}, 来源: {}, 别名数: {}",
+                        current != null ? current.getVersion() : "null",
+                        newSnapshot.getVersion(),
+                        newSnapshot.getSource(),
+                        newSnapshot.getCandidatesMapSize());
+                // 快照更新成功后清除脏标记，表示本地内存状态已恢复一致。
+                this.dirty = false;
+                return;
+            }
+        }
     }
 
     /**

@@ -245,10 +245,18 @@ public class GatewayProperties {
     public static class RateLimitProperties {
         /** 是否启用限流 */
         private boolean enabled = true;
-        /** 默认每分钟请求上限 */
+        /** 默认每分钟请求上限（RPM） */
         private int defaultRpm = 60;
-        /** 默认每小时请求上限 */
+        /** 默认每小时请求上限（RPH） */
         private int defaultHourlyRpm = 3600;
+        /** 默认每分钟 Token 上限（TPM），<=0 表示不限制 */
+        private long defaultTpm = 0;
+        /** 默认单 API Key 最大在途并发流/请求数，<=0 表示不限制 */
+        private int defaultMaxConcurrent = 0;
+        /** 网关全局最大在途并发请求数（过载保护），<=0 表示不限制 */
+        private int globalMaxConcurrent = 0;
+        /** API Key 配置本地缓存 TTL（秒），减少热路径查库 */
+        private long apiKeyCacheTtlSeconds = 30;
     }
 
     /**
@@ -262,7 +270,7 @@ public class GatewayProperties {
         private int slidingWindowSize = 10;
         /** 失败率阈值（百分比），超过则打开熔断 */
         private float failureRateThreshold = 50.0f;
-        /** 慢调用判定阈值（毫秒） */
+        /** 慢调用判定阈值（毫秒，流式按首 Token 延迟 TTFT 衡量） */
         private int slowCallDurationMs = 10000;
         /** 慢调用率阈值（百分比） */
         private float slowCallRateThreshold = 80.0f;
@@ -272,6 +280,8 @@ public class GatewayProperties {
         private int permittedNumberOfCallsInHalfOpenState = 5;
         /** 触发熔断计算的最小调用次数 */
         private int minimumNumberOfCalls = 5;
+        /** 熔断器注册表最大实例数（防透传模式随机模型名 OOM），默认 2000 */
+        private int maxRegistryEntries = 2000;
     }
 
     /**
@@ -297,9 +307,29 @@ public class GatewayProperties {
         private long maxIdleTimeMs = 120000;
         /** 连接最大存活时间（毫秒），默认 1800000ms (30 min) */
         private long maxLifeTimeMs = 1800000;
+        /** 后台主动清理空闲/失效连接的周期（毫秒），防止 Keep-Alive 复用引发 PrematureCloseException */
+        private long evictInBackgroundMs = 30000;
         /** TCP 连接超时（毫秒），默认 10000ms */
         private int connectTimeoutMs = 10000;
         /** HTTP 响应超时（毫秒），默认 0（不限制，由 per-request timeout 控制） */
         private long responseTimeoutMs = 0;
+        /** 流式首 Token 超时（TTFT 超时，秒），<=0 表示沿用 provider.timeoutSeconds */
+        private int ttftTimeoutSeconds = 0;
+        /** 流式帧间空闲超时（秒），<=0 表示沿用 provider.timeoutSeconds */
+        private int streamIdleTimeoutSeconds = 0;
+        /** 单次流式请求总时长预算（秒，防止僵死流永久占用连接），默认 600 秒，<=0 表示不限制 */
+        private int totalStreamTimeoutSeconds = 600;
+        /** SSE 心跳注释帧发送间隔（秒），长思考沉默期防 Nginx/Cloudflare 524 断连；<=0 表示关闭 */
+        private int sseKeepaliveSeconds = 15;
+        /** 可选出口代理主机（如访问海外上游） */
+        private String proxyHost;
+        /** 可选出口代理端口 */
+        private int proxyPort = 0;
+        /** 代理类型：HTTP / SOCKS5 */
+        private String proxyType = "HTTP";
+        /** 可选代理用户名 */
+        private String proxyUsername;
+        /** 可选代理密码 */
+        private String proxyPassword;
     }
 }

@@ -8,6 +8,7 @@ import com.code.aigateway.sdk.protocol.ToolArguments;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.core.GatewayMetadataKeys;
 import com.code.aigateway.core.resilience.CircuitBreakerManager;
+import com.code.aigateway.core.resilience.KeyHealthTracker;
 import com.code.aigateway.core.router.ProviderKeyEntry;
 import com.code.aigateway.core.router.KeySelectionStrategy;
 import com.code.aigateway.core.stats.RequestStatsContext;
@@ -19,7 +20,9 @@ import com.code.aigateway.sdk.model.UnifiedUsage;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
@@ -27,10 +30,15 @@ import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.PrematureCloseException;
 import reactor.util.retry.Retry;
 
+import java.io.IOException;
 import java.net.ConnectException;
+import java.net.UnknownHostException;
+import java.nio.channels.ClosedChannelException;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
@@ -65,6 +73,13 @@ public abstract class AbstractProviderClient implements ProviderClient {
     protected final ObjectMapper objectMapper;
     protected final GatewayProperties gatewayProperties;
     protected final CircuitBreakerManager circuitBreakerManager;
+
+    @Autowired(required = false)
+    protected KeyHealthTracker keyHealthTracker;
+
+    public void setKeyHealthTracker(KeyHealthTracker keyHealthTracker) {
+        this.keyHealthTracker = keyHealthTracker;
+    }
 
     protected AbstractProviderClient(ReactorClientHttpConnector httpConnector,
                                      ObjectMapper objectMapper,
@@ -154,10 +169,11 @@ public abstract class AbstractProviderClient implements ProviderClient {
         long initialIntervalMs = retryProps != null ? retryProps.getInitialIntervalMs() : 1000;
         long maxIntervalMs = retryProps != null ? retryProps.getMaxIntervalMs() : 30000;
 
+        Long keyId = resolveKeyId(request, apiKey);
         return new ProviderRuntimeConfig(
                 providerName, trimTrailingSlash(baseUrl), apiKey, timeoutSeconds,
                 maxRetries, initialIntervalMs, maxIntervalMs,
-                resolveCustomHeaders(request)
+                resolveCustomHeaders(request), keyId
         );
     }
 
@@ -172,20 +188,41 @@ public abstract class AbstractProviderClient implements ProviderClient {
                     config.providerName(), config.baseUrl(), apiKeyOverride,
                     config.timeoutSeconds(), config.maxRetries(),
                     config.initialIntervalMs(), config.maxIntervalMs(),
-                    config.customHeaders());
+                    config.customHeaders(), resolveKeyId(request, apiKeyOverride));
         }
         return config;
     }
 
+    private Long resolveKeyId(UnifiedRequest request, String apiKey) {
+        List<ProviderKeyEntry> entries = getProviderKeyEntries(request);
+        if (entries != null && apiKey != null) {
+            ProviderKeyEntry matched = findCurrentKey(entries, apiKey);
+            if (matched != null && matched.id() > 0) {
+                return matched.id();
+            }
+        }
+        RequestStatsContext stats = getStatsContext(request);
+        return stats != null ? stats.getProviderKeyId() : null;
+    }
+
     // ==================== WebClient 构建 ====================
 
-    /** Apply the same per-response/per-event budget with each provider's own authentication. */
+    /** Apply the same per-response/per-event budget with each provider's own authentication and rate-limit header observer. */
     protected WebClient.Builder providerWebClientBuilder(ProviderRuntimeConfig config) {
-        return WebClient.builder()
+        WebClient.Builder builder = WebClient.builder()
                 .clientConnector(httpConnector)
                 .baseUrl(config.baseUrl())
                 .codecs(codecs -> codecs.defaultCodecs()
                         .maxInMemorySize(gatewayProperties.getHttpClient().getMaxResponseBytes()));
+        if (keyHealthTracker != null && config.keyId() != null && config.keyId() > 0) {
+            builder.filter((req, next) -> next.exchange(req).doOnNext(resp -> {
+                if (resp.statusCode().is2xxSuccessful()) {
+                    keyHealthTracker.recordSuccess(config.providerName(), config.keyId(),
+                            resp.headers().asHttpHeaders());
+                }
+            }));
+        }
+        return builder;
     }
 
     /**
@@ -332,13 +369,15 @@ public abstract class AbstractProviderClient implements ProviderClient {
     // ==================== 错误处理 ====================
 
     /**
-     * 判断异常是否可重试（5xx、超时、连接异常）
+     * 判断异常是否可重试（5xx、529 过载、超时、连接异常及 Keep-Alive 复用引发的 PrematureCloseException/IOException）
      */
     protected boolean isRetryableError(Throwable throwable) {
-        if (throwable instanceof ConnectException) {
-            return true;
-        }
-        if (throwable instanceof TimeoutException) {
+        if (throwable instanceof ConnectException
+                || throwable instanceof TimeoutException
+                || throwable instanceof PrematureCloseException
+                || throwable instanceof ClosedChannelException
+                || throwable instanceof UnknownHostException
+                || throwable instanceof IOException) {
             return true;
         }
         if (throwable instanceof WebClientRequestException) {
@@ -353,9 +392,43 @@ public abstract class AbstractProviderClient implements ProviderClient {
         }
         if (throwable instanceof GatewayException gatewayEx) {
             return gatewayEx.getErrorCode() == ErrorCode.PROVIDER_TIMEOUT
-                    || gatewayEx.getErrorCode() == ErrorCode.PROVIDER_SERVER_ERROR;
+                    || gatewayEx.getErrorCode() == ErrorCode.PROVIDER_SERVER_ERROR
+                    || gatewayEx.getErrorCode() == ErrorCode.PROVIDER_OVERLOADED;
         }
         return false;
+    }
+
+    /**
+     * 为流式响应应用三段式超时控制：
+     * 1) 首帧到达前的 TTFT 超时；
+     * 2) 相邻帧间的 Idle 空闲超时；
+     * 3) 整条流的总时长预算 Deadline（防止僵死流永久占用连接池）。
+     */
+    protected <T> Flux<T> applyStreamTimeouts(Flux<T> source, ProviderRuntimeConfig config) {
+        GatewayProperties.HttpClientProperties httpProps = gatewayProperties != null
+                ? gatewayProperties.getHttpClient() : null;
+        int defaultSec = config.timeoutSeconds() != null && config.timeoutSeconds() > 0 ? config.timeoutSeconds() : 60;
+        int ttftSec = httpProps != null && httpProps.getTtftTimeoutSeconds() > 0
+                ? httpProps.getTtftTimeoutSeconds() : defaultSec;
+        int idleSec = httpProps != null && httpProps.getStreamIdleTimeoutSeconds() > 0
+                ? httpProps.getStreamIdleTimeoutSeconds() : defaultSec;
+        int totalSec = httpProps != null ? httpProps.getTotalStreamTimeoutSeconds() : 0;
+
+        Flux<T> timed;
+        if (ttftSec == idleSec) {
+            timed = source.timeout(Duration.ofSeconds(idleSec));
+        } else {
+            Duration firstTimeout = Duration.ofSeconds(ttftSec);
+            Duration itemTimeout = Duration.ofSeconds(idleSec);
+            timed = source.timeout(Mono.delay(firstTimeout), ignored -> Mono.delay(itemTimeout));
+        }
+        if (totalSec > 0 && totalSec >= Math.max(ttftSec, idleSec)) {
+            timed = timed.takeUntilOther(Mono.delay(Duration.ofSeconds(totalSec))
+                    .flatMap(ignored -> Mono.error(new GatewayException(
+                            ErrorCode.PROVIDER_TIMEOUT,
+                            "stream total timeout exceeded (" + totalSec + "s)"))));
+        }
+        return timed;
     }
 
     // ==================== Key 降级重试 ====================
@@ -377,35 +450,76 @@ public abstract class AbstractProviderClient implements ProviderClient {
      * </ul>
      * 如需扩展（如 Key 额度耗尽的特定错误码），子类可覆写此方法。</p>
      */
+    /**
+     * 判断异常是否可触发同通道多 Key 池降级重试：
+     * <ul>
+     *   <li>429 (PROVIDER_RATE_LIMIT)：当前 Key 触发限流，冷却该 Key 并切换同池健康 Key</li>
+     *   <li>401/403 (PROVIDER_AUTH_ERROR) / 402 (insufficient_quota)：当前 Key 失效或欠费，隔离该 Key 并切换同池健康 Key</li>
+     * </ul>
+     */
     protected boolean isKeyDegradableError(Throwable throwable) {
         if (throwable instanceof GatewayException gwEx) {
-            return gwEx.getErrorCode() == ErrorCode.PROVIDER_RATE_LIMIT;
+            if (gwEx.getErrorCode() == ErrorCode.PROVIDER_RATE_LIMIT) {
+                return true;
+            }
+            if (gwEx.getErrorCode() == ErrorCode.PROVIDER_AUTH_ERROR) {
+                return true;
+            }
+            if (gwEx.getUpstreamHttpStatus() != null && gwEx.getUpstreamHttpStatus() == 402) {
+                return true;
+            }
+            if (gwEx.getUpstreamErrorType() != null
+                    && gwEx.getUpstreamErrorType().toLowerCase().contains("insufficient_quota")) {
+                return true;
+            }
         }
         return false;
     }
 
+    /** 将失败的 Key 记入跨请求 KeyHealthTracker（429 冷却，401/402/403 临时隔离） */
+    private void reportKeyFailure(String providerCode, ProviderKeyEntry failedKey, Throwable ex) {
+        if (keyHealthTracker == null || providerCode == null || failedKey == null || failedKey.id() <= 0) {
+            return;
+        }
+        if (ex instanceof GatewayException gwEx) {
+            if (gwEx.getErrorCode() == ErrorCode.PROVIDER_RATE_LIMIT) {
+                keyHealthTracker.recordRateLimit(providerCode, failedKey.id(),
+                        gwEx.getRetryAfterSeconds(), gwEx.getMessage());
+            } else if (gwEx.getErrorCode() == ErrorCode.PROVIDER_AUTH_ERROR
+                    || (gwEx.getUpstreamHttpStatus() != null && gwEx.getUpstreamHttpStatus() == 402)
+                    || (gwEx.getUpstreamErrorType() != null
+                        && gwEx.getUpstreamErrorType().toLowerCase().contains("insufficient_quota"))) {
+                int status = gwEx.getUpstreamHttpStatus() != null ? gwEx.getUpstreamHttpStatus() : 401;
+                keyHealthTracker.recordAuthOrQuotaFailure(providerCode, failedKey.id(), status, gwEx.getMessage());
+            }
+        }
+    }
+
     /**
      * Provider 内部 Key 降级重试（非流式）。
-     * 遇到 429 时自动切换同 Provider 其他可用 Key 重试。
+     * 遇到 429/401/402/403 时冷却/隔离故障 Key，并自动切换同 Provider 其他可用 Key 重试。
      */
     protected <T> Mono<T> withKeyDegradedRetry(UnifiedRequest request,
                                                 java.util.function.Function<ProviderRuntimeConfig, Mono<T>> callFunction) {
         List<ProviderKeyEntry> allKeys = getProviderKeyEntries(request);
+        ProviderRuntimeConfig initialConfig = resolveRuntimeConfig(request);
+        ProviderKeyEntry initialKey = allKeys == null ? null : findCurrentKey(allKeys, initialConfig.apiKey());
         if (allKeys == null || allKeys.size() <= 1) {
-            return callFunction.apply(resolveRuntimeConfig(request));
+            return callFunction.apply(initialConfig)
+                    .doOnError(ex -> reportKeyFailure(initialConfig.providerName(), initialKey, ex));
         }
 
         Set<Long> usedKeyIds = initUsedKeyIds(allKeys, request);
-        ProviderKeyEntry initialKey = findCurrentKey(allKeys, request.getExecutionContext() != null
-                ? request.getExecutionContext().getProviderApiKey() : null);
-
         int maxRetries = Math.min(MAX_KEY_DEGRADATION_RETRIES, allKeys.size() - 1);
         long callStart = System.currentTimeMillis();
 
-        return callFunction.apply(resolveRuntimeConfig(request))
-                .onErrorResume(ex -> isKeyDegradableError(ex)
-                        ? degradedRetryMono(request, allKeys, usedKeyIds, initialKey, callStart, callFunction, ex, 0, maxRetries)
-                        : Mono.error(ex));
+        return callFunction.apply(initialConfig)
+                .onErrorResume(ex -> {
+                    reportKeyFailure(initialConfig.providerName(), initialKey, ex);
+                    return isKeyDegradableError(ex)
+                            ? degradedRetryMono(request, allKeys, usedKeyIds, initialKey, callStart, callFunction, ex, 0, maxRetries)
+                            : Mono.error(ex);
+                });
     }
 
     /**
@@ -417,19 +531,20 @@ public abstract class AbstractProviderClient implements ProviderClient {
             java.util.function.Function<ProviderRuntimeConfig, reactor.core.publisher.Flux<T>> callFunction,
             AtomicBoolean firstTokenReceived) {
         List<ProviderKeyEntry> allKeys = getProviderKeyEntries(request);
+        ProviderRuntimeConfig initialConfig = resolveRuntimeConfig(request);
+        ProviderKeyEntry initialKey = allKeys == null ? null : findCurrentKey(allKeys, initialConfig.apiKey());
         if (allKeys == null || allKeys.size() <= 1) {
-            return callFunction.apply(resolveRuntimeConfig(request));
+            return callFunction.apply(initialConfig)
+                    .doOnError(ex -> reportKeyFailure(initialConfig.providerName(), initialKey, ex));
         }
 
         Set<Long> usedKeyIds = initUsedKeyIds(allKeys, request);
-        ProviderKeyEntry initialKey = findCurrentKey(allKeys, request.getExecutionContext() != null
-                ? request.getExecutionContext().getProviderApiKey() : null);
-
         int maxRetries = Math.min(MAX_KEY_DEGRADATION_RETRIES, allKeys.size() - 1);
         long callStart = System.currentTimeMillis();
 
-        return callFunction.apply(resolveRuntimeConfig(request))
+        return callFunction.apply(initialConfig)
                 .onErrorResume(ex -> {
+                    reportKeyFailure(initialConfig.providerName(), initialKey, ex);
                     if (firstTokenReceived.get() || !isKeyDegradableError(ex)) {
                         return reactor.core.publisher.Flux.error(ex);
                     }
@@ -469,10 +584,14 @@ public abstract class AbstractProviderClient implements ProviderClient {
         if (nextKey == null) return Mono.error(lastError);
 
         long nextCallStart = System.currentTimeMillis();
-        return callFunction.apply(resolveRuntimeConfig(request, nextKey.apiKey()))
-                .onErrorResume(ex -> canDegradeRetry(ex, null)
-                        ? degradedRetryMono(request, allKeys, usedKeyIds, nextKey, nextCallStart, callFunction, ex, depth + 1, maxRetries)
-                        : Mono.error(ex));
+        ProviderRuntimeConfig nextConfig = resolveRuntimeConfig(request, nextKey.apiKey());
+        return callFunction.apply(nextConfig)
+                .onErrorResume(ex -> {
+                    reportKeyFailure(nextConfig.providerName(), nextKey, ex);
+                    return canDegradeRetry(ex, null)
+                            ? degradedRetryMono(request, allKeys, usedKeyIds, nextKey, nextCallStart, callFunction, ex, depth + 1, maxRetries)
+                            : Mono.error(ex);
+                });
     }
 
     private <T> reactor.core.publisher.Flux<T> degradedRetryFlux(
@@ -491,10 +610,14 @@ public abstract class AbstractProviderClient implements ProviderClient {
         if (nextKey == null) return reactor.core.publisher.Flux.error(lastError);
 
         long nextCallStart = System.currentTimeMillis();
-        return callFunction.apply(resolveRuntimeConfig(request, nextKey.apiKey()))
-                .onErrorResume(ex -> canDegradeRetry(ex, firstTokenReceived)
-                        ? degradedRetryFlux(request, allKeys, usedKeyIds, nextKey, nextCallStart, callFunction, firstTokenReceived, ex, depth + 1, maxRetries)
-                        : reactor.core.publisher.Flux.error(ex));
+        ProviderRuntimeConfig nextConfig = resolveRuntimeConfig(request, nextKey.apiKey());
+        return callFunction.apply(nextConfig)
+                .onErrorResume(ex -> {
+                    reportKeyFailure(nextConfig.providerName(), nextKey, ex);
+                    return canDegradeRetry(ex, firstTokenReceived)
+                            ? degradedRetryFlux(request, allKeys, usedKeyIds, nextKey, nextCallStart, callFunction, firstTokenReceived, ex, depth + 1, maxRetries)
+                            : reactor.core.publisher.Flux.error(ex);
+                });
     }
 
     @SuppressWarnings("unchecked")
@@ -535,11 +658,22 @@ public abstract class AbstractProviderClient implements ProviderClient {
                                           int step,
                                           Throwable lastError,
                                           String streamTag) {
+        String providerCode = request.getExecutionContext() != null
+                ? request.getExecutionContext().getProviderName() : null;
         List<ProviderKeyEntry> remaining = allKeys.stream()
                 .filter(k -> !usedKeyIds.contains(k.id()))
                 .toList();
         if (remaining.isEmpty()) {
             return null;
+        }
+        // 优先跳过正处于冷却/隔离状态的 Key，若剩余全部在冷却则兜底仍尝试（避免漏掉刚恢复的备用 Key）
+        if (keyHealthTracker != null && providerCode != null) {
+            List<ProviderKeyEntry> healthyRemaining = remaining.stream()
+                    .filter(k -> !keyHealthTracker.isCoolingDown(providerCode, k.id()))
+                    .toList();
+            if (!healthyRemaining.isEmpty()) {
+                remaining = healthyRemaining;
+            }
         }
 
         KeySelectionStrategy strategy = getKeySelectionStrategy(request);
@@ -602,12 +736,15 @@ public abstract class AbstractProviderClient implements ProviderClient {
         Throwable cause = throwable;
         int depth = 0;
         while (cause != null && depth < 10) {
+            if (cause instanceof CallNotPermittedException) {
+                return new GatewayException(ErrorCode.PROVIDER_CIRCUIT_OPEN, "provider circuit is open");
+            }
             if (cause instanceof DataBufferLimitException) {
                 return new GatewayException(ErrorCode.PROVIDER_RESPONSE_TOO_LARGE,
                         "upstream response exceeds the configured decode limit of "
                                 + gatewayProperties.getHttpClient().getMaxResponseBytes() + " bytes");
             }
-            if (cause instanceof GatewayException) {
+            if (cause instanceof GatewayException || cause instanceof ProtocolException) {
                 return cause;
             }
             if (cause instanceof TimeoutException) {
@@ -621,10 +758,11 @@ public abstract class AbstractProviderClient implements ProviderClient {
 
     /**
      * 将上游错误 HTTP 响应映射为统一异常。
-     * 上游错误可能回显请求正文，只记录状态码和结构化错误类型。
+     * 上游错误可能回显请求正文，只记录状态码和结构化错误类型；同步提取 Retry-After 响应头供冷却与透传。
      */
     protected Mono<? extends Throwable> mapErrorResponse(ClientResponse response, ProviderRuntimeConfig config) {
         HttpStatusCode statusCode = response.statusCode();
+        Long retryAfterSeconds = KeyHealthTracker.parseRetryAfterSeconds(response.headers().asHttpHeaders());
         return response.bodyToMono(String.class)
                 .defaultIfEmpty("")
                 .map(body -> {
@@ -640,10 +778,12 @@ public abstract class AbstractProviderClient implements ProviderClient {
                     log.warn("[上游错误] 提供商: {}, HTTP状态: {}, 错误类型: {}",
                             config.providerName(), statusCode.value(), truncateForLog(errorType, 100));
 
-                    // 细粒度错误映射：区分认证、参数、资源、限流、服务端等错误
+                    // 细粒度错误映射：区分认证、参数、资源、限流、过载(529)、服务端等错误
                     ErrorCode errorCode;
                     if (statusCode.value() == 429) {
                         errorCode = ErrorCode.PROVIDER_RATE_LIMIT;
+                    } else if (statusCode.value() == 529 || "overloaded_error".equalsIgnoreCase(errorType)) {
+                        errorCode = ErrorCode.PROVIDER_OVERLOADED;
                     } else if (statusCode.value() == 401 || statusCode.value() == 403) {
                         errorCode = ErrorCode.PROVIDER_AUTH_ERROR;
                     } else if (statusCode.value() == 400 || statusCode.value() == 422) {
@@ -661,15 +801,42 @@ public abstract class AbstractProviderClient implements ProviderClient {
                             : errorMessage;
 
                     return new GatewayException(errorCode, message, null,
-                            statusCode.value(), errorType);
+                            statusCode.value(), errorType, retryAfterSeconds);
                 });
     }
 
-    /** Read the provider's error envelope once, including for non-JSON proxy errors. */
+    /**
+     * 读取上游错误结构：兼容 OpenAI/Anthropic 的 {"error":{...}}、
+     * Gemini 流式的 [{"error":{...}}] 以及 FastAPI/vLLM 的 {"detail":"..."}。
+     */
     private JsonNode readErrorDetail(String body) {
+        if (body == null || body.isBlank()) {
+            return objectMapper.missingNode();
+        }
         try {
             JsonNode root = objectMapper.readTree(body);
-            return root == null ? objectMapper.missingNode() : root.path("error");
+            if (root == null) {
+                return objectMapper.missingNode();
+            }
+            if (root.isArray() && !root.isEmpty()) {
+                JsonNode firstError = root.get(0).path("error");
+                if (!firstError.isMissingNode() && !firstError.isNull()) {
+                    return firstError;
+                }
+            }
+            JsonNode err = root.path("error");
+            if (!err.isMissingNode() && !err.isNull()) {
+                if (err.isTextual()) {
+                    return objectMapper.createObjectNode().put("message", err.asText());
+                }
+                return err;
+            }
+            JsonNode detail = root.get("detail");
+            if (detail != null && !detail.isNull()) {
+                String msg = detail.isTextual() ? detail.asText() : detail.toString();
+                return objectMapper.createObjectNode().put("message", msg);
+            }
+            return objectMapper.missingNode();
         } catch (JsonProcessingException ignored) {
             return objectMapper.missingNode();
         }
@@ -914,7 +1081,15 @@ public abstract class AbstractProviderClient implements ProviderClient {
             int maxRetries,
             long initialIntervalMs,
             long maxIntervalMs,
-            Map<String, String> customHeaders
+            Map<String, String> customHeaders,
+            Long keyId
     ) {
+        protected ProviderRuntimeConfig(String providerName, String baseUrl, String apiKey,
+                                        Integer timeoutSeconds, int maxRetries,
+                                        long initialIntervalMs, long maxIntervalMs,
+                                        Map<String, String> customHeaders) {
+            this(providerName, baseUrl, apiKey, timeoutSeconds, maxRetries,
+                    initialIntervalMs, maxIntervalMs, customHeaders, null);
+        }
     }
 }

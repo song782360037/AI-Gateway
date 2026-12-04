@@ -48,13 +48,10 @@ public class OpenAiChatController {
             context.setRequestInfo(request);
         }
 
-        // 流式请求：返回 SSE 格式
+        // 流式请求：延迟提交 HTTP 200（首帧前出错直接返回真实 HTTP 状态码与 Retry-After）
         if (Boolean.TRUE.equals(request.getStream())) {
-            Flux<ServerSentEvent<String>> flux = chatGatewayService.streamChat(request, protocolAdapter, context)
-                    .map(e -> (ServerSentEvent<String>) e);
-            return Mono.just(ResponseEntity.ok()
-                    .contentType(MediaType.TEXT_EVENT_STREAM)
-                    .body(flux));
+            Flux<ServerSentEvent<String>> flux = chatGatewayService.streamChatForHttp(request, protocolAdapter, context);
+            return DeferredStreamResponse.wrap(flux, MediaType.TEXT_EVENT_STREAM);
         }
 
         // 非流式请求：返回 JSON 格式
