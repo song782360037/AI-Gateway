@@ -92,6 +92,16 @@ class AdminOperationLogFilterTest {
                     ex -> Mono.empty())).verifyComplete();
             verifyNoInteractions(adminOperationLogService);
         }
+
+        @Test
+        @DisplayName("Playground 试聊不记审计")
+        void skipsPlaygroundChat() {
+            StepVerifier.create(filter(false).filter(exchange(HttpMethod.POST, "/admin/playground/stream"),
+                    ex -> Mono.empty())).verifyComplete();
+            StepVerifier.create(filter(false).filter(exchange(HttpMethod.POST, "/admin/playground/chat"),
+                    ex -> Mono.empty())).verifyComplete();
+            verifyNoInteractions(adminOperationLogService);
+        }
     }
 
     @Nested

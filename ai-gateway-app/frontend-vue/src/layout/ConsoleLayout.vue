@@ -68,6 +68,10 @@
           <el-icon><Compass /></el-icon>
           <span>路由预览</span>
         </el-menu-item>
+        <el-menu-item index="/playground">
+          <el-icon><ChatDotRound /></el-icon>
+          <span>Playground</span>
+        </el-menu-item>
         <el-menu-item index="/operation-log">
           <el-icon><List /></el-icon>
           <span>操作日志</span>
@@ -271,6 +275,7 @@
 import { computed, nextTick, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  ChatDotRound,
   Compass,
   Connection,
   DataAnalysis,

@@ -43,7 +43,11 @@ function readCookie(name: string): string {
   return cookie ? decodeURIComponent(cookie.substring(name.length + 1)) : ''
 }
 
-async function getCsrfToken(forceRefresh = false): Promise<string> {
+/**
+ * 获取管理后台写操作的 CSRF Token（优先读 Cookie，否则从 /admin/csrf 拉取）。
+ * 导出供绕过 axios 的流式请求（fetch）复用。
+ */
+export async function getCsrfToken(forceRefresh = false): Promise<string> {
   // 当缓存的 Cookie Token 已被后端拒绝时，强制从后端重新获取
   const cookieToken = !forceRefresh && !csrfTokenInvalidated ? readCookie(CSRF_COOKIE_NAME) : ''
   if (cookieToken) {

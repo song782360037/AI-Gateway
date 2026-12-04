@@ -43,7 +43,9 @@ public class AdminOperationLogFilter implements WebFilter {
 
     /** 以 POST 实现的只读操作（精确路径匹配；"options"/"simulate" 等词过于通用，不能作为片段匹配） */
     private static final Set<String> READ_ONLY_PATHS = Set.of(
-            "/admin/route-preview/simulate", "/admin/route-preview/options");
+            "/admin/route-preview/simulate", "/admin/route-preview/options",
+            // Playground 试聊不修改任何配置，每条消息都记审计只会产生噪音
+            "/admin/playground/stream", "/admin/playground/chat");
 
     private final AdminOperationLogService adminOperationLogService;
     private final GatewayProperties gatewayProperties;

@@ -30,9 +30,10 @@ public class RequestStatsContextFilter implements WebFilter {
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        // 只对网关转发路径初始化统计上下文，管理后台和健康检查等无需统计
+        // 只对网关转发路径初始化统计上下文，管理后台和健康检查等无需统计；
+        // 管理后台 Playground 走同一条网关链路，需要上下文才能落 request_log 并关联链路追踪
         String path = exchange.getRequest().getPath().value();
-        if (!path.startsWith("/v1/") && !path.startsWith("/v1beta/")) {
+        if (!isStatsPath(path)) {
             return chain.filter(exchange);
         }
 
@@ -57,6 +58,15 @@ public class RequestStatsContextFilter implements WebFilter {
         // 防止因前置过滤器异常或请求被拒绝导致的活跃请求泄漏
         return chain.filter(exchange)
                 .doFinally(signal -> activeRequestTracker.remove(context.getCorrelationId()));
+    }
+
+    /** 管理后台 Playground 的请求路径前缀（见 AdminPlaygroundController） */
+    static final String ADMIN_PLAYGROUND_PREFIX = "/admin/playground/";
+
+    /** 是否需要初始化统计上下文：网关转发路径 + 管理后台 Playground */
+    static boolean isStatsPath(String path) {
+        return path.startsWith("/v1/") || path.startsWith("/v1beta/")
+                || path.startsWith(ADMIN_PLAYGROUND_PREFIX);
     }
 
     /**

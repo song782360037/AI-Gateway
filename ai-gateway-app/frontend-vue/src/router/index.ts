@@ -89,6 +89,17 @@ const router = createRouter({
       },
     },
     {
+      path: '/playground',
+      name: 'playground',
+      component: () => import('../views/playground/PlaygroundView.vue'),
+      meta: {
+        eyebrow: '调试',
+        title: 'Playground 调试台',
+        description: '以真实网关链路试聊任意模型别名，查看命中的通道、模型与 Key，并一键打开全链路追踪。',
+        tag: '调试',
+      },
+    },
+    {
       path: '/operation-log',
       name: 'operation-log',
       component: () => import('../views/log/OperationLogView.vue'),
