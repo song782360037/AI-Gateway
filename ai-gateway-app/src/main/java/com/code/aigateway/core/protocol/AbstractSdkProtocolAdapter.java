@@ -105,7 +105,13 @@ public abstract class AbstractSdkProtocolAdapter implements ProtocolAdapter {
 
     @Override
     public Flux<ServerSentEvent<String>> encodeStreamEvent(UnifiedStreamEvent event, StreamContext ctx) {
-        return toSseFlux(sdkAdapter().encodeStreamEvent(event, ctx.sdkContext()));
+        StreamEncodeContext sdkCtx = ctx.sdkContext();
+        List<EncodedEvent> events = sdkAdapter().encodeStreamEvent(event, sdkCtx);
+        // SDK 适配器发出首个 content 时，同步标记 App 层首 token 延迟（tryMark 内部 CAS，仅首次生效）
+        if (sdkCtx.isFirstContentSent()) {
+            ctx.tryMarkFirstTokenSent();
+        }
+        return toSseFlux(events);
     }
 
     @Override

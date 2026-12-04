@@ -120,6 +120,11 @@ public class StreamEncodeContext {
         return true;
     }
 
+    /** 首个 content 是否已发送（供外层 StreamContext 镜像首 token 延迟统计） */
+    public boolean isFirstContentSent() {
+        return firstContentSent;
+    }
+
     /** 分配并打开 Anthropic content block */
     public int allocateAndOpenContentBlock(String type) {
         int seq = nextContentBlockSeq++;

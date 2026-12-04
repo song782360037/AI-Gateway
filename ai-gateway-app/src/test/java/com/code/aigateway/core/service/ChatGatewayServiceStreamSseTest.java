@@ -121,6 +121,41 @@ class ChatGatewayServiceStreamSseTest {
     }
 
     @Test
+    void streamChat_textDelta_recordsFirstTokenLatency() {
+        var request = buildRequest();
+        var context = buildStatsContext(request);
+        Mockito.when(modelRouter.routeAll(Mockito.any())).thenReturn(List.of(buildRouteResult()));
+
+        UnifiedStreamEvent textEvent = new UnifiedStreamEvent();
+        textEvent.setType("text_delta");
+        textEvent.setTextDelta("你好");
+        UnifiedStreamEvent doneEvent = new UnifiedStreamEvent();
+        doneEvent.setType("done");
+
+        Mockito.when(providerClient.streamChat(Mockito.any())).thenReturn(Flux.just(textEvent, doneEvent));
+
+        StepVerifier.create(streamChat(request, context)).thenConsumeWhile(e -> true).verifyComplete();
+
+        assertNotNull(context.getFirstTokenLatencyMs());
+        assertTrue(context.getFirstTokenLatencyMs() >= 0);
+    }
+
+    @Test
+    void streamChat_noContentSent_leavesFirstTokenLatencyNull() {
+        var request = buildRequest();
+        var context = buildStatsContext(request);
+        Mockito.when(modelRouter.routeAll(Mockito.any())).thenReturn(List.of(buildRouteResult()));
+
+        UnifiedStreamEvent doneEvent = new UnifiedStreamEvent();
+        doneEvent.setType("done");
+        Mockito.when(providerClient.streamChat(Mockito.any())).thenReturn(Flux.just(doneEvent));
+
+        StepVerifier.create(streamChat(request, context)).thenConsumeWhile(e -> true).verifyComplete();
+
+        assertEquals(null, context.getFirstTokenLatencyMs());
+    }
+
+    @Test
     void streamChat_doneWithoutFinishReason_defaultsToStopAndAppendsDoneMarker() {
         OpenAiChatCompletionRequest request = buildRequest();
         RouteResult routeResult = buildRouteResult();
