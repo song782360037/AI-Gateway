@@ -117,6 +117,8 @@ export interface ProviderOption {
   priority: number
   keySelectionStrategy: string
   keyCount: number
+  /** 无需 API Key 的通道（authMode=NONE），请求不携带认证头 */
+  noAuth?: boolean
   supportedProtocols?: string[]
 }
 

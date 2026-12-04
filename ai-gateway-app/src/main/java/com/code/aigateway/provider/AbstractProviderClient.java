@@ -122,10 +122,15 @@ public abstract class AbstractProviderClient implements ProviderClient {
                 ? null
                 : gatewayProperties.getProviders().get(providerName);
 
+        // 无需 Key 的 Provider（authMode=NONE，由路由层写入 internalContext）允许 Key 为空，
+        // 此时请求不携带任何认证头；未显式标记而 Key 为空仍视为配置错误。
+        boolean noAuth = isNoAuth(request);
         String apiKey = ctx != null && ctx.getProviderApiKey() != null
                 ? ctx.getProviderApiKey()
                 : (props != null ? props.getApiKey() : null);
-        if (apiKey == null || apiKey.isBlank()) {
+        if (noAuth) {
+            apiKey = "";
+        } else if (apiKey == null || apiKey.isBlank()) {
             throw new GatewayException(ErrorCode.PROVIDER_NOT_FOUND,
                     "provider " + providerName + " 无可用 API Key，请检查该 Provider 是否已添加并启用 Key");
         }
@@ -199,12 +204,28 @@ public abstract class AbstractProviderClient implements ProviderClient {
         WebClient.Builder builder = providerWebClientBuilder(config);
         // 先设置自定义请求头（优先级最低）
         CustomHeaderUtils.applyCustomHeaders(builder, config.customHeaders(), "Provider客户端");
-        // 再设置认证头（优先级最高，不可被自定义头覆盖）
-        builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + config.apiKey());
+        // 再设置认证头（优先级最高，不可被自定义头覆盖）；无需 Key 的 Provider 不发送认证头
+        applyAuthHeader(builder, config.apiKey());
         if (correlationId != null && !correlationId.isBlank()) {
             builder.defaultHeader("X-Correlation-Id", correlationId);
         }
         return builder.build();
+    }
+
+    /** 设置认证头，Key 为空时不设置。默认为 Bearer Token，子类按自身认证方式覆写。 */
+    protected void applyAuthHeader(WebClient.Builder builder, String apiKey) {
+        if (apiKey != null && !apiKey.isBlank()) {
+            builder.defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey);
+        }
+    }
+
+    /** 请求是否来自无需 Key 的 Provider（authMode=NONE，由路由层写入 internalContext） */
+    private boolean isNoAuth(UnifiedRequest request) {
+        if (request.getInternalContext() == null) {
+            return false;
+        }
+        Object mode = request.getInternalContext().get(GatewayMetadataKeys.PROVIDER_AUTH_MODE);
+        return mode != null && "NONE".equals(mode.toString());
     }
 
     /**

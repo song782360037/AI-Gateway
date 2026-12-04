@@ -36,6 +36,9 @@ public class ProviderConfigRsp {
     /** Key 选择策略：ROUND_ROBIN / RANDOM / FALLBACK */
     private String keySelectionStrategy;
 
+    /** 认证方式：API_KEY / NONE（无需 Key） */
+    private String authMode;
+
     /** 启用中的 API Key 数量 */
     private Integer apiKeyCount;
 

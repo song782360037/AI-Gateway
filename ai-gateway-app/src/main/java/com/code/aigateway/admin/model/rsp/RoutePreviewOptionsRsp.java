@@ -56,6 +56,8 @@ public class RoutePreviewOptionsRsp {
         private int priority;
         private String keySelectionStrategy;
         private int keyCount;
+        /** 是否无需 API Key（authMode=NONE） */
+        private boolean noAuth;
         private List<String> supportedProtocols;
     }
 

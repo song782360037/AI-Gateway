@@ -237,11 +237,18 @@ public class RuntimeConfigRefreshService {
     private RoutingConfigSnapshot.ProviderEntry buildProviderEntry(ProviderConfigDO providerConfig) {
         // 从子表查询该 Provider 所有启用的 Key，逐个解密构建运行时条目
         List<ProviderApiKeyDO> apiKeyDOs = providerApiKeyMapper.selectEnabledByProviderCode(providerConfig.getProviderCode());
-        if (apiKeyDOs.isEmpty()) {
+        // 无需 Key 的 Provider 即使没有 Key 也参与路由（如本地 Ollama），已配置的 Key 不参与调用
+        String authMode = ProviderConfigDO.normalizeAuthMode(providerConfig.getAuthMode());
+        boolean noAuth = ProviderConfigDO.AUTH_MODE_NONE.equals(authMode);
+        if (apiKeyDOs.isEmpty() && !noAuth) {
             log.warn("[运行时配置刷新] Provider {} 无可用 API Key，跳过", providerConfig.getProviderCode());
             return null;
         }
-        List<ProviderKeyEntry> apiKeys = apiKeyDOs.stream()
+        if (noAuth && !apiKeyDOs.isEmpty()) {
+            log.info("[运行时配置刷新] Provider {} 认证方式为无需 Key，忽略其 {} 个已配置 Key",
+                    providerConfig.getProviderCode(), apiKeyDOs.size());
+        }
+        List<ProviderKeyEntry> apiKeys = noAuth ? List.of() : apiKeyDOs.stream()
                 .map(keyDO -> {
                     String apiKey = apiKeyEncryptor.decrypt(keyDO.getApiKeyIv(), keyDO.getApiKeyCiphertext());
                     // 懒修复：检测 prefix 是否为 V22 迁移时基于密文生成的临时值。
@@ -284,7 +291,8 @@ public class RuntimeConfigRefreshService {
                 providerConfig.getPriority() == null ? 0 : providerConfig.getPriority(),
                 parseProtocols(providerConfig.getSupportedProtocols()),
                 parseHeadersJson(providerConfig.getCustomHeaders()),
-                ProviderConfigDO.normalizeThinkingCompatMode(providerConfig.getThinkingCompatMode())
+                ProviderConfigDO.normalizeThinkingCompatMode(providerConfig.getThinkingCompatMode()),
+                authMode
         );
     }
 

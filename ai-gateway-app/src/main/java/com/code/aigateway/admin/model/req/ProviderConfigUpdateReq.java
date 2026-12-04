@@ -47,6 +47,10 @@ public class ProviderConfigUpdateReq {
     @Pattern(regexp = "ROUND_ROBIN|RANDOM|FALLBACK", message = "Key 选择策略只能为 ROUND_ROBIN、RANDOM 或 FALLBACK")
     private String keySelectionStrategy;
 
+    /** 认证方式：API_KEY=需要 API Key，NONE=无需 Key 即可调用（不携带认证头）；空值不更新 */
+    @Pattern(regexp = "API_KEY|NONE", message = "认证方式只能为 API_KEY 或 NONE")
+    private String authMode;
+
     /** 调用超时时间，单位秒，默认 60 秒 */
     private Integer timeoutSeconds = 60;
 

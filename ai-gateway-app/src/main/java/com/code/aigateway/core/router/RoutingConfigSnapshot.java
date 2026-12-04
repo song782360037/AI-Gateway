@@ -284,8 +284,25 @@ public final class RoutingConfigSnapshot {
             int priority,
             List<String> supportedProtocols,
             Map<String, String> customHeaders,
-            String thinkingCompatMode
+            String thinkingCompatMode,
+            /** 认证方式：API_KEY / NONE；NONE 时 apiKeys 为空且请求不携带认证头 */
+            String authMode
     ) {
+        /**
+         * 兼容旧构造器（不含认证方式），默认按需要 API Key 处理，保持原有行为不变。
+         */
+        public ProviderEntry(String providerType, String providerCode, boolean enabled, String baseUrl,
+                              List<ProviderKeyEntry> apiKeys, KeySelectionStrategy keySelectionStrategy,
+                              int timeoutSeconds, int priority, List<String> supportedProtocols,
+                              Map<String, String> customHeaders, String thinkingCompatMode) {
+            this(providerType, providerCode, enabled, baseUrl, apiKeys, keySelectionStrategy, timeoutSeconds,
+                    priority, supportedProtocols, customHeaders, thinkingCompatMode, "API_KEY");
+        }
+
+        /** 是否无需 API Key（authMode 为 null 时按需要 Key 处理） */
+        public boolean noAuth() {
+            return "NONE".equals(authMode);
+        }
     }
 
     /**

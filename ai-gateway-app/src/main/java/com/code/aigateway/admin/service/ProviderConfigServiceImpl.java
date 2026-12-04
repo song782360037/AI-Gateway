@@ -56,6 +56,10 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
         }
 
         ProviderConfigDO record = buildInsertRecord(req);
+        // 无需 Key 的 Provider 不携带认证头，随创建提交的 Key 不会生效
+        if (record.isNoAuth() && req.getApiKeys() != null && !req.getApiKeys().isEmpty()) {
+            throw new BizException("BAD_REQUEST", "认证方式为「无需 Key」的提供商不能同时添加 API Key");
+        }
         record.setVersionNo(0L);
 
         transactionTemplate.executeWithoutResult(status -> {
@@ -77,8 +81,8 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
         // 数据库写入成功后必须刷新运行时配置
         ensureRuntimeConfigReloaded("admin-add-provider");
 
-        // 提醒用户尽快添加 Key，否则路由无可用 Key 将跳过该 Provider
-        if (providerApiKeyMapper.countEnabledByProviderCode(req.getProviderCode()) == 0) {
+        // 提醒用户尽快添加 Key，否则路由无可用 Key 将跳过该 Provider（无需 Key 的 Provider 不适用）
+        if (!record.isNoAuth() && providerApiKeyMapper.countEnabledByProviderCode(req.getProviderCode()) == 0) {
             log.warn("[提供商配置] Provider {} 创建成功但尚未添加 API Key，路由将跳过该 Provider，请尽快添加",
                     req.getProviderCode());
         }
@@ -283,6 +287,7 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
         record.setEnabled(req.getEnabled());
         record.setBaseUrl(req.getBaseUrl());
         record.setKeySelectionStrategy(req.getKeySelectionStrategy() != null ? req.getKeySelectionStrategy() : "ROUND_ROBIN");
+        record.setAuthMode(ProviderConfigDO.normalizeAuthMode(req.getAuthMode()));
         record.setTimeoutSeconds(req.getTimeoutSeconds());
         record.setPriority(req.getPriority());
         record.setSupportedProtocols(toCommaSeparated(req.getSupportedProtocols()));
@@ -306,6 +311,9 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
         // keySelectionStrategy 为 null 时沿用已有值，避免覆盖
         record.setKeySelectionStrategy(req.getKeySelectionStrategy() != null
                 ? req.getKeySelectionStrategy() : existing.getKeySelectionStrategy());
+        // authMode 为 null 时沿用已有值，避免覆盖
+        record.setAuthMode(ProviderConfigDO.normalizeAuthMode(
+                req.getAuthMode() != null ? req.getAuthMode() : existing.getAuthMode()));
         record.setTimeoutSeconds(req.getTimeoutSeconds());
         record.setPriority(req.getPriority());
         record.setSupportedProtocols(toCommaSeparated(req.getSupportedProtocols()));
@@ -337,6 +345,7 @@ public class ProviderConfigServiceImpl implements IProviderConfigService {
         rsp.setEnabled(record.getEnabled());
         rsp.setBaseUrl(record.getBaseUrl());
         rsp.setKeySelectionStrategy(record.getKeySelectionStrategy());
+        rsp.setAuthMode(ProviderConfigDO.normalizeAuthMode(record.getAuthMode()));
         rsp.setTimeoutSeconds(record.getTimeoutSeconds());
         rsp.setPriority(record.getPriority());
         rsp.setSupportedProtocols(toProtocolList(record.getSupportedProtocols()));

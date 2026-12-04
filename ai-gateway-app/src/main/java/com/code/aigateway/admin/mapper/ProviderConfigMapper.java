@@ -27,6 +27,7 @@ public interface ProviderConfigMapper {
             @Result(property = "customHeaders", column = "custom_headers"),
             @Result(property = "thinkingCompatMode", column = "thinking_compat_mode"),
             @Result(property = "keySelectionStrategy", column = "key_selection_strategy"),
+            @Result(property = "authMode", column = "auth_mode"),
             @Result(property = "versionNo", column = "version_no"),
             @Result(property = "creator", column = "creator"),
             @Result(property = "createTime", column = "create_time"),
@@ -37,7 +38,7 @@ public interface ProviderConfigMapper {
     @Select("""
             SELECT id, provider_code, provider_type, display_name, enabled, base_url,
                    timeout_seconds, priority, supported_protocols, custom_headers,
-                   thinking_compat_mode, key_selection_strategy, version_no,
+                   thinking_compat_mode, key_selection_strategy, auth_mode, version_no,
                    creator, create_time, updater, update_time, deleted
             FROM provider_config
             WHERE id = #{id}
@@ -51,7 +52,7 @@ public interface ProviderConfigMapper {
     @Select("""
             SELECT id, provider_code, provider_type, display_name, enabled, base_url,
                    timeout_seconds, priority, supported_protocols, custom_headers,
-                   thinking_compat_mode, key_selection_strategy, version_no,
+                   thinking_compat_mode, key_selection_strategy, auth_mode, version_no,
                    creator, create_time, updater, update_time, deleted
             FROM provider_config
             WHERE provider_code = #{providerCode}
@@ -68,12 +69,12 @@ public interface ProviderConfigMapper {
             INSERT INTO provider_config (
                 provider_code, provider_type, display_name, enabled, base_url,
                 timeout_seconds, priority, supported_protocols, custom_headers,
-                thinking_compat_mode, key_selection_strategy, version_no,
+                thinking_compat_mode, key_selection_strategy, auth_mode, version_no,
                 creator, create_time, updater, update_time, deleted
             ) VALUES (
                 #{providerCode}, #{providerType}, #{displayName}, #{enabled}, #{baseUrl},
                 #{timeoutSeconds}, #{priority}, #{supportedProtocols}, #{customHeaders},
-                #{thinkingCompatMode}, #{keySelectionStrategy}, #{versionNo},
+                #{thinkingCompatMode}, #{keySelectionStrategy}, #{authMode}, #{versionNo},
                 #{creator}, #{createTime}, #{updater}, #{updateTime}, #{deleted}
             )
             """)
@@ -96,6 +97,7 @@ public interface ProviderConfigMapper {
                 custom_headers = #{customHeaders},
                 thinking_compat_mode = #{thinkingCompatMode},
                 key_selection_strategy = #{keySelectionStrategy},
+                auth_mode = #{authMode},
                 version_no = #{versionNo} + 1,
                 updater = #{updater},
                 update_time = #{updateTime}
@@ -138,7 +140,7 @@ public interface ProviderConfigMapper {
             <script>
             SELECT id, provider_code, provider_type, display_name, enabled, base_url,
                    timeout_seconds, priority, supported_protocols, custom_headers,
-                   thinking_compat_mode, key_selection_strategy, version_no,
+                   thinking_compat_mode, key_selection_strategy, auth_mode, version_no,
                    creator, create_time, updater, update_time, deleted
             FROM provider_config
             WHERE deleted = 0
@@ -229,7 +231,7 @@ public interface ProviderConfigMapper {
     @Select("""
             SELECT id, provider_code, provider_type, display_name, enabled, base_url,
                    timeout_seconds, priority, supported_protocols, custom_headers,
-                   thinking_compat_mode, key_selection_strategy, version_no,
+                   thinking_compat_mode, key_selection_strategy, auth_mode, version_no,
                    creator, create_time, updater, update_time, deleted
             FROM provider_config
             WHERE enabled = 1

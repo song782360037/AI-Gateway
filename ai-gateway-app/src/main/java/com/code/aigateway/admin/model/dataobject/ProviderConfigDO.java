@@ -74,6 +74,40 @@ public class ProviderConfigDO {
      */
     private String keySelectionStrategy;
 
+    /** 认证方式 API_KEY */
+    public static final String AUTH_MODE_API_KEY = "API_KEY";
+
+    /** 认证方式 NONE（无需 Key） */
+    public static final String AUTH_MODE_NONE = "NONE";
+
+    /**
+     * 认证方式
+     * <ul>
+     *   <li>"API_KEY" — 需要 API Key（默认），无可用 Key 的 Provider 不参与路由</li>
+     *   <li>"NONE" — 无需 Key 即可调用（如本地 Ollama），请求不携带认证头</li>
+     * </ul>
+     */
+    private String authMode;
+
+    /**
+     * 规范化认证方式。
+     * <p>仅接受 "NONE"，其他值或 null 默认为 "API_KEY"，保证漏配不会退化成匿名调用。</p>
+     *
+     * @param mode 原始值
+     * @return 规范化后的值（"API_KEY" 或 "NONE"）
+     */
+    public static String normalizeAuthMode(String mode) {
+        if (AUTH_MODE_NONE.equalsIgnoreCase(mode)) {
+            return AUTH_MODE_NONE;
+        }
+        return AUTH_MODE_API_KEY;
+    }
+
+    /** 是否无需 API Key */
+    public boolean isNoAuth() {
+        return AUTH_MODE_NONE.equals(authMode);
+    }
+
     /**
      * 规范化 thinking 兼容模式值。
      * <p>仅接受 "full" 和 "simplified"，其他值或 null 默认为 "full"。</p>

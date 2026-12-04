@@ -12,6 +12,9 @@ export type ThinkingCompatMode = 'full' | 'simplified'
 /** Key 选择策略：ROUND_ROBIN=轮询，RANDOM=加权随机（按 weight 字段），FALLBACK=按排序号降级 */
 export type KeySelectionStrategy = 'ROUND_ROBIN' | 'RANDOM' | 'FALLBACK'
 
+/** 认证方式：API_KEY=需要 API Key，NONE=无需 Key 即可调用（请求不携带认证头） */
+export type ProviderAuthMode = 'API_KEY' | 'NONE'
+
 export interface ProviderConfigAddReq {
   providerCode: string
   providerType: string
@@ -19,6 +22,7 @@ export interface ProviderConfigAddReq {
   enabled: boolean
   baseUrl: string
   keySelectionStrategy?: KeySelectionStrategy
+  authMode?: ProviderAuthMode
   timeoutSeconds: number
   priority: number
   supportedProtocols?: string[]
@@ -37,6 +41,7 @@ export interface ProviderConfigUpdateReq {
   enabled: boolean
   baseUrl: string
   keySelectionStrategy?: KeySelectionStrategy
+  authMode?: ProviderAuthMode
   timeoutSeconds: number
   priority: number
   supportedProtocols?: string[]
@@ -52,6 +57,7 @@ export interface ProviderConfigRsp {
   enabled: boolean
   baseUrl: string
   keySelectionStrategy?: string
+  authMode?: ProviderAuthMode
   apiKeyCount?: number
   timeoutSeconds: number
   priority: number

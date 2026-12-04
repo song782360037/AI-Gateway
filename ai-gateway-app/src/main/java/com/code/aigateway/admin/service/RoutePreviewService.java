@@ -4,6 +4,7 @@ import com.code.aigateway.admin.mapper.ApiKeyConfigMapper;
 import com.code.aigateway.admin.mapper.ApiKeyDailyUsageMapper;
 import com.code.aigateway.admin.model.dataobject.ApiKeyConfigDO;
 import com.code.aigateway.admin.model.dataobject.ApiKeyDailyUsageDO;
+import com.code.aigateway.admin.model.dataobject.ProviderConfigDO;
 import com.code.aigateway.admin.model.req.RoutePreviewReq;
 import com.code.aigateway.admin.model.rsp.RoutePreviewOptionsRsp;
 import com.code.aigateway.admin.model.rsp.RoutePreviewRsp;
@@ -136,6 +137,7 @@ public class RoutePreviewService {
                             .keySelectionStrategy(entry.keySelectionStrategy() != null
                                     ? entry.keySelectionStrategy().name() : KeySelectionStrategy.ROUND_ROBIN.name())
                             .keyCount(entry.apiKeys() != null ? entry.apiKeys().size() : 0)
+                            .noAuth(entry.noAuth())
                             .supportedProtocols(entry.supportedProtocols())
                             .build());
                 }
@@ -1136,8 +1138,14 @@ public class RoutePreviewService {
                 .initialKeyMasked(routeResult.getUsedApiKeyPrefix())
                 .initialKeyRemark(routeResult.getUsedApiKeyRemark())
                 .keys(items)
-                .degradationOrderNote(buildDegradationOrderNote(allKeys.size(), deterministicOrder, degradationOrder.size()))
+                .degradationOrderNote(isNoAuth(routeResult)
+                        ? "该通道无需 API Key，请求不携带认证头，不涉及 Key 选择与降级"
+                        : buildDegradationOrderNote(allKeys.size(), deterministicOrder, degradationOrder.size()))
                 .build();
+    }
+
+    private boolean isNoAuth(RouteResult routeResult) {
+        return ProviderConfigDO.AUTH_MODE_NONE.equals(routeResult.getProviderAuthMode());
     }
 
     private String buildDegradationOrderNote(int totalKeys, boolean deterministicOrder, int maxDegradations) {

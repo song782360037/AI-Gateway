@@ -96,9 +96,9 @@ public class AnthropicProviderClient extends AbstractProviderClient {
         WebClient.Builder builder = providerWebClientBuilder(config);
         // 先设置自定义请求头（优先级最低）
         com.code.aigateway.common.util.CustomHeaderUtils.applyCustomHeaders(builder, config.customHeaders(), "Provider客户端");
-        // 再设置认证头（优先级最高，不可被自定义头覆盖）
-        builder.defaultHeader("x-api-key", config.apiKey())
-               .defaultHeader("anthropic-version", resolveApiVersion(request))
+        // 再设置认证头（优先级最高，不可被自定义头覆盖）；无需 Key 的 Provider 不发送认证头
+        applyAuthHeader(builder, config.apiKey());
+        builder.defaultHeader("anthropic-version", resolveApiVersion(request))
                .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);
         if (correlationId != null && !correlationId.isBlank()) {
             builder.defaultHeader("X-Correlation-Id", correlationId);
@@ -108,6 +108,14 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             builder.defaultHeader("anthropic-beta", beta);
         }
         return builder.build();
+    }
+
+    /** Anthropic 使用 x-api-key 请求头认证 */
+    @Override
+    protected void applyAuthHeader(WebClient.Builder builder, String apiKey) {
+        if (apiKey != null && !apiKey.isBlank()) {
+            builder.defaultHeader("x-api-key", apiKey);
+        }
     }
 
     /** 读取入站协议头；无统计上下文（如内部调用）时返回 null。 */

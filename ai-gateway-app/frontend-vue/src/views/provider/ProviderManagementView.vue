@@ -152,7 +152,13 @@
 
           <el-table-column label="上游 Key" width="84" align="right">
             <template #default="{ row }">
-              <el-tooltip content="管理 API Key" placement="top">
+              <!-- 无需 Key 的 Provider 不使用 Key，不以红色的 0 误导为"未配置" -->
+              <el-tooltip v-if="row.authMode === 'NONE'" content="无需 API Key（请求不携带认证头）" placement="top">
+                <span class="status-badge status-badge--muted" role="button" @click="openEditProvider(row)">
+                  无Key
+                </span>
+              </el-tooltip>
+              <el-tooltip v-else content="管理 API Key" placement="top">
                 <span
                   class="status-badge num status-badge--link"
                   :class="(row.apiKeyCount ?? 0) > 0 ? 'status-badge--ok' : 'status-badge--err'"

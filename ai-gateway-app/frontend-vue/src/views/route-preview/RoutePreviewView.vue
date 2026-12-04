@@ -287,7 +287,7 @@
                     <el-option
                       v-for="p in options?.providers ?? []"
                       :key="p.providerCode"
-                      :label="p.providerCode"
+                      :label="p.noAuth ? `${p.providerCode}（无需 Key）` : p.providerCode"
                       :value="p.providerCode"
                     />
                   </el-select>

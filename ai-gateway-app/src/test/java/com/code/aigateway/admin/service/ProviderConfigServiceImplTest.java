@@ -5,6 +5,7 @@ import com.code.aigateway.admin.mapper.ModelRedirectConfigMapper;
 import com.code.aigateway.admin.mapper.ProviderApiKeyMapper;
 import com.code.aigateway.admin.mapper.ProviderConfigMapper;
 import com.code.aigateway.admin.model.dataobject.ProviderConfigDO;
+import com.code.aigateway.admin.model.req.ProviderApiKeyAddReq;
 import com.code.aigateway.admin.model.req.ProviderConfigAddReq;
 import com.code.aigateway.admin.model.req.ProviderConfigUpdateReq;
 import com.code.aigateway.common.exception.BizException;
@@ -371,5 +372,126 @@ class ProviderConfigServiceImplTest {
         doObj.setPriority(0);
         doObj.setVersionNo(0L);
         return doObj;
+    }
+
+    // ==================== 认证方式（authMode） ====================
+
+    @Nested
+    @DisplayName("认证方式 authMode")
+    class AuthMode {
+
+        @Test
+        @DisplayName("新增：无需 Key 的 Provider 可以不带 Key 创建，authMode 写入 NONE")
+        void add_noAuthProviderWithoutKeys() {
+            ProviderConfigAddReq req = buildBaseAddReq();
+            req.setAuthMode("NONE");
+            when(providerConfigMapper.insert(any())).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+
+            service.add(req);
+
+            ArgumentCaptor<ProviderConfigDO> captor = ArgumentCaptor.forClass(ProviderConfigDO.class);
+            verify(providerConfigMapper).insert(captor.capture());
+            assertEquals("NONE", captor.getValue().getAuthMode());
+            // 无需 Key 时不做"未添加 Key"的告警检查
+            verify(providerApiKeyMapper, Mockito.never()).countEnabledByProviderCode(any());
+        }
+
+        @Test
+        @DisplayName("新增：无需 Key 的 Provider 同时携带 API Key 时拒绝")
+        void add_noAuthProviderRejectsApiKeys() {
+            ProviderConfigAddReq req = buildBaseAddReq();
+            req.setAuthMode("NONE");
+            ProviderApiKeyAddReq keyReq = new ProviderApiKeyAddReq();
+            keyReq.setApiKey("sk-should-not-be-added");
+            keyReq.setRemark("多余的 Key");
+            req.setApiKeys(java.util.List.of(keyReq));
+
+            BizException ex = assertThrows(BizException.class, () -> service.add(req));
+            assertEquals("BAD_REQUEST", ex.getCode());
+            verify(providerConfigMapper, Mockito.never()).insert(any());
+        }
+
+        @Test
+        @DisplayName("新增：非法 authMode 归一为 API_KEY，不会退化成匿名调用")
+        void add_invalidAuthModeFallsBackToApiKey() {
+            ProviderConfigAddReq req = buildBaseAddReq();
+            req.setAuthMode("SOMETHING_ELSE");
+            when(providerConfigMapper.insert(any())).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+            when(providerApiKeyMapper.countEnabledByProviderCode(any())).thenReturn(1);
+
+            service.add(req);
+
+            ArgumentCaptor<ProviderConfigDO> captor = ArgumentCaptor.forClass(ProviderConfigDO.class);
+            verify(providerConfigMapper).insert(captor.capture());
+            assertEquals("API_KEY", captor.getValue().getAuthMode());
+        }
+
+        @Test
+        @DisplayName("新增：默认 authMode 为 API_KEY，未添加 Key 时保留原有告警检查")
+        void add_defaultAuthModeChecksApiKeyCount() {
+            ProviderConfigAddReq req = buildBaseAddReq();
+            when(providerConfigMapper.insert(any())).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+            when(providerApiKeyMapper.countEnabledByProviderCode(any())).thenReturn(0);
+
+            service.add(req);
+
+            ArgumentCaptor<ProviderConfigDO> captor = ArgumentCaptor.forClass(ProviderConfigDO.class);
+            verify(providerConfigMapper).insert(captor.capture());
+            assertEquals("API_KEY", captor.getValue().getAuthMode());
+            verify(providerApiKeyMapper).countEnabledByProviderCode(any());
+        }
+
+        @Test
+        @DisplayName("更新：authMode 可从 API_KEY 切换为 NONE")
+        void update_switchesToNoAuth() {
+            ProviderConfigUpdateReq req = buildNoAuthUpdateReq();
+            req.setAuthMode("NONE");
+            stubExistingProvider("API_KEY");
+
+            service.update(req);
+
+            ArgumentCaptor<ProviderConfigDO> captor = ArgumentCaptor.forClass(ProviderConfigDO.class);
+            verify(providerConfigMapper).updateById(captor.capture());
+            assertEquals("NONE", captor.getValue().getAuthMode());
+        }
+
+        @Test
+        @DisplayName("更新：authMode 未传时沿用已有值")
+        void update_keepsAuthModeWhenNull() {
+            ProviderConfigUpdateReq req = buildNoAuthUpdateReq();
+            req.setAuthMode(null);
+            stubExistingProvider("NONE");
+
+            service.update(req);
+
+            ArgumentCaptor<ProviderConfigDO> captor = ArgumentCaptor.forClass(ProviderConfigDO.class);
+            verify(providerConfigMapper).updateById(captor.capture());
+            assertEquals("NONE", captor.getValue().getAuthMode());
+        }
+
+        private ProviderConfigUpdateReq buildNoAuthUpdateReq() {
+            ProviderConfigUpdateReq req = new ProviderConfigUpdateReq();
+            req.setId(1L);
+            req.setVersionNo(0L);
+            req.setProviderCode("openai-test");
+            req.setProviderType("OPENAI");
+            req.setBaseUrl("http://localhost:11434");
+            req.setSupportedProtocols(java.util.List.of());
+            req.setCustomHeaders(Map.of());
+            return req;
+        }
+
+        private void stubExistingProvider(String existingAuthMode) {
+            ProviderConfigDO existing = new ProviderConfigDO();
+            existing.setId(1L);
+            existing.setProviderCode("openai-test");
+            existing.setAuthMode(existingAuthMode);
+            when(providerConfigMapper.selectById(1L)).thenReturn(existing);
+            when(providerConfigMapper.updateById(any())).thenReturn(1);
+            when(runtimeConfigRefreshService.reloadFromDb(any())).thenReturn(true);
+        }
     }
 }

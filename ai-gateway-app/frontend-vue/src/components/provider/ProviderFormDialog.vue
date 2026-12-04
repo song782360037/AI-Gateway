@@ -9,7 +9,7 @@
   >
     <div class="dialog-intro">
       <p class="eyebrow">提供商配置</p>
-      <p>维护提供商的基础连接信息、API Key 和运行时调度配置。新增后请在编辑面板中添加至少一个 API Key。</p>
+      <p>维护提供商的基础连接信息、认证方式和运行时调度配置。使用 API Key 认证的提供商，新增后请在编辑面板中添加至少一个 API Key。</p>
     </div>
 
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
@@ -17,7 +17,7 @@
       <section class="dialog-section">
         <div class="dialog-section__head">
           <h4>基础信息</h4>
-          <p>定义提供商的唯一标识、类型和接口地址。</p>
+          <p>定义提供商的唯一标识、类型、接口地址和认证方式。</p>
         </div>
         <div class="form-grid">
           <el-form-item label="提供商唯一标识" prop="providerCode">
@@ -40,11 +40,24 @@
           <el-form-item label="接口地址" prop="baseUrl" style="grid-column: 1 / -1">
             <el-input v-model="form.baseUrl" placeholder="https://api.openai.com" />
           </el-form-item>
+          <el-form-item label="认证方式" prop="authMode" style="grid-column: 1 / -1">
+            <el-radio-group v-model="form.authMode">
+              <el-radio-button value="API_KEY">API Key</el-radio-button>
+              <el-radio-button value="NONE">无需 Key</el-radio-button>
+            </el-radio-group>
+            <div class="form-item-hint">
+              <template v-if="isNoAuth">
+                该提供商无需 Key 即可调用（如本地 Ollama、内网自建服务），请求不会携带认证头，已配置的 Key
+                不参与调用。
+              </template>
+              <template v-else>需要至少一个启用的 API Key，否则该提供商不参与路由。</template>
+            </div>
+          </el-form-item>
         </div>
       </section>
 
       <!-- API Key 管理：紧跟基础信息，Key 是提供商可用的前提 -->
-      <section v-if="isEdit" class="dialog-section">
+      <section v-if="isEdit && !isNoAuth" class="dialog-section">
         <div class="dialog-section__head">
           <div style="display: flex; justify-content: space-between; align-items: center">
             <div>
@@ -102,10 +115,10 @@
       <section class="dialog-section">
         <div class="dialog-section__head">
           <h4>调度配置</h4>
-          <p>配置 Key 选择策略、请求超时和优先级，决定实际调用行为。</p>
+          <p>配置请求超时和优先级，决定实际调用行为；使用 API Key 时还可配置 Key 选择策略。</p>
         </div>
         <div class="form-grid">
-          <el-form-item label="Key 选择策略" prop="keySelectionStrategy">
+          <el-form-item v-if="!isNoAuth" label="Key 选择策略" prop="keySelectionStrategy">
             <el-select v-model="form.keySelectionStrategy" style="width: 100%">
               <el-option
                 v-for="item in keySelectionStrategyOptions"
@@ -315,6 +328,7 @@ import type {
   ProviderConfigUpdateReq,
   ThinkingCompatMode,
   KeySelectionStrategy,
+  ProviderAuthMode,
   ProviderApiKeyRsp,
   ProviderApiKeyAddReq,
   ProviderApiKeyUpdateReq,
@@ -352,6 +366,7 @@ interface ProviderFormModel {
   enabled: boolean
   baseUrl: string
   keySelectionStrategy: KeySelectionStrategy
+  authMode: ProviderAuthMode
   timeoutSeconds: number
   priority: number
   supportedProtocols: string[]
@@ -403,6 +418,8 @@ const formRef = ref<FormInstance>()
 const form = reactive<ProviderFormModel>(createEmptyForm())
 const initialSnapshot = ref<ProviderFormModel>(createEmptyForm())
 const isEdit = ref(false)
+/** 当前表单是否为「无需 Key」认证方式 */
+const isNoAuth = computed(() => form.authMode === 'NONE')
 
 const rules: FormRules<ProviderFormModel> = {
   providerCode: [{ required: true, message: '请输入提供商唯一标识', trigger: 'blur' }],
@@ -446,6 +463,8 @@ function buildFormState(value?: ProviderConfigRsp | null): ProviderFormModel {
     enabled: value.enabled,
     baseUrl: value.baseUrl,
     keySelectionStrategy: (value.keySelectionStrategy as KeySelectionStrategy) || 'ROUND_ROBIN',
+    // 存量数据没有 authMode，按需要 Key 处理
+    authMode: value.authMode === 'NONE' ? 'NONE' : 'API_KEY',
     timeoutSeconds: value.timeoutSeconds,
     priority: value.priority,
     supportedProtocols: value.supportedProtocols ?? [],
@@ -461,6 +480,7 @@ function createEmptyForm(): ProviderFormModel {
     enabled: true,
     baseUrl: '',
     keySelectionStrategy: 'ROUND_ROBIN',
+    authMode: 'API_KEY',
     timeoutSeconds: 60,
     priority: 0,
     supportedProtocols: [],
@@ -562,15 +582,19 @@ async function submit() {
     enabled: form.enabled,
     baseUrl: form.baseUrl,
     keySelectionStrategy: form.keySelectionStrategy,
+    authMode: form.authMode,
+    customHeaders: headersListToMap(form.customHeadersList),
+    thinkingCompatMode: form.thinkingCompatMode,
     timeoutSeconds: form.timeoutSeconds,
     priority: form.priority,
     supportedProtocols: form.supportedProtocols,
-    customHeaders: headersListToMap(form.customHeadersList),
-    thinkingCompatMode: form.thinkingCompatMode,
   }
 
   if (isEdit.value) {
     emit('submit', { ...basePayload, id: form.id, versionNo: form.versionNo })
+  } else if (isNoAuth.value) {
+    // 无需 Key 的提供商不提交 Key 列表（后端也会拒绝）
+    emit('submit', basePayload)
   } else {
     const apiKeysPayload = localApiKeys.value.map((k) => ({
       providerCode: form.providerCode,
@@ -762,6 +786,15 @@ async function handleDeleteKey(row: ProviderApiKeyRsp) {
 </script>
 
 <style scoped>
+/* 表单项下方的说明文字 */
+.form-item-hint {
+  width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
 /* 支持协议卡片网格 */
 .protocol-card-grid {
   display: grid;

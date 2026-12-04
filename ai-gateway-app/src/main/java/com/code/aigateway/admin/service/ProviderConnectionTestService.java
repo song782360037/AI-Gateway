@@ -117,12 +117,12 @@ public class ProviderConnectionTestService {
      * 解析响应体中 data[].id 字段
      */
     private Mono<List<String>> fetchOpenAiModels(String baseUrl, String apiKey) {
-        return webClientBuilder.baseUrl(baseUrl)
+        WebClient.RequestHeadersSpec<?> request = webClientBuilder.baseUrl(baseUrl)
                 .build()
                 .get()
                 .uri("/v1/models")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
-                .accept(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON);
+        return withAuthHeader(request, apiKey)
                 .retrieve()
                 .bodyToMono(JsonNode.class)
                 .timeout(Duration.ofSeconds(TEST_TIMEOUT_SECONDS))
@@ -175,12 +175,12 @@ public class ProviderConnectionTestService {
     private Mono<ConnectionTestResult> testOpenAi(String baseUrl, String apiKey) {
         long startMs = System.currentTimeMillis();
 
-        return webClientBuilder.baseUrl(baseUrl)
+        WebClient.RequestHeadersSpec<?> request = webClientBuilder.baseUrl(baseUrl)
                 .build()
                 .get()
                 .uri("/v1/models")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
-                .accept(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON);
+        return withAuthHeader(request, apiKey)
                 .retrieve()
                 .toBodilessEntity()
                 .timeout(Duration.ofSeconds(TEST_TIMEOUT_SECONDS))
@@ -208,15 +208,15 @@ public class ProviderConnectionTestService {
                 }
                 """;
 
-        return webClientBuilder.baseUrl(baseUrl)
+        WebClient.RequestHeadersSpec<?> request = webClientBuilder.baseUrl(baseUrl)
                 .build()
                 .post()
                 .uri("/v1/messages")
-                .header("x-api-key", apiKey)
                 .header("anthropic-version", "2023-06-01")
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.APPLICATION_JSON)
-                .bodyValue(requestBody)
+                .bodyValue(requestBody);
+        return withAuthHeader(request, apiKey, "x-api-key", false)
                 .retrieve()
                 .toBodilessEntity()
                 .timeout(Duration.ofSeconds(TEST_TIMEOUT_SECONDS))
@@ -234,12 +234,12 @@ public class ProviderConnectionTestService {
     private Mono<ConnectionTestResult> testGemini(String baseUrl, String apiKey) {
         long startMs = System.currentTimeMillis();
 
-        return webClientBuilder.baseUrl(baseUrl)
+        WebClient.RequestHeadersSpec<?> request = webClientBuilder.baseUrl(baseUrl)
                 .build()
                 .get()
                 .uri("/v1beta/models")
-                .header("x-goog-api-key", apiKey)
-                .accept(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON);
+        return withAuthHeader(request, apiKey, "x-goog-api-key", false)
                 .retrieve()
                 .toBodilessEntity()
                 .timeout(Duration.ofSeconds(TEST_TIMEOUT_SECONDS))
@@ -248,6 +248,22 @@ public class ProviderConnectionTestService {
                         .latencyMs(System.currentTimeMillis() - startMs)
                         .build())
                 .onErrorResume(ex -> Mono.just(buildErrorResult(ex, startMs)));
+    }
+
+    // ==================== 认证头 ====================
+
+    /** 默认 Bearer Token 认证；无需 Key 的 Provider（apiKey 为空）不携带认证头 */
+    private WebClient.RequestHeadersSpec<?> withAuthHeader(WebClient.RequestHeadersSpec<?> request, String apiKey) {
+        return withAuthHeader(request, apiKey, HttpHeaders.AUTHORIZATION, true);
+    }
+
+    /** 按 headerName 设置认证头，apiKey 为空时不设置（兼容无需 Key 的 Provider） */
+    private WebClient.RequestHeadersSpec<?> withAuthHeader(WebClient.RequestHeadersSpec<?> request,
+                                                           String apiKey, String headerName, boolean bearer) {
+        if (apiKey == null || apiKey.isBlank()) {
+            return request;
+        }
+        return request.header(headerName, bearer ? "Bearer " + apiKey : apiKey);
     }
 
     // ==================== 错误处理 ====================

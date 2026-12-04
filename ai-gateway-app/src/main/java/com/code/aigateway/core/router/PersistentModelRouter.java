@@ -240,28 +240,27 @@ public class PersistentModelRouter implements ModelRouter {
                 continue;
             }
             RoutingConfigSnapshot.ProviderEntry providerEntry = snapshot.getProviderMap().get(c.getProviderCode());
-            ProviderKeyEntry selectedKey = selectKey(providerEntry);
-            if (selectedKey == null) {
+            SelectedKeyInfo keyInfo = resolveKey(providerEntry, false);
+            if (keyInfo == null) {
                 log.warn("[持久化路由] Provider {} 无可用 Key，尝试下一个候选", c.getProviderCode());
                 continue;
             }
-            String keyReason = providerKeySelector.describeSelection(
-                    providerEntry.apiKeys(), providerEntry.keySelectionStrategy(), selectedKey);
             return RouteResult.builder()
                     .providerType(resolveProviderType(c.getProviderType(), request.getModel()))
                     .providerName(c.getProviderCode())
                     .targetModel(c.getTargetModel())
                     .providerBaseUrl(c.getProviderBaseUrl())
                     .providerTimeoutSeconds(c.getProviderTimeoutSeconds())
-                    .providerApiKey(selectedKey.apiKey())
+                    .providerApiKey(keyInfo.entry().apiKey())
+                    .providerAuthMode(providerEntry.authMode())
                     .customHeaders(c.getCustomHeaders())
                     .thinkingCompatMode(c.getThinkingCompatMode())
                     .providerKeyEntries(providerEntry.apiKeys())
                     .keySelectionStrategy(providerEntry.keySelectionStrategy())
-                    .usedApiKeyPrefix(selectedKey.apiKeyPrefix())
-                    .usedApiKeyRemark(selectedKey.remark())
-                    .providerKeyId(selectedKey.id())
-                    .keySelectionReason(keyReason)
+                    .usedApiKeyPrefix(keyInfo.entry().apiKeyPrefix())
+                    .usedApiKeyRemark(keyInfo.entry().remark())
+                    .providerKeyId(keyInfo.id())
+                    .keySelectionReason(keyInfo.reason())
                     .providerPriority(c.getProviderPriority())
                     .build();
         }
@@ -328,13 +327,14 @@ public class PersistentModelRouter implements ModelRouter {
                     .providerBaseUrl(c.getProviderBaseUrl())
                     .providerTimeoutSeconds(c.getProviderTimeoutSeconds())
                     .providerApiKey(keyInfo.entry().apiKey())
+                    .providerAuthMode(providerEntry.authMode())
                     .customHeaders(c.getCustomHeaders())
                     .thinkingCompatMode(c.getThinkingCompatMode())
                     .providerKeyEntries(providerEntry.apiKeys())
                     .keySelectionStrategy(providerEntry.keySelectionStrategy())
                     .usedApiKeyPrefix(keyInfo.entry().apiKeyPrefix())
                     .usedApiKeyRemark(keyInfo.entry().remark())
-                    .providerKeyId(keyInfo.entry().id())
+                    .providerKeyId(keyInfo.id())
                     .keySelectionReason(keyInfo.reason())
                     .providerPriority(priority)
                     .routeSelectionReason(candidateReason)
@@ -410,6 +410,7 @@ public class PersistentModelRouter implements ModelRouter {
                     .targetModel(originalModel)
                     .providerBaseUrl(entry.baseUrl())
                     .providerApiKey(keyInfo.entry().apiKey())
+                    .providerAuthMode(entry.authMode())
                     .providerTimeoutSeconds(entry.timeoutSeconds())
                     .customHeaders(CustomHeaderUtils.mergeCustomHeaders(snapshot.getGlobalCustomHeaders(), entry.customHeaders(), "透传路由"))
                     .thinkingCompatMode(entry.thinkingCompatMode())
@@ -417,7 +418,7 @@ public class PersistentModelRouter implements ModelRouter {
                     .keySelectionStrategy(entry.keySelectionStrategy())
                     .usedApiKeyPrefix(keyInfo.entry().apiKeyPrefix())
                     .usedApiKeyRemark(keyInfo.entry().remark())
-                    .providerKeyId(keyInfo.entry().id())
+                    .providerKeyId(keyInfo.id())
                     .keySelectionReason(keyInfo.reason())
                     .providerPriority(entry.priority())
                     .routeSelectionReason(String.format("透传分支，按 Provider 优先级=%d 排序", entry.priority()))
@@ -448,24 +449,38 @@ public class PersistentModelRouter implements ModelRouter {
     }
 
     /**
-     * 从 ProviderEntry 中按策略选择一个 API Key。
+     * 从 ProviderEntry 中按策略选择一个 API Key（无需 Key 的 Provider 使用占位条目）。
      */
     private ProviderKeyEntry selectKey(RoutingConfigSnapshot.ProviderEntry entry) {
-        if (entry == null || entry.apiKeys() == null || entry.apiKeys().isEmpty()) {
-            log.warn("[持久化路由] Provider {} 无可用 API Key", entry != null ? entry.providerCode() : "null");
+        if (entry == null) {
+            log.warn("[持久化路由] Provider 无可用 API Key");
+            return null;
+        }
+        if (entry.noAuth()) {
+            return ProviderKeyEntry.ANONYMOUS;
+        }
+        if (entry.apiKeys() == null || entry.apiKeys().isEmpty()) {
+            log.warn("[持久化路由] Provider {} 无可用 API Key", entry.providerCode());
             return null;
         }
         return providerKeySelector.select(entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
     }
 
+    /** 无需 Key 的 Provider 复用占位条目，id 不落库 */
     private SelectedKeyInfo resolveKey(RoutingConfigSnapshot.ProviderEntry entry, boolean dryRun) {
-        if (entry == null || entry.apiKeys() == null || entry.apiKeys().isEmpty()) {
+        if (entry == null) {
+            return null;
+        }
+        if (entry.noAuth()) {
+            return new SelectedKeyInfo(ProviderKeyEntry.ANONYMOUS, null, "该提供商无需 API Key");
+        }
+        if (entry.apiKeys() == null || entry.apiKeys().isEmpty()) {
             return null;
         }
         if (dryRun) {
             ProviderKeySelector.KeySelectionPreview preview = providerKeySelector.peek(
                     entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
-            return preview.selected() == null ? null : new SelectedKeyInfo(preview.selected(), preview.reason());
+            return preview.selected() == null ? null : new SelectedKeyInfo(preview.selected(), preview.selected().id(), preview.reason());
         }
         ProviderKeyEntry selected = providerKeySelector.select(
                 entry.providerCode(), entry.apiKeys(), entry.keySelectionStrategy());
@@ -473,10 +488,11 @@ public class PersistentModelRouter implements ModelRouter {
             return null;
         }
         String reason = providerKeySelector.describeSelection(entry.apiKeys(), entry.keySelectionStrategy(), selected);
-        return new SelectedKeyInfo(selected, reason);
+        return new SelectedKeyInfo(selected, selected.id(), reason);
     }
 
     private record PatternMatchResult(RoutingConfigSnapshot.PatternRoute route) {}
 
-    private record SelectedKeyInfo(ProviderKeyEntry entry, String reason) {}
+    /** entry 为 ANONYMOUS 占位条目时 id 为 null，确保不写入 provider_key_id */
+    private record SelectedKeyInfo(ProviderKeyEntry entry, Long id, String reason) {}
 }

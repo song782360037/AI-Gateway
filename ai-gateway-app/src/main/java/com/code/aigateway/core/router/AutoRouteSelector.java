@@ -89,13 +89,18 @@ public class AutoRouteSelector {
                 continue;
             }
             if (provider.apiKeys() == null || provider.apiKeys().isEmpty()) {
-                filtered.add(TraceDetails.FilteredCandidate.builder()
-                        .providerCode(candidate.getProviderCode())
-                        .providerType(candidate.getProviderType())
-                        .targetModel(candidate.getTargetModel())
-                        .stage("NO_API_KEY")
-                        .reason("提供商无可用 API Key")
-                        .build());
+                if (provider.noAuth()) {
+                    // 无需 Key 的 Provider 没有可用 Key 也参与 Auto 路由
+                    available.add(candidate);
+                } else {
+                    filtered.add(TraceDetails.FilteredCandidate.builder()
+                            .providerCode(candidate.getProviderCode())
+                            .providerType(candidate.getProviderType())
+                            .targetModel(candidate.getTargetModel())
+                            .stage("NO_API_KEY")
+                            .reason("提供商无可用 API Key")
+                            .build());
+                }
                 continue;
             }
             available.add(candidate);
@@ -232,25 +237,43 @@ public class AutoRouteSelector {
                                          RoutingConfigSnapshot snapshot,
                                          AutoRouteScore score, int rank, boolean dryRun) {
         RoutingConfigSnapshot.ProviderEntry providerEntry = snapshot.getProviderMap().get(candidate.getProviderCode());
-        if (providerEntry == null || providerEntry.apiKeys() == null || providerEntry.apiKeys().isEmpty()) {
+        if (providerEntry == null) {
+            return null;
+        }
+        // 无需 Key 的 Provider 使用占位条目，不进入 Key 池也不参与 Key 降级
+        if (providerEntry.noAuth()) {
+            return buildRouteResult(candidate, modelName, providerEntry, score, rank,
+                    ProviderKeyEntry.ANONYMOUS, null, "该提供商无需 API Key");
+        }
+        if (providerEntry.apiKeys() == null || providerEntry.apiKeys().isEmpty()) {
             return null;
         }
         ProviderKeyEntry selectedKey;
         String keySelectionReason;
+        Long keyId;
         if (dryRun) {
             ProviderKeySelector.KeySelectionPreview preview = providerKeySelector.peek(
                     providerEntry.providerCode(), providerEntry.apiKeys(), providerEntry.keySelectionStrategy());
             selectedKey = preview.selected();
+            keyId = selectedKey != null ? selectedKey.id() : null;
             keySelectionReason = preview.reason();
         } else {
             selectedKey = providerKeySelector.select(
                     providerEntry.providerCode(), providerEntry.apiKeys(), providerEntry.keySelectionStrategy());
+            keyId = selectedKey != null ? selectedKey.id() : null;
             keySelectionReason = providerKeySelector.describeSelection(
                     providerEntry.apiKeys(), providerEntry.keySelectionStrategy(), selectedKey);
         }
         if (selectedKey == null) {
             return null;
         }
+        return buildRouteResult(candidate, modelName, providerEntry, score, rank, selectedKey, keyId, keySelectionReason);
+    }
+
+    private RouteResult buildRouteResult(RouteCandidate candidate, String modelName,
+                                         RoutingConfigSnapshot.ProviderEntry providerEntry,
+                                         AutoRouteScore score, int rank,
+                                         ProviderKeyEntry selectedKey, Long keyId, String keySelectionReason) {
         TraceDetails.AutoScoreSnapshot scoreSnapshot = score != null ? TraceDetails.AutoScoreSnapshot.builder()
                 .totalScore(round2(score.totalScore()))
                 .policyFitScore(round2(score.policyFitScore()))
@@ -275,13 +298,14 @@ public class AutoRouteSelector {
                 .providerBaseUrl(candidate.getProviderBaseUrl())
                 .providerTimeoutSeconds(candidate.getProviderTimeoutSeconds())
                 .providerApiKey(selectedKey.apiKey())
+                .providerAuthMode(providerEntry.authMode())
                 .customHeaders(candidate.getCustomHeaders())
                 .thinkingCompatMode(candidate.getThinkingCompatMode())
                 .providerKeyEntries(providerEntry.apiKeys())
                 .keySelectionStrategy(providerEntry.keySelectionStrategy())
                 .usedApiKeyPrefix(selectedKey.apiKeyPrefix())
                 .usedApiKeyRemark(selectedKey.remark())
-                .providerKeyId(selectedKey.id())
+                .providerKeyId(keyId)
                 .keySelectionReason(keySelectionReason)
                 .providerPriority(candidate.getProviderPriority())
                 .candidateWeight(candidate.getWeight())

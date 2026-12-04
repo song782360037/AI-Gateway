@@ -237,6 +237,8 @@ public abstract class AbstractGatewayService {
         unifiedRequest.getInternalContext().put(GatewayMetadataKeys.PROVIDER_KEY_ENTRIES, routeResult.getProviderKeyEntries());
         unifiedRequest.getInternalContext().put(GatewayMetadataKeys.KEY_SELECTION_STRATEGY, routeResult.getKeySelectionStrategy());
         unifiedRequest.getInternalContext().put(GatewayMetadataKeys.USED_API_KEY_PREFIX, routeResult.getUsedApiKeyPrefix());
+        // 认证方式：NONE 时 Provider 客户端不发送认证头，且允许 Key 为空
+        unifiedRequest.getInternalContext().put(GatewayMetadataKeys.PROVIDER_AUTH_MODE, routeResult.getProviderAuthMode());
         unifiedRequest.getInternalContext().put(GatewayMetadataKeys.THINKING_COMPAT_MODE, routeResult.getThinkingCompatMode());
         unifiedRequest.getInternalContext().put(GatewayMetadataKeys.STATS_CONTEXT, context);
     }

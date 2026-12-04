@@ -57,6 +57,13 @@ public class RouteResult {
     private String providerApiKey;
 
     /**
+     * 提供商认证方式：API_KEY / NONE。
+     * <p>NONE 时 providerApiKey 为空串，Provider 客户端不发送任何认证头。</p>
+     */
+    @JsonIgnore
+    private String providerAuthMode;
+
+    /**
      * 自定义请求头（全局+提供商级别已合并）。
      * <p>
      * 提供商级别覆盖全局同名头，认证相关头不在此字段中。

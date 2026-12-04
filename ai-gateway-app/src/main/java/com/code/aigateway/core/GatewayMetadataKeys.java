@@ -18,6 +18,9 @@ public final class GatewayMetadataKeys {
     /** 本次请求选中的 API Key 脱敏标识（前8后4格式） */
     public static final String USED_API_KEY_PREFIX = "usedApiKeyPrefix";
 
+    /** 提供商认证方式（"API_KEY" / "NONE"），NONE 时 Provider 客户端不发送认证头 */
+    public static final String PROVIDER_AUTH_MODE = "providerAuthMode";
+
     /** Thinking 兼容模式（"full" / "simplified"） */
     public static final String THINKING_COMPAT_MODE = "thinkingCompatMode";
 

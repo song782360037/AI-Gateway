@@ -1329,4 +1329,75 @@ class RuntimeConfigRefreshServiceTest {
             assertEquals("global", candidate.getCustomHeaders().get("X-Only-Global"));
         }
     }
+
+    // ==================== 无需 Key（authMode=NONE）的 Provider ====================
+
+    @Nested
+    @DisplayName("无需 Key（authMode=NONE）的 Provider")
+    class NoAuthProvider {
+
+        private void stubEmptyRoutingTables() throws Exception {
+            when(modelRedirectConfigMapper.selectAllEnabled()).thenReturn(List.of());
+            when(autoRouteConfigMapper.selectAllEnabled()).thenReturn(List.of());
+            when(autoRouteCandidateMapper.selectAllEnabled()).thenReturn(List.of());
+            when(supportedModelMapper.selectAllEnabled()).thenReturn(List.of());
+            when(objectMapper.writeValueAsString(any())).thenReturn("{}");
+        }
+
+        @Test
+        @DisplayName("无需 Key 且没有任何 Key 的 Provider 仍加载进快照")
+        void noAuthProviderWithoutKeysIsLoaded() throws Exception {
+            ProviderConfigDO p = buildProviderDO("ollama", "OPENAI", "http://localhost:11434", 5, null);
+            p.setAuthMode("NONE");
+            when(providerConfigMapper.selectAllEnabled()).thenReturn(List.of(p));
+            when(providerApiKeyMapper.selectEnabledByProviderCode("ollama")).thenReturn(List.of());
+            stubEmptyRoutingTables();
+
+            assertTrue(service.reloadFromDb("startup"));
+
+            ArgumentCaptor<RoutingConfigSnapshot> captor = ArgumentCaptor.forClass(RoutingConfigSnapshot.class);
+            verify(routingSnapshotHolder).update(captor.capture());
+            RoutingConfigSnapshot.ProviderEntry entry = captor.getValue().getProviderMap().get("ollama");
+            assertNotNull(entry, "无需 Key 的 Provider 应加载进快照");
+            assertEquals("NONE", entry.authMode());
+            assertTrue(entry.noAuth());
+            assertTrue(entry.apiKeys().isEmpty());
+            verify(apiKeyEncryptor, never()).decrypt(anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("无需 Key 的 Provider 即使配置了 Key，也不加载 Key 池")
+        void noAuthProviderIgnoresConfiguredKeys() throws Exception {
+            ProviderConfigDO p = buildProviderDO("ollama", "OPENAI", "http://localhost:11434", 5, null);
+            p.setAuthMode("NONE");
+            when(providerConfigMapper.selectAllEnabled()).thenReturn(List.of(p));
+            when(providerApiKeyMapper.selectEnabledByProviderCode("ollama"))
+                    .thenReturn(List.of(buildApiKeyDO(1L, "ollama")));
+            stubEmptyRoutingTables();
+
+            assertTrue(service.reloadFromDb("startup"));
+
+            ArgumentCaptor<RoutingConfigSnapshot> captor = ArgumentCaptor.forClass(RoutingConfigSnapshot.class);
+            verify(routingSnapshotHolder).update(captor.capture());
+            RoutingConfigSnapshot.ProviderEntry entry = captor.getValue().getProviderMap().get("ollama");
+            assertNotNull(entry);
+            assertTrue(entry.apiKeys().isEmpty(), "无需 Key 时已配置的 Key 不参与调用");
+            verify(apiKeyEncryptor, never()).decrypt(anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("authMode 为默认值（API_KEY）且无 Key 的 Provider 仍被跳过")
+        void apiKeyModeWithoutKeysIsStillSkipped() throws Exception {
+            ProviderConfigDO p = buildProviderDO("broken", "OPENAI", "http://localhost:11434", 5, null);
+            when(providerConfigMapper.selectAllEnabled()).thenReturn(List.of(p));
+            when(providerApiKeyMapper.selectEnabledByProviderCode("broken")).thenReturn(List.of());
+            stubEmptyRoutingTables();
+
+            assertTrue(service.reloadFromDb("startup"));
+
+            ArgumentCaptor<RoutingConfigSnapshot> captor = ArgumentCaptor.forClass(RoutingConfigSnapshot.class);
+            verify(routingSnapshotHolder).update(captor.capture());
+            assertFalse(captor.getValue().getProviderMap().containsKey("broken"));
+        }
+    }
 }

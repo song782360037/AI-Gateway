@@ -388,4 +388,29 @@ class ProviderApiKeyServiceImplTest {
         dbo.setDeleted(false);
         return dbo;
     }
+
+    // ==================== 无需 Key 的 Provider ====================
+
+    @Nested
+    @DisplayName("无需 Key（authMode=NONE）的 Provider")
+    class NoAuthProvider {
+
+        @Test
+        @DisplayName("认证方式为 NONE 的 Provider 不允许添加 API Key")
+        void add_rejectsWhenProviderIsNoAuth() {
+            ProviderApiKeyAddReq req = new ProviderApiKeyAddReq();
+            req.setProviderCode("ollama");
+            req.setApiKey("sk-should-be-rejected");
+            ProviderConfigDO config = new ProviderConfigDO();
+            config.setProviderCode("ollama");
+            config.setAuthMode("NONE");
+            when(providerConfigMapper.selectByProviderCode("ollama")).thenReturn(config);
+
+            BizException ex = assertThrows(BizException.class, () -> service.add(req));
+
+            assertEquals("BAD_REQUEST", ex.getCode());
+            verify(providerApiKeyMapper, never()).insert(any());
+            verify(runtimeConfigRefreshService, never()).reloadFromDb(any());
+        }
+    }
 }

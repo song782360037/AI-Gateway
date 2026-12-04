@@ -20,6 +20,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -787,6 +788,102 @@ class PersistentModelRouterTest {
 
             // YAML 路由不应被调用
             verify(fallbackRouter, never()).route(any());
+        }
+    }
+
+    // ==================== 无需 Key（authMode=NONE）的 Provider ====================
+
+    @Nested
+    @DisplayName("无需 Key（authMode=NONE）的 Provider")
+    class NoAuthProvider {
+
+        /** 无需 Key 的 Provider：Key 池为空，authMode=NONE */
+        private RoutingConfigSnapshot.ProviderEntry noAuthProvider() {
+            return new RoutingConfigSnapshot.ProviderEntry(
+                    "openai", "ollama-local", true, "http://localhost:11434",
+                    List.of(), KeySelectionStrategy.ROUND_ROBIN, 60, 10, List.of("OPENAI_CHAT"),
+                    Map.of(), "full", "NONE");
+        }
+
+        /** 漏配 Key 的 Provider：authMode 仍为 API_KEY，Key 池为空 */
+        private RoutingConfigSnapshot.ProviderEntry misconfiguredProvider() {
+            return new RoutingConfigSnapshot.ProviderEntry(
+                    "openai", "broken-main", true, "http://localhost:11434",
+                    List.of(), KeySelectionStrategy.ROUND_ROBIN, 60, 10, List.of("OPENAI_CHAT"),
+                    Map.of(), "full", "API_KEY");
+        }
+
+        @Test
+        @DisplayName("精确匹配：无 Key 也可路由，不选择 Key，使用占位凭证")
+        void exactMatchRoutesWithoutKey() {
+            RouteCandidate candidate = buildCandidate("openai", "ollama-local", "llama3", 10, List.of("OPENAI_CHAT"));
+            RoutingConfigSnapshot snapshot = buildSnapshot(
+                    Map.of("llama3", List.of(candidate)), List.of(),
+                    Map.of("ollama-local", noAuthProvider()), Map.of());
+            when(routingSnapshotHolder.get()).thenReturn(snapshot);
+
+            RouteResult result = router.route(buildRequest("llama3", "openai-chat"));
+
+            assertEquals("ollama-local", result.getProviderName());
+            assertEquals("llama3", result.getTargetModel());
+            assertEquals("NONE", result.getProviderAuthMode());
+            assertEquals("", result.getProviderApiKey());
+            assertEquals(ProviderKeyEntry.ANONYMOUS.apiKeyPrefix(), result.getUsedApiKeyPrefix());
+            assertNull(result.getProviderKeyId(), "占位条目的 id 不应写入 providerKeyId");
+            assertTrue(result.getProviderKeyEntries().isEmpty(), "无需 Key 时 Key 池为空，不参与降级");
+            assertEquals("该提供商无需 API Key", result.getKeySelectionReason());
+            verify(providerKeySelector, never()).select(any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("故障转移列表：无需 Key 的候选进入执行链，漏配 Key 的候选被淘汰")
+        void routePlanKeepsNoAuthAndFiltersMisconfigured() {
+            RouteCandidate noAuthCandidate = buildCandidate("openai", "ollama-local", "llama3", 10, List.of("OPENAI_CHAT"));
+            RouteCandidate brokenCandidate = buildCandidate("openai", "broken-main", "llama3", 20, List.of("OPENAI_CHAT"));
+            Map<String, List<RouteCandidate>> aliasMap = new java.util.LinkedHashMap<>();
+            aliasMap.put("llama3", List.of(brokenCandidate, noAuthCandidate));
+            Map<String, RoutingConfigSnapshot.ProviderEntry> providerMap = new java.util.LinkedHashMap<>();
+            providerMap.put("ollama-local", noAuthProvider());
+            providerMap.put("broken-main", misconfiguredProvider());
+            when(routingSnapshotHolder.get())
+                    .thenReturn(buildSnapshot(aliasMap, List.of(), providerMap, Map.of()));
+
+            RoutePlan plan = router.routePlan(buildRequest("llama3", "openai-chat"));
+
+            assertEquals(1, plan.candidates().size());
+            assertEquals("ollama-local", plan.candidates().get(0).getProviderName());
+            assertEquals("NONE", plan.candidates().get(0).getProviderAuthMode());
+            assertEquals(1, plan.decision().getFilteredCandidates().size());
+            assertEquals("NO_API_KEY", plan.decision().getFilteredCandidates().get(0).getStage());
+        }
+
+        @Test
+        @DisplayName("透传：无需 Key 的 Provider 参与透传路由")
+        void passthroughRoutesWithoutKey() {
+            when(routingSnapshotHolder.get()).thenReturn(buildEmptySnapshotWithProviders(noAuthProvider()));
+            when(autoRouteSelector.isAutoModel("unknown-model")).thenReturn(false);
+            when(fallbackRouter.route(any()))
+                    .thenThrow(new GatewayException(ErrorCode.MODEL_NOT_FOUND, "not found"));
+
+            RouteResult result = router.route(buildRequest("unknown-model", "openai-chat"));
+
+            assertEquals("unknown-model", result.getTargetModel());
+            assertEquals("ollama-local", result.getProviderName());
+            assertEquals("NONE", result.getProviderAuthMode());
+            assertEquals("", result.getProviderApiKey());
+        }
+
+        @Test
+        @DisplayName("未标记 NONE 且无 Key 的 Provider 仍被跳过（漏配保护）")
+        void misconfiguredProviderIsStillSkipped() {
+            when(routingSnapshotHolder.get()).thenReturn(buildEmptySnapshotWithProviders(misconfiguredProvider()));
+            when(autoRouteSelector.isAutoModel("unknown-model")).thenReturn(false);
+            when(fallbackRouter.route(any()))
+                    .thenThrow(new GatewayException(ErrorCode.MODEL_NOT_FOUND, "not found"));
+
+            GatewayException ex = assertThrows(GatewayException.class,
+                    () -> router.route(buildRequest("unknown-model", "openai-chat")));
+            assertEquals(ErrorCode.PROVIDER_NOT_FOUND, ex.getErrorCode());
         }
     }
 }

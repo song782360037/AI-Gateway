@@ -105,12 +105,20 @@ public class GeminiProviderClient extends AbstractProviderClient {
         WebClient.Builder builder = providerWebClientBuilder(config);
         // 先设置自定义请求头（优先级最低）
         com.code.aigateway.common.util.CustomHeaderUtils.applyCustomHeaders(builder, config.customHeaders(), "Provider客户端");
-        // 再设置认证头（优先级最高，不可被自定义头覆盖）
-        builder.defaultHeader("x-goog-api-key", config.apiKey());
+        // 再设置认证头（优先级最高，不可被自定义头覆盖）；无需 Key 的 Provider 不发送认证头
+        applyAuthHeader(builder, config.apiKey());
         if (correlationId != null && !correlationId.isBlank()) {
             builder.defaultHeader("X-Correlation-Id", correlationId);
         }
         return builder.build();
+    }
+
+    /** Gemini 使用 x-goog-api-key 请求头认证 */
+    @Override
+    protected void applyAuthHeader(WebClient.Builder builder, String apiKey) {
+        if (apiKey != null && !apiKey.isBlank()) {
+            builder.defaultHeader("x-goog-api-key", apiKey);
+        }
     }
 
     @Override

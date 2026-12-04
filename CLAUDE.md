@@ -146,8 +146,16 @@ MySQL + Flyway 迁移，MyBatis Mapper。
 | V13-V16 | `auto_route_config`、`auto_route_candidate` 与智能评分策略 |
 | V17-V18 | `supported_model` 与唯一约束修正 |
 | V26 | `admin_operation_log`（管理后台操作审计日志，默认保留 180 天） |
+| V27 | `provider_config.auth_mode`（认证方式：`API_KEY` / `NONE`，无需 Key 的上游） |
 
 Provider API Key 使用 AES-256-GCM 加密存储（`provider_config.api_key_ciphertext` + `api_key_iv`），密钥配置在 `gateway.security.api-key-secret`（docker profile 下必须设置且不能是内置默认值，否则启动失败）。
+
+**无需 Key 的 Provider**（`auth_mode = NONE`，如本地 Ollama / 内网自建服务，带认证头反而被拒）：
+- 必须显式标记；`API_KEY` 模式下无可用 Key 仍然跳过该 Provider，不要把"漏配 Key"当成"无需 Key"。
+- 路由用占位条目 `ProviderKeyEntry.ANONYMOUS`（apiKey 为空串，日志中 Key 标识显示 `无需Key`），`providerKeyEntries` 为空列表，不做 Key 降级。
+- `RouteResult.providerAuthMode` 经 `internalContext` 的 `GatewayMetadataKeys.PROVIDER_AUTH_MODE` 传给 Provider 客户端；`resolveRuntimeConfig` 仅在 `NONE` 时放行空 Key，各客户端的 `applyAuthHeader` 在 Key 为空时不发认证头。
+- `NONE` 模式下已配置的 Key 不删除、不参与调用，且禁止新增 Key（后端校验 + 前端隐藏入口）。
+- YAML 兜底路由（`gateway.providers`）不支持无 Key 模式。
 
 ### 跨协议转换约定（App 层 ProviderClient / SDK Adapter）
 

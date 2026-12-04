@@ -52,6 +52,11 @@ public class ProviderApiKeyServiceImpl implements IProviderApiKeyService {
         if (config == null) {
             throw new BizException("BAD_REQUEST", "提供商不存在: " + req.getProviderCode());
         }
+        // 无需 Key 的 Provider 不携带认证头，配置 Key 不会生效，只会造成"已配 Key"的误解
+        if (config.isNoAuth()) {
+            throw new BizException("BAD_REQUEST",
+                    "提供商 " + req.getProviderCode() + " 的认证方式为「无需 Key」，不能添加 API Key");
+        }
 
         // 加密 API Key
         ApiKeyEncryptor.EncryptResult encryptResult = apiKeyEncryptor.encrypt(req.getApiKey());
