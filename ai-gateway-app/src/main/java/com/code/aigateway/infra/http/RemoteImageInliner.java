@@ -60,6 +60,7 @@ public class RemoteImageInliner {
     private final int maxImages;
     private final boolean enabled;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public RemoteImageInliner(
             @Value("${gateway.http-client.remote-image.enabled:true}") boolean enabled,
             @Value("${gateway.http-client.remote-image.max-bytes:5242880}") long maxBytes,
