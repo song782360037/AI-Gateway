@@ -4,6 +4,7 @@ import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
+import com.code.aigateway.core.protocol.NativeHistoryRepair;
 import com.code.aigateway.core.resilience.CircuitBreakerManager;
 import com.code.aigateway.sdk.model.UnifiedMessage;
 import com.code.aigateway.sdk.model.UnifiedOutput;
@@ -169,18 +170,23 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
             body.put("instructions", request.getSystemPrompt());
         }
 
-        // messages → input
-        List<Object> inputItems = buildInput(request);
-        if (chatSystemPrefix && request.getSystemPrompt() != null && !request.getSystemPrompt().isBlank()) {
-            inputItems.addFirst(Map.of("role", "system", "content", request.getSystemPrompt()));
-        }
-        body.put("input", inputItems);
+        // messages → input（同协议时回放客户端原始 input，回放前做工具配对修复）
+        Object nativeInput = nativeHistoryField(request, "openai-responses", "input");
+        if (nativeInput != null) {
+            body.put("input", NativeHistoryRepair.repairResponsesInput(nativeInput));
+        } else {
+            List<Object> inputItems = buildInput(request);
+            if (chatSystemPrefix && request.getSystemPrompt() != null && !request.getSystemPrompt().isBlank()) {
+                inputItems.addFirst(Map.of("role", "system", "content", request.getSystemPrompt()));
+            }
+            body.put("input", inputItems);
 
-        // 调试日志：记录发送到上游的 input 大小和 messages 状态
-        if (inputItems.isEmpty()) {
-            log.warn("[OpenAI Responses] 构建请求体时 input 为空, messages={}, systemPrompt={}",
-                    request.getMessages() != null ? request.getMessages().size() : "null",
-                    request.getSystemPrompt() != null ? "present" : "null");
+            // 调试日志：记录发送到上游的 input 大小和 messages 状态
+            if (inputItems.isEmpty()) {
+                log.warn("[OpenAI Responses] 构建请求体时 input 为空, messages={}, systemPrompt={}",
+                        request.getMessages() != null ? request.getMessages().size() : "null",
+                        request.getSystemPrompt() != null ? "present" : "null");
+            }
         }
 
         // 生成配置
@@ -231,7 +237,8 @@ public class OpenAiResponsesProviderClient extends AbstractProviderClient {
             body.put("text", Map.of("format", buildTextFormat(request.getResponseFormat())));
         }
         // 同协议：网关没有统一表示的 Responses 专有参数原样回放，避免重建丢失
-        preserveNativeHistory(request, body, "openai-responses", "input", "instructions", "text",
+        //（input 已在上方按协议回放或重建，不再重复回放）
+        preserveNativeHistory(request, body, "openai-responses", "instructions", "text",
                 "include", "truncation", "store", "conversation", "service_tier", "prompt_cache_key",
                 "prompt_cache_retention", "safety_identifier", "background", "max_tool_calls", "top_logprobs", "metadata");
         if (!toolsDisabled) {

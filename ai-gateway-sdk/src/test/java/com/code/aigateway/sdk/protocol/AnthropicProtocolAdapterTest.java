@@ -75,7 +75,8 @@ class AnthropicProtocolAdapterTest {
 
     @Test
     void malformedArgumentsCannotFinishACompleteToolCall() {
-        for (String args : List.of("{\"x\":", "[]", "{} true", " ")) {
+        // 空白参数属于合法的零参数工具调用，不在拒绝之列（见 ToolArgumentStreamTest）
+        for (String args : List.of("{\"x\":", "[]", "{} true")) {
             var ctx = new StreamEncodeContext("msg_1", 0, "test");
             adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("a", "lookup", 0), ctx);
             adapter.encodeStreamEvent(UnifiedStreamEvent.toolCallDelta(0, args), ctx);

@@ -5,7 +5,9 @@ import com.code.aigateway.sdk.error.ProtocolException;
 import com.code.aigateway.sdk.model.UnifiedStreamEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Validate each Chat choice's streamed arguments before emitting a successful finish_reason. */
@@ -37,20 +39,30 @@ final class ChatToolArgumentStream {
         }
     }
 
-    /** Validate completed calls and release their retained fragments at the choice boundary. */
-    void finish(ObjectMapper mapper, UnifiedStreamEvent event) {
-        int choice = event.getOutputIndex() == null ? 0 : event.getOutputIndex();
+    /**
+     * Validate completed calls and release their retained fragments at the choice boundary.
+     *
+     * @return 该 choice 中参数为空的工具调用 slot，需要在 finish_reason 之前补发 {@code {}}
+     */
+    List<Integer> finish(ObjectMapper mapper, UnifiedStreamEvent event) {
+        int choice = event.getChoiceIndex() == null ? 0 : event.getChoiceIndex();
         Map<Integer, StringBuilder> calls = choices.remove(choice);
-        if (calls == null) return;
+        if (calls == null) return List.of();
+        List<Integer> empty = new ArrayList<>();
+        boolean incomplete = GenerationLimits.isIncomplete(event.getFinishReason());
         for (var call : calls.entrySet()) {
             StringBuilder args = call.getValue();
             budget.releaseCharacters(args.length());
             budget.releaseEntry();
-            if (!GenerationLimits.isIncomplete(event.getFinishReason())) {
-                ToolArguments.read(mapper, args.toString(), ErrorCode.STREAM_PARSE_ERROR,
-                        "choices[" + choice + "].tool_calls[" + call.getKey() + "].function.arguments");
+            if (incomplete) continue;
+            if (args.toString().isBlank()) {
+                // 零参数工具调用：首帧已带 arguments:""，收尾补一条 "{}" 让客户端能直接解析
+                empty.add(call.getKey());
             }
+            ToolArguments.read(mapper, args.toString(), ErrorCode.STREAM_PARSE_ERROR,
+                    "choices[" + choice + "].tool_calls[" + call.getKey() + "].function.arguments");
         }
+        return empty;
     }
 
     /** Release a failed or cancelled stream without validating it as a successful completion. */

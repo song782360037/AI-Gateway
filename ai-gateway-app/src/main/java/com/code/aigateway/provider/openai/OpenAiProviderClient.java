@@ -4,6 +4,7 @@ import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.core.error.GatewayException;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
+import com.code.aigateway.core.protocol.NativeHistoryRepair;
 import com.code.aigateway.core.resilience.CircuitBreakerManager;
 import com.code.aigateway.sdk.model.UnifiedMessage;
 import com.code.aigateway.sdk.model.UnifiedGenerationConfig;
@@ -314,7 +315,11 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     private Map<String, Object> buildRequestBody(UnifiedRequest request, boolean stream) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", request.getModel());
-        body.put("messages", buildMessages(request));
+        // 同协议时直接回放客户端原始 messages（回放前做工具配对修复），跳过重建
+        Object nativeMessages = nativeHistoryField(request, "openai-chat", "messages");
+        body.put("messages", nativeMessages != null
+                ? NativeHistoryRepair.repairChatMessages(nativeMessages)
+                : buildMessages(request));
         body.put("stream", stream);
 
         // 流式请求时要求上游返回 usage 统计
@@ -400,7 +405,8 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             body.put("response_format", buildResponseFormat(request.getResponseFormat()));
         }
         // 同协议：网关没有统一表示的 OpenAI 专有参数原样回放，避免重建丢失
-        preserveNativeHistory(request, body, "openai-chat", "messages", "store", "service_tier", "prompt_cache_key",
+        //（messages 已在上方按协议回放或重建，不再重复回放）
+        preserveNativeHistory(request, body, "openai-chat", "store", "service_tier", "prompt_cache_key",
                 "safety_identifier", "logit_bias", "prediction", "web_search_options", "audio", "modalities",
                 "verbosity", "metadata");
         return body;
@@ -446,20 +452,22 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     }
 
     /** tool 消息里的图片被挪到紧随的 user 消息时，留在 tool 消息中的关联说明。 */
-    private static final String TOOL_RESULT_IMAGE_NOTE =
-            "[Image returned by this tool call is attached in the following user message.]";
+    private static final String TOOL_RESULT_IMAGE_NOTE = NativeHistoryRepair.TOOL_RESULT_IMAGE_NOTE;
+
+    /** tool 消息里的文件被挪到紧随的 user 消息时，留在 tool 消息中的关联说明。 */
+    private static final String TOOL_RESULT_FILE_NOTE = NativeHistoryRepair.TOOL_RESULT_FILE_NOTE;
 
     /**
-     * 构建 tool 消息的文本内容；图片不能放在 OpenAI Chat 的 tool 消息里，按 tool_call_id 暂存待挪移。
+     * 构建 tool 消息的文本内容；图片与文件不能放在 OpenAI Chat 的 tool 消息里，按 tool_call_id 暂存待挪移。
      */
     private String buildToolContent(UnifiedMessage msg, Map<String, List<UnifiedPart>> toolImages) {
         // OpenAI Chat 的 tool 消息没有 is_error 字段，以文本说明保留错误语义
         StringBuilder text = new StringBuilder(Boolean.TRUE.equals(msg.getToolResultError()) ? TOOL_RESULT_ERROR_NOTE : "");
-        List<UnifiedPart> images = new ArrayList<>();
+        List<UnifiedPart> media = new ArrayList<>();
         if (msg.getParts() != null) {
             for (UnifiedPart part : msg.getParts()) {
-                if ("image".equals(part.getType())) {
-                    images.add(part);
+                if ("image".equals(part.getType()) || UnifiedPart.TYPE_FILE.equals(part.getType())) {
+                    media.add(part);
                 } else if ("text".equals(part.getType())) {
                     if (part.getText() != null && !part.getText().isEmpty()) {
                         if (!text.isEmpty()) {
@@ -472,14 +480,18 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                 }
             }
         }
-        if (!images.isEmpty() && msg.getToolCallId() != null) {
-            toolImages.put(msg.getToolCallId(), images);
+        if (!media.isEmpty() && msg.getToolCallId() != null) {
+            toolImages.put(msg.getToolCallId(), media);
             if (!text.isEmpty()) {
                 text.append("\n");
             }
-            text.append(TOOL_RESULT_IMAGE_NOTE);
+            text.append(allImages(media) ? TOOL_RESULT_IMAGE_NOTE : TOOL_RESULT_FILE_NOTE);
         }
         return text.toString();
+    }
+
+    private static boolean allImages(List<UnifiedPart> media) {
+        return media.stream().allMatch(part -> "image".equals(part.getType()));
     }
 
     /**
@@ -525,19 +537,22 @@ public class OpenAiProviderClient extends AbstractProviderClient {
         messages.addAll(result);
     }
 
-    /** 每个 tool_call 一条带 tool_call_id 的说明，后跟其图片，便于模型把图片与工具结果对应。 */
+    /** 每个 tool_call 一条带 tool_call_id 的说明，后跟其图片/文件，便于模型把附件与工具结果对应。 */
     private List<Object> buildHoistedImageParts(List<String> toolCallIds, Map<String, List<UnifiedPart>> toolImages) {
         List<Object> parts = new ArrayList<>();
         for (String toolCallId : toolCallIds) {
-            List<UnifiedPart> images = toolImages.get(toolCallId);
-            parts.add(Map.of("type", "text", "text", images.size() == 1
-                    ? "[Image returned by tool call " + toolCallId + "]"
-                    : "[" + images.size() + " images returned by tool call " + toolCallId + "]"));
-            for (UnifiedPart image : images) {
-                parts.add(buildImagePart(image));
+            List<UnifiedPart> media = toolImages.get(toolCallId);
+            parts.add(Map.of("type", "text", "text", hoistedMediaNote(toolCallId, media)));
+            for (UnifiedPart item : media) {
+                parts.add("image".equals(item.getType()) ? buildImagePart(item) : buildFilePart(item));
             }
         }
         return parts;
+    }
+
+    private static String hoistedMediaNote(String toolCallId, List<UnifiedPart> media) {
+        boolean anyImages = media.stream().anyMatch(part -> "image".equals(part.getType()));
+        return NativeHistoryRepair.mediaNote(toolCallId, media.size(), allImages(media), anyImages);
     }
 
     private void mergeIntoUserMessage(Map<String, Object> user, List<Object> leadingParts) {
@@ -551,8 +566,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
     }
 
     /** 被中断、没有结果回传的工具调用所使用的占位结果文本。 */
-    private static final String INTERRUPTED_TOOL_RESULT =
-            "Tool execution was interrupted before a result was produced.";
+    private static final String INTERRUPTED_TOOL_RESULT = NativeHistoryRepair.INTERRUPTED_TOOL_RESULT;
 
     /** Anthropic is_error 的 tool_result 在 OpenAI 协议中没有对应字段，以该文本说明保留其语义。 */
     static final String TOOL_RESULT_ERROR_NOTE = "[Tool execution failed]";
@@ -654,6 +668,8 @@ public class OpenAiProviderClient extends AbstractProviderClient {
                     content.add(Map.of("type", "text", "text", part.getText() == null ? "" : part.getText()));
                 } else if ("image".equals(part.getType())) {
                     content.add(buildImagePart(part));
+                } else if (UnifiedPart.TYPE_FILE.equals(part.getType())) {
+                    content.add(buildFilePart(part));
                 } else {
                     throw new GatewayException(ErrorCode.INVALID_REQUEST, "unsupported message part type: " + part.getType());
                 }
@@ -671,6 +687,34 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             imageUrl.put("detail", part.getAttributes().get("detail"));
         }
         return Map.of("type", "image_url", "image_url", imageUrl);
+    }
+
+    /**
+     * OpenAI Chat 的音频/文件 part：音频还原为 {@code input_audio}，其余还原为 {@code file}。
+     * <p>入站 {@code input_audio} 与 {@code file} 都归一为 {@link UnifiedPart#TYPE_FILE}，
+     * 这里按 MIME 前缀区分，避免音频输入与 PDF 输入在 Chat 上游路径上被拒。</p>
+     */
+    private Map<String, Object> buildFilePart(UnifiedPart part) {
+        String mime = part.getFileMimeType() != null ? part.getFileMimeType() : part.getMimeType();
+        if (mime != null && mime.startsWith("audio/")) {
+            Map<String, Object> audio = new LinkedHashMap<>();
+            audio.put("data", part.getBase64Data() != null ? part.getBase64Data() : "");
+            audio.put("format", mime.substring("audio/".length()));
+            return Map.of("type", "input_audio", "input_audio", audio);
+        }
+        Map<String, Object> file = new LinkedHashMap<>();
+        if (part.getFileName() != null) {
+            file.put("filename", part.getFileName());
+        }
+        if (part.getBase64Data() != null) {
+            file.put("file_data", mime != null
+                    ? "data:" + mime + ";base64," + part.getBase64Data()
+                    : part.getBase64Data());
+        }
+        if (part.getFileUri() != null) {
+            file.put("file_id", part.getFileUri());
+        }
+        return Map.of("type", "file", "file", file);
     }
 
     /** thinking 提取结果 */
@@ -930,6 +974,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             if (nonEmptyText(delta.get("reasoning_content"))) {
                 UnifiedStreamEvent thinkingEvent = new UnifiedStreamEvent();
                 thinkingEvent.setType("thinking_delta");
+                thinkingEvent.setChoiceIndex(index);
                 thinkingEvent.setOutputIndex(index);
                 thinkingEvent.setThinkingDelta(delta.get("reasoning_content").asText());
                 events.add(thinkingEvent);
@@ -939,6 +984,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             if (nonEmptyText(delta.get("content"))) {
                 UnifiedStreamEvent textEvent = new UnifiedStreamEvent();
                 textEvent.setType("text_delta");
+                textEvent.setChoiceIndex(index);
                 textEvent.setOutputIndex(index);
                 textEvent.setTextDelta(delta.get("content").asText());
                 events.add(textEvent);
@@ -996,6 +1042,7 @@ public class OpenAiProviderClient extends AbstractProviderClient {
             if (finishNode != null && !finishNode.isNull()) {
                 UnifiedStreamEvent doneEvent = new UnifiedStreamEvent();
                 doneEvent.setType("done");
+                doneEvent.setChoiceIndex(index);
                 doneEvent.setOutputIndex(index);
                 doneEvent.setFinishReason(finishNode.asText());
                 // 当前 chunk 的 usage 可能为 null（标准 OpenAI 行为），回退到已捕获的 pendingUsage

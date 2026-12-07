@@ -4,6 +4,7 @@ import com.code.aigateway.sdk.error.ErrorCode;
 import com.code.aigateway.sdk.model.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -116,8 +117,12 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
             ctx.chatUsage = event.getUsage();
         }
         if ("done".equals(event.getType())) {
-            ctx.chatTools.finish(objectMapper, event);
-            return encodeDoneEvent(event, ctx);
+            List<EncodedEvent> events = new ArrayList<>();
+            for (int slot : ctx.chatTools.finish(objectMapper, event)) {
+                events.add(encodeEmptyArgumentsDelta(event, ctx, slot));
+            }
+            events.addAll(encodeDoneEvent(event, ctx));
+            return events;
         }
         if ("tool_call".equals(event.getType())) {
             return encodeToolCallEvent(event, ctx);
@@ -184,7 +189,7 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
             delta.put("role", "assistant");
         }
         delta.put("reasoning_content", event.getThinkingDelta() != null ? event.getThinkingDelta() : "");
-        return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getOutputIndex(), ctx))));
+        return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getChoiceIndex(), ctx))));
     }
 
     private List<EncodedEvent> encodeTextDeltaEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
@@ -193,14 +198,14 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
             delta.put("role", "assistant");
         }
         delta.put("content", event.getTextDelta() != null ? event.getTextDelta() : "");
-        return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getOutputIndex(), ctx))));
+        return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getChoiceIndex(), ctx))));
     }
 
     private List<EncodedEvent> encodeDoneEvent(UnifiedStreamEvent event, StreamEncodeContext ctx) {
         Map<String, Object> delta = new LinkedHashMap<>();
         Map<String, Object> chunk = buildChunk(delta,
                 event.getFinishReason() == null ? "stop" : chatFinishReason(event.getFinishReason()),
-                event.getOutputIndex(), ctx);
+                event.getChoiceIndex(), ctx);
         // 流式 logprobs 透传：当请求 logprobs=true 时，上游在携带 finish_reason 的 chunk 中返回 logprobs
         // 需注入到 choice.logprobs，与非流式 encodeResponse 行为一致
         if (event.getLogprobs() != null) {
@@ -235,7 +240,7 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         function.put("arguments", "");
 
         Map<String, Object> tc = new LinkedHashMap<>();
-        tc.put("index", slot);
+        tc.put("index", ctx.chatEmittedToolIndex(event.getChoiceIndex(), slot));
         tc.put("id", event.getToolCallId());
         tc.put("type", "function");
         tc.put("function", function);
@@ -256,7 +261,7 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         function.put("arguments", event.getArgumentsDelta() != null ? event.getArgumentsDelta() : "");
 
         Map<String, Object> tc = new LinkedHashMap<>();
-        tc.put("index", slot);
+        tc.put("index", ctx.chatEmittedToolIndex(event.getChoiceIndex(), slot));
         tc.put("function", function);
 
         Map<String, Object> delta = new LinkedHashMap<>();
@@ -265,10 +270,22 @@ public class OpenAiChatProtocolAdapter extends AbstractProtocolAdapter {
         return List.of(EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getChoiceIndex(), ctx))));
     }
 
-    /** 构建 SSE chunk 结构 */
-    private Map<String, Object> buildChunk(Map<String, Object> delta, String finishReason, Integer outputIndex, StreamEncodeContext ctx) {
+    /** 零参数工具调用收尾：补一条 arguments="{}" 的增量，避免客户端拿到空串无法解析。 */
+    private EncodedEvent encodeEmptyArgumentsDelta(UnifiedStreamEvent event, StreamEncodeContext ctx, int slot) {
+        Map<String, Object> function = new LinkedHashMap<>();
+        function.put("arguments", ToolArguments.EMPTY_OBJECT);
+        Map<String, Object> tc = new LinkedHashMap<>();
+        tc.put("index", ctx.chatEmittedToolIndex(event.getChoiceIndex(), slot));
+        tc.put("function", function);
+        Map<String, Object> delta = new LinkedHashMap<>();
+        delta.put("tool_calls", List.of(tc));
+        return EncodedEvent.data(ctx.toJson(buildChunk(delta, null, event.getChoiceIndex(), ctx)));
+    }
+
+    /** 构建 SSE chunk 结构：choices[].index 是候选序号，与上游工具/内容块序号无关。 */
+    private Map<String, Object> buildChunk(Map<String, Object> delta, String finishReason, Integer choiceIndex, StreamEncodeContext ctx) {
         Map<String, Object> choice = new LinkedHashMap<>();
-        choice.put("index", outputIndex != null ? outputIndex : 0);
+        choice.put("index", choiceIndex != null ? choiceIndex : 0);
         choice.put("delta", delta);
         if (finishReason != null) {
             choice.put("finish_reason", finishReason);

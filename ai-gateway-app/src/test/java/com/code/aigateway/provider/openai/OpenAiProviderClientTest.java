@@ -215,6 +215,80 @@ class OpenAiProviderClientTest {
         assertEquals(2, messages.size()); // system, user；孤儿 tool 消息与其图片一并丢弃
     }
 
+    @Test
+    void chat_audioAndFileParts_areRebuiltForOpenAiUpstream() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE,
+                    "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequest(false);
+        UnifiedMessage user = new UnifiedMessage();
+        user.setRole("user");
+        user.setParts(List.of(textPart("这是什么"), audioPart("QUJD", "wav"),
+                filePart("a.pdf", "application/pdf", "JVBERi0=")));
+        request.setMessages(List.of(user));
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        JsonNode content = objectMapper.readTree(requestBody.get()).at("/messages/1/content");
+        assertEquals("text", content.at("/0/type").asText());
+        assertEquals("input_audio", content.at("/1/type").asText());
+        assertEquals("QUJD", content.at("/1/input_audio/data").asText());
+        assertEquals("wav", content.at("/1/input_audio/format").asText());
+        assertEquals("file", content.at("/2/type").asText());
+        assertEquals("a.pdf", content.at("/2/file/filename").asText());
+        assertEquals("data:application/pdf;base64,JVBERi0=", content.at("/2/file/file_data").asText());
+    }
+
+    @Test
+    void chat_sameProtocol_repairsNativeToolPairing() throws Exception {
+        startServer(exchange -> {
+            captureRequest(exchange);
+            writeResponse(exchange, 200, MediaType.APPLICATION_JSON_VALUE,
+                    "{\"id\":\"r\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}");
+        });
+        providerClient = newProviderClient(5);
+
+        UnifiedRequest request = buildRequest(false);
+        request.setRequestProtocol("openai-chat");
+        request.setNativeHistory(new java.util.LinkedHashMap<>(Map.of("messages", List.of(
+                Map.of("role", "user", "content", "hi"),
+                Map.of("role", "assistant", "content", "", "tool_calls", List.of(
+                        Map.of("id", "call_a", "type", "function",
+                                "function", Map.of("name", "f", "arguments", "{}")))),
+                Map.of("role", "tool", "tool_call_id", "call_ghost", "content", "孤儿结果"),
+                Map.of("role", "user", "content", "继续")))));
+
+        StepVerifier.create(providerClient.chat(request)).expectNextCount(1).verifyComplete();
+
+        JsonNode messages = objectMapper.readTree(requestBody.get()).get("messages");
+        assertEquals(4, messages.size()); // 孤儿结果被丢弃，未应答调用补占位结果
+        assertEquals("call_a", messages.get(2).get("tool_call_id").asText());
+        assertEquals("继续", messages.get(3).get("content").asText());
+    }
+
+    private UnifiedPart audioPart(String base64, String format) {
+        UnifiedPart part = new UnifiedPart();
+        part.setType(UnifiedPart.TYPE_FILE);
+        part.setMimeType("audio/" + format);
+        part.setFileMimeType("audio/" + format);
+        part.setBase64Data(base64);
+        return part;
+    }
+
+    private UnifiedPart filePart(String fileName, String mimeType, String base64) {
+        UnifiedPart part = new UnifiedPart();
+        part.setType(UnifiedPart.TYPE_FILE);
+        part.setFileName(fileName);
+        part.setMimeType(mimeType);
+        part.setFileMimeType(mimeType);
+        part.setBase64Data(base64);
+        return part;
+    }
+
     private UnifiedToolCall toolCall(String id, String name) {
         UnifiedToolCall call = new UnifiedToolCall();
         call.setId(id);

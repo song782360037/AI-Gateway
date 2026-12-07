@@ -107,6 +107,18 @@ public abstract class AbstractProviderClient implements ProviderClient {
     }
 
     /**
+     * 读取同协议回放的原始字段；协议不匹配或客户端未提供该字段时返回 null。
+     * <p>用于需要先加工（如工具配对修复）再决定是否回放的字段。</p>
+     */
+    protected static Object nativeHistoryField(UnifiedRequest request, String protocol, String field) {
+        if (!protocol.equals(request.getRequestProtocol()) || request.getNativeHistory() == null
+                || !request.getNativeHistory().containsKey(field)) {
+            return null;
+        }
+        return request.getNativeHistory().get(field);
+    }
+
+    /**
      * 解析 provider 运行时配置。
      * 优先从 executionContext 获取参数（由路由层写入），回退到 YAML 静态配置。
      * <p>

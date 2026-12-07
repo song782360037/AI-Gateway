@@ -1,6 +1,7 @@
 package com.code.aigateway.provider.anthropic;
 
 import com.code.aigateway.core.protocol.ToolSchemaSanitizer;
+import com.code.aigateway.core.protocol.NativeHistoryRepair;
 import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
 import com.code.aigateway.sdk.error.ErrorCode;
@@ -411,7 +412,11 @@ public class AnthropicProviderClient extends AbstractProviderClient {
             preserveNativeHistory(request, body, "anthropic", "tools");
         }
         if (!simplified || request.anthropicServerToolParam() != null) {
-            preserveNativeHistory(request, body, "anthropic", "messages");
+            // 同协议回放原始 messages，回放前修复孤儿 tool_result / 未应答 tool_use
+            Object nativeMessages = nativeHistoryField(request, "anthropic", "messages");
+            if (nativeMessages != null) {
+                body.put("messages", NativeHistoryRepair.repairAnthropicMessages(nativeMessages));
+            }
         }
         if (!simplified) {
             preserveNativeHistory(request, body, "anthropic", "thinking");

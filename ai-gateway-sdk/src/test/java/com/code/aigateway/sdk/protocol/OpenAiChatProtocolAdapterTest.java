@@ -390,6 +390,44 @@ class OpenAiChatProtocolAdapterTest {
 
             assertThat(events).isEmpty();
         }
+
+        @Test
+        @DisplayName("上游 outputIndex 是内容块序号时，choices[].index 仍为候选序号 0")
+        void encodeStreamEvent_foreignOutputIndexDoesNotLeakIntoChoiceIndex() throws Exception {
+            // Anthropic 上游：thinking=block 0、text=block 1、tool_use=block 2
+            adapter.encodeStreamEvent(UnifiedStreamEvent.thinkingDelta("想一下"), ctx);
+            UnifiedStreamEvent text = UnifiedStreamEvent.textDelta("你好");
+            text.setOutputIndex(1);
+            adapter.encodeStreamEvent(text, ctx);
+
+            var textChunk = objectMapper.readTree(adapter.encodeStreamEvent(text, ctx).get(0).data());
+            assertThat(textChunk.at("/choices/0/index").asInt()).isZero();
+        }
+
+        @Test
+        @DisplayName("tool_calls[].index 从 0 起连续编号，不复用上游工具 slot")
+        void encodeStreamEvent_toolCallIndexIsZeroBased() throws Exception {
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("call_1", "first", 2), ctx);
+            var second = adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("call_2", "second", 5), ctx);
+
+            var chunk = objectMapper.readTree(second.get(0).data());
+            assertThat(chunk.at("/choices/0/index").asInt()).isZero();
+            assertThat(chunk.at("/choices/0/delta/tool_calls/0/index").asInt()).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("零参数工具调用在 finish_reason 之前补发 arguments={}")
+        void encodeStreamEvent_zeroArgumentToolCallEmitsEmptyObject() throws Exception {
+            adapter.encodeStreamEvent(UnifiedStreamEvent.toolCall("call_1", "get_time", 0), ctx);
+
+            List<EncodedEvent> events = adapter.encodeStreamEvent(UnifiedStreamEvent.done("tool_calls"), ctx);
+
+            assertThat(events).hasSize(2);
+            var completion = objectMapper.readTree(events.get(0).data());
+            assertThat(completion.at("/choices/0/delta/tool_calls/0/function/arguments").asText()).isEqualTo("{}");
+            assertThat(objectMapper.readTree(events.get(1).data()).at("/choices/0/finish_reason").asText())
+                    .isEqualTo("tool_calls");
+        }
     }
 
     // ===================== 错误编码 =====================

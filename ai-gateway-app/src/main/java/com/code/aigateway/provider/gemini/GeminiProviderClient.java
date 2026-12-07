@@ -1,6 +1,7 @@
 package com.code.aigateway.provider.gemini;
 
 import com.code.aigateway.core.protocol.ToolSchemaSanitizer;
+import com.code.aigateway.core.protocol.NativeHistoryRepair;
 import com.code.aigateway.infra.http.RemoteImageInliner;
 import com.code.aigateway.config.GatewayProperties;
 import com.code.aigateway.core.capability.ReasoningSemanticMapper;
@@ -259,8 +260,12 @@ public class GeminiProviderClient extends AbstractProviderClient {
             ));
         }
 
-        // 转换消息列表
-        body.put("contents", buildContents(request, inlineImages));
+        // 转换消息列表（同协议时回放客户端原始 contents，回放前做工具配对修复与签名占位补齐）
+        Object nativeContents = nativeHistoryField(request, "gemini", "contents");
+        body.put("contents", nativeContents != null
+                ? NativeHistoryRepair.repairGeminiContents(nativeContents,
+                        requiresThoughtSignature(request.getModel()), SKIP_THOUGHT_SIGNATURE)
+                : buildContents(request, inlineImages));
 
         // 生成配置
         Map<String, Object> genConfig = buildGenerationConfig(request);
@@ -289,7 +294,8 @@ public class GeminiProviderClient extends AbstractProviderClient {
         }
         // 同协议：tools / toolConfig / generationConfig 含大量网关未建模的原生选项（urlContext、speechConfig、
         // responseModalities 等），直接回放客户端原始值，避免重建丢失
-        preserveNativeHistory(request, body, "gemini", "contents", "systemInstruction",
+        //（contents 已在上方按协议回放或重建，不再重复回放）
+        preserveNativeHistory(request, body, "gemini", "systemInstruction",
                 "tools", "toolConfig", "generationConfig", "labels");
         return body;
     }

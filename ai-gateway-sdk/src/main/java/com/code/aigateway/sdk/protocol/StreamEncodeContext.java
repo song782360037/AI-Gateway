@@ -27,6 +27,9 @@ public class StreamEncodeContext {
     private final StreamRetentionBudget chatToolBudget = new StreamRetentionBudget();
     final ChatToolArgumentStream chatTools = new ChatToolArgumentStream(chatToolBudget);
     private final java.util.Map<Integer, ToolCallSlots> chatToolSlots = new java.util.HashMap<>();
+    /** choice → (上游工具 slot → Chat 线上的 tool_calls[].index) */
+    private final java.util.Map<Integer, java.util.Map<Integer, Integer>> chatEmittedToolIndex = new java.util.HashMap<>();
+    private final java.util.Map<Integer, Integer> chatNextToolIndex = new java.util.HashMap<>();
 
     /** Keep each Chat choice's tool indices separate while enforcing one stream-wide budget. */
     ToolCallSlots chatToolSlots(Integer choice) {
@@ -36,10 +39,23 @@ public class StreamEncodeContext {
         });
     }
 
+    /**
+     * Chat 的 {@code tool_calls[].index} 必须是该 choice 内从 0 递增的数组下标。
+     * <p>上游 slot 只用于身份校验：Anthropic 上游的 outputIndex 是 content block 序号、
+     * Gemini 上游是 chunk 内 part 序号，直接透传会让客户端按 index 建数组时错位。</p>
+     */
+    public int chatEmittedToolIndex(Integer choice, int upstreamSlot) {
+        int key = choice == null ? 0 : choice;
+        return chatEmittedToolIndex.computeIfAbsent(key, ignored -> new java.util.HashMap<>())
+                .computeIfAbsent(upstreamSlot, ignored -> chatNextToolIndex.merge(key, 1, Integer::sum) - 1);
+    }
+
     /** Drop the per-choice identity tables after encoding the terminal marker. */
     void clearChatToolSlots() {
         chatTools.clear();
         chatToolSlots.clear();
+        chatEmittedToolIndex.clear();
+        chatNextToolIndex.clear();
         chatToolBudget.clear();
     }
     com.code.aigateway.sdk.model.UnifiedUsage chatUsage;
