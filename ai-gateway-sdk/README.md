@@ -13,6 +13,8 @@
 
 ## 安装
 
+从仓库根目录运行 `mvn -pl ai-gateway-sdk -am install`，将父 POM 和 SDK 安装到本地 Maven 仓库，再添加以下依赖。
+
 ```xml
 <dependency>
     <groupId>com.code.aigateway</groupId>
@@ -28,7 +30,7 @@
 | OpenAI Chat | `OPENAI_CHAT` | SSE + `[DONE]` | `/v1/chat/completions` |
 | OpenAI Responses | `OPENAI_RESPONSES` | 命名 SSE 事件 | `/v1/responses` |
 | Anthropic Messages | `ANTHROPIC` | 命名 SSE 事件 | `/v1/messages` |
-| Google Gemini | `GEMINI` | NDJSON（非 SSE） | `/v1beta/models/{model}:generateContent` |
+| Google Gemini | `GEMINI` | 默认 NDJSON，网关支持 `?alt=sse` | `/v1beta/models/{model}:streamGenerateContent`，非流式使用 `:generateContent` |
 
 ## 快速入门
 

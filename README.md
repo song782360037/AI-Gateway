@@ -1,6 +1,10 @@
 # AI Gateway
 
-基于 Spring Boot WebFlux 的多协议 AI API 网关，支持 OpenAI / Anthropic / Gemini 等协议与多 Provider 接入，统一完成路由、鉴权、统计、治理与管理后台配置。
+简体中文 · [English](README.en.md)
+
+自托管 AI 网关，支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 和 Gemini。客户端使用统一的网关地址和模型别名，管理员在后台配置上游、路由、故障转移和用量配额。
+
+[Docker 部署](#docker-部署) · [管理后台截图](#功能截图) · [独立 Java SDK](ai-gateway-sdk/README.md) · [参与贡献](CONTRIBUTING.md)
 
 ## 项目架构
 
@@ -36,7 +40,8 @@ AI-Gateway/
 | OpenAI Chat | `POST /v1/chat/completions` | SSE + `[DONE]` |
 | OpenAI Responses | `POST /v1/responses` | 命名 SSE 事件 |
 | Anthropic Messages | `POST /v1/messages` | 命名 SSE（message_start 等） |
-| Gemini | `POST /v1beta/models/{model}:generateContent` | NDJSON |
+| Gemini | `POST /v1beta/models/{model}:generateContent` | 非流式 JSON |
+| Gemini 流式 | `POST /v1beta/models/{model}:streamGenerateContent` | 默认 NDJSON，追加 `?alt=sse` 可用 SSE |
 
 ### 智能模型路由
 
@@ -85,49 +90,38 @@ Vue 3 + TypeScript + Element Plus 前端，Maven 构建时自动打包到后端�
 
 ### 环境要求
 
-- JDK 21+
-- Maven 3.6+
+- JDK 21
+- Maven 3.9（本地验证版本）
 - MySQL 8.0+
-- Node.js 18+（仅前端开发时需要）
+- Redis 7（与本地 Compose 配置一致）
+- Node.js 22（单独开发前端时使用，Maven 构建会安装所需版本）
 
 ### 配置
 
-编辑 `src/main/resources/application-local.yml`：
+首次运行时，从仓库根目录复制本地配置模板，已有配置请保留。
 
-```yaml
-gateway:
-  auth:
-    enabled: true
-  security:
-    api-key-secret: your-aes-256-secret-key
-  admin-auth:
-    session-ttl-days: 7
-
-spring:
-  datasource:
-    url: jdbc:mysql://localhost:3306/aigateway
-    username: root
-    password: your-password
+```bash
+cd ai-gateway-app/src/main/resources
+cp -n application-local.example.yml application-local.yml
+cd ../../../..
 ```
 
-敏感配置不要提交到仓库，生产环境应通过环境变量或配置中心注入。
+创建 `ai_gateway` 数据库，在 `application-local.yml` 中填写 MySQL 和 Redis 连接信息。用 `openssl rand -hex 32` 生成独立的 `gateway.security.api-key-secret`，妥善保存。请勿提交密钥或使用示例凭据。
 
 ### 构建运行
 
 ```bash
-# 构建（含前端）
-mvn clean package
+# 从仓库根目录安装父 POM 和 SDK，再启动应用
+mvn -pl ai-gateway-sdk -am install
+mvn -pl ai-gateway-app -Plocal spring-boot:run
 
-# 本地启动
-mvn spring-boot:run -Plocal
-
-# 全量测试
+# 在另一个终端从仓库根目录运行全量测试
 mvn test
 ```
 
 ## Docker 部署
 
-项目提供 Docker 容器化部署方案，支持一键启停，适合生产环境快速部署。
+可以连接已有数据库，也可以用 Compose 在本机启动 MySQL 和 Redis。默认端口映射会向宿主机网络发布服务，首次初始化请在可信网络内进行，并限制数据库和管理后台的访问。
 
 ### 前置条件
 
@@ -139,7 +133,7 @@ mvn test
 复制环境变量模板并根据实际环境修改：
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env
 ```
 
 编辑 `.env` 文件，关键配置项说明：
@@ -151,10 +145,10 @@ cp .env.example .env
 | `DB_NAME` | 数据库名 | `ai_gateway` |
 | `DB_USER` / `DB_PASS` | 数据库账号密码 | `root` / 无 |
 | `REDIS_HOST` / `REDIS_PORT` | Redis 地址和端口 | `localhost` / `6379` |
-| `GATEWAY_API_KEY_SECRET` | API Key AES-256 加密密钥（64位 hex） | `0123456789...` |
+| `GATEWAY_API_KEY_SECRET` | API Key AES-256 加密密钥（64 位 hex） | 必填，无默认值 |
 | `APP_PORT` | 应用映射端口 | `8080` |
 
-> **注意**：生产环境务必修改 `GATEWAY_API_KEY_SECRET` 为随机生成的 64 位 hex 字符串，可通过 `openssl rand -hex 32` 生成。
+用 `openssl rand -hex 32` 生成 `GATEWAY_API_KEY_SECRET`，写入 `.env` 并妥善保存。更换密钥会影响已存凭据的解密。
 
 ### 方式一：连接外部 MySQL/Redis（推荐生产）
 
@@ -164,19 +158,19 @@ cp .env.example .env
 docker compose up -d
 ```
 
-访问 `http://localhost:8080` 进入管理后台，首次访问需初始化管理员账号。
+访问 [管理后台](http://localhost:8080/admin-console) 初始化管理员。根路径 `/` 仅返回服务状态。
 
 ### 方式二：全栈本地部署（含 MySQL + Redis，适合开发测试）
 
-配合 `docker-compose.infra.yml` 同时启动 MySQL 和 Redis 容器：
+在 `.env` 中设置 `DB_HOST=mysql`、`REDIS_HOST=redis`、`DB_USER=root`，将 `DB_PASS` 改为独立的强密码。首次初始化 MySQL 数据卷时会使用此密码。先等数据库就绪，再启动应用。
 
 ```bash
-# 编辑 .env，将 DB_HOST 改为 mysql，REDIS_HOST 改为 redis
-# DB_HOST=mysql
-# REDIS_HOST=redis
-
-docker compose -f docker-compose.yml -f docker-compose.infra.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.infra.yml up -d --wait mysql redis
+docker compose -f docker-compose.yml -f docker-compose.infra.yml up -d --build --wait app
+curl -fsS http://localhost:8080/actuator/health/liveness
 ```
+
+打开 [管理后台](http://localhost:8080/admin-console)，初始化管理员，添加上游通道并配置模型别名，然后创建网关 API Key。调用下方示例时请替换模型别名和密钥。
 
 仅启动基础设施（不启动应用）：
 
@@ -190,9 +184,9 @@ docker compose -f docker-compose.infra.yml up -d
 # 多阶段构建（自动编译前端 + 后端）
 docker build -t ai-gateway:latest .
 
-# 使用自定义 .env 启动
-docker compose up -d
 ```
+
+以上命令仅生成本地镜像。仓库的 Compose 配置会自行构建应用，按前述任一部署方式启动即可。
 
 ### 查看日志
 
@@ -201,7 +195,7 @@ docker compose up -d
 docker compose logs -f app
 
 # 数据库初始化日志
-docker compose logs -f mysql
+docker compose -f docker-compose.infra.yml logs -f mysql
 
 # 查看应用健康状态
 curl http://localhost:8080/actuator/health
@@ -213,8 +207,8 @@ curl http://localhost:8080/actuator/health
 # 停止服务
 docker compose down
 
-# 停止并删除数据卷（将清除 MySQL 和 Redis 数据）
-docker compose -f docker-compose.infra.yml down -v
+# 全栈部署时停止应用和基础设施，保留数据卷
+docker compose -f docker-compose.yml -f docker-compose.infra.yml down
 ```
 
 ## 功能截图
@@ -326,4 +320,4 @@ ai-gateway-app/frontend-vue/              # 管理后台前端
 
 ## License
 
-MIT
+[MIT](LICENSE)
